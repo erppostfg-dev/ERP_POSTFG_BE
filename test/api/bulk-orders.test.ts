@@ -151,6 +151,10 @@ describe('bulk orders: SKU search', () => {
     expect((await q('SKU')).map((s) => s.pepCode)).toEqual(['SKU_A', 'SKU_B']);
     expect(await q('face wash')).toEqual([{ pepCode: 'SKU_B', name: 'Coffee Face Wash 100ml', mrp: 349, ean: '8900000000028', brand: 'mCaffeine' }]);
     expect((await q('8900000000011')).map((s) => s.pepCode)).toEqual(['SKU_A']);
+    // 2026-11-30: any part of the code, spaces / _ / - ignored; name words in any order; code-start hits first
+    expect((await q('KU_B')).map((s) => s.pepCode)).toEqual(['SKU_B']);
+    expect((await q('sku b')).map((s) => s.pepCode)).toEqual(['SKU_B']);
+    expect((await q('wash coffee')).map((s) => s.pepCode)).toEqual(['SKU_B']);
     expect(await q('S')).toEqual([]);
     expect(await q('100%')).toEqual([]);
   });

@@ -242,14 +242,22 @@ export const searchBulkSkus = async (q: unknown, brand?: unknown): Promise<BulkS
   // v2 1f: SKUs of the chosen brand only; no brand chosen = nothing (the form says "Select the brand")
   const want = typeof brand === 'string' ? brandKey(brand) : '';
   if (text.length < BULK_ORDERS.SKU_QUERY_MIN || !want) return [];
-  const hits: { s: MasterSku; codeFirst: boolean }[] = [];
+  // 2026-11-30 (PM: "SKU code search is not working"): a code was found only from its first letters (Mcaf370, not "370" /
+  // "WB_N1"). Now: any part of the code, spaces / _ / - ignored (mcaf 370 = Mcaf370); every word of a name (coffee scrub);
+  // an EAN from its start. Rank: code starts with it, then code has it, then the rest.
+  const flat = (v: string | null | undefined) => (v ?? '').toLowerCase().replace(/[\s_-]+/g, '');
+  const typed = flat(text);
+  const words = text.split(/\s+/).filter(Boolean);
+  const hits: { s: MasterSku; rank: number }[] = [];
   for (const s of await cachedPepSkus()) {
     if (!orderable(s) || brandKey(s.brandName) !== want) continue;
-    const code = s.pepCode.toLowerCase();
-    const codeFirst = code.startsWith(text);
-    if (codeFirst || (s.productName ?? '').toLowerCase().includes(text) || (s.eanCode ?? '').toLowerCase() === text) hits.push({ s, codeFirst });
+    const code = flat(s.pepCode);
+    const name = (s.productName ?? '').toLowerCase();
+    const rank = code.startsWith(typed) ? 0 : code.includes(typed) ? 1
+      : words.every((w) => name.includes(w)) || (typed.length >= 4 && flat(s.eanCode).startsWith(typed)) ? 2 : -1;
+    if (rank >= 0) hits.push({ s, rank });
   }
-  hits.sort((a, b) => Number(b.codeFirst) - Number(a.codeFirst) || a.s.pepCode.localeCompare(b.s.pepCode));
+  hits.sort((a, b) => a.rank - b.rank || a.s.pepCode.localeCompare(b.s.pepCode));
   return hits.slice(0, BULK_ORDERS.SKU_RESULTS_MAX).map(({ s }) => ({ pepCode: s.pepCode, name: s.productName, mrp: Number(s.mrp), ean: s.eanCode, brand: s.brandName }));
 };
 
