@@ -97,6 +97,10 @@ beforeEach(async () => {
   // The tests written for v1 (every order waits for approval) keep that: threshold 0 for every type = any order needs
   // approval. The v2 rules with the shipped values (100 / Porter / Institutional never) are tested in their own block.
   await rows('UPDATE bulk_type_settings SET approval_over_units = 0');
+  // 2026-11-30: Head office orders go to an address of the admin list; one = picked by itself
+  await rows("INSERT INTO app_state (state_key, value, updated_at) VALUES ('bulk-head-office:address', CAST(? AS JSON), NOW())", [JSON.stringify({ addresses: [{
+    id: 'boom', label: 'Boomerang', receiverName: 'Front desk', receiverPhone: '9820000000', line: 'Boomerang, Chandivali Farm Road, Powai', city: 'Mumbai', state: 'Maharashtra', pincode: '400072',
+  }] })]);
 });
 afterAll(closeDb);
 
@@ -1583,45 +1587,75 @@ describe('bulk orders: buyer organisations (outside buyers see only their own)',
 });
 
 /*
- * Head office orders (2026-11-25, user): the default delivery address is our head office (Boomerang, Mumbai; an admin
- * setting); any other address (also one receiver of several) needs approval by the bulk approvers.
+ * Head office orders (2026-11-30, user: "locked address only, from the setting; they can pick; several addresses in the
+ * setting"): admins keep a list of head office addresses; a Head office order picks one (headOfficeId), its address is
+ * that one whatever was sent, one receiver; nothing typed, no approval for the address. (Was 2026-11-25: one default
+ * address, another = approval.)
  */
-describe('bulk orders: Head office orders go to the head office; another address needs approval', () => {
+describe('bulk orders: Head office orders go to a head office address of the admin list', () => {
   const HS = `${V}/settings/head-office`;
   const BOOMERANG = { line: 'Boomerang, Chandivali Farm Road, Powai', city: 'Mumbai', state: 'Maharashtra', pincode: '400072' };
+  const GURGAON = { line: 'DLF Cyber City, Tower B', city: 'Gurugram', state: 'Haryana', pincode: '122002' };
   const HO = (over: Record<string, unknown> = {}) => order({ type: 'head_office', lines: [{ pepCode: 'SKU_A', qty: 5 }], ...over });
+  const put = (who: TestLogin, addresses: unknown[]) => api().put(HS).set('Cookie', who.cookie).send({ addresses });
+  let admin: TestLogin;
   beforeEach(async () => {
+    await rows("DELETE FROM app_state WHERE state_key = 'bulk-head-office:address'");
     await rows("UPDATE bulk_type_settings SET approval_over_units = CASE order_type WHEN 'institutional' THEN NULL ELSE 100 END");
+    admin = await loginAs('admin');
   });
 
-  it('admins set the head office address (checked); others cannot; the order form reads it from the list', async () => {
-    const admin = await loginAs('admin');
-    await api().put(HS).set('Cookie', mkt.cookie).send({ receiverName: 'Front desk', receiverPhone: '9820000000', address: BOOMERANG }).expect(403);
-    expect(fields(await api().put(HS).set('Cookie', admin.cookie).send({ receiverName: 'Front desk', receiverPhone: '12', address: { ...BOOMERANG, pincode: '0' } }).expect(400)).sort())
-      .toEqual(['address.pincode', 'receiverPhone']);
-    expect((await api().get(HS).set('Cookie', admin.cookie).expect(200)).body.data).toBeNull();
-    const saved = (await api().put(HS).set('Cookie', admin.cookie).send({ receiverName: 'Front desk', receiverPhone: '+91 98200 00000', address: BOOMERANG }).expect(200)).body.data;
-    expect(saved).toEqual({ receiverName: 'Front desk', receiverPhone: '9820000000', ...BOOMERANG, updatedBy: admin.userId });
-    expect((await api().get(V).set('Cookie', mkt.cookie).expect(200)).body.meta.headOffice).toMatchObject({ city: 'Mumbai', pincode: '400072' });
+  it('admins keep the list (each checked, names once, ids kept on a re-save); others cannot; the order form reads it', async () => {
+    expect((await api().get(HS).set('Cookie', admin.cookie).expect(200)).body.data).toEqual({ addresses: [] });
+    await put(mkt, [{ label: 'Mumbai HO', receiverName: 'Front desk', receiverPhone: '9820000000', address: BOOMERANG }]).expect(403);
+    expect(fields(await put(admin, [
+      { label: 'Mumbai HO', receiverName: 'Front desk', receiverPhone: '12', address: BOOMERANG },
+      { label: 'mumbai ho', receiverName: 'Desk', receiverPhone: '9820000001', address: { ...GURGAON, pincode: '0' } },
+    ]).expect(400)).sort()).toEqual(['addresses[0].receiverPhone', 'addresses[1].address.pincode', 'addresses[1].label']);
+    const saved = (await put(admin, [
+      { label: 'Mumbai HO', receiverName: 'Front desk', receiverPhone: '+91 98200 00000', address: BOOMERANG },
+      { label: 'Gurugram office', receiverName: 'Reception', receiverPhone: '9810000000', address: GURGAON },
+    ]).expect(200)).body.data.addresses as { id: string; label: string; receiverPhone: string; city: string }[];
+    expect(saved.map((h) => [h.label, h.receiverPhone, h.city])).toEqual([['Mumbai HO', '9820000000', 'Mumbai'], ['Gurugram office', '9810000000', 'Gurugram']]);
+    // a re-save keeps the ids of the addresses sent with theirs (orders pick by id); a removed one is gone
+    const again = (await put(admin, [{ ...saved[1], address: GURGAON }]).expect(200)).body.data.addresses as { id: string }[];
+    expect(again.map((h) => h.id)).toEqual([saved[1].id]);
+    expect((await api().get(V).set('Cookie', mkt.cookie).expect(200)).body.meta.headOffices).toEqual([expect.objectContaining({ id: saved[1].id, label: 'Gurugram office', city: 'Gurugram' })]);
   });
 
-  it('to the head office = straight to our team; another address (or one receiver elsewhere) = approval with the reason; not set = as before', async () => {
-    const off = (await create(mkt, HO()).expect(201)).body.data; // no head office set yet
-    expect(off.status).toBe('submitted');
-    const admin = await loginAs('admin');
-    await api().put(HS).set('Cookie', admin.cookie).send({ receiverName: 'Front desk', receiverPhone: '9820000000', address: BOOMERANG }).expect(200);
-    const home = (await create(mkt, HO({ address: { ...BOOMERANG, line: 'boomerang chandivali farm road powai' } })).expect(201)).body.data; // same, spelling aside
-    expect(home.status).toBe('submitted');
-    const away = (await create(mkt, HO()).expect(201)).body.data; // ADDRESS = Andheri
-    expect(away.status).toBe('pending_approval');
-    expect(away.events[0].changes.approval).toEqual(['delivery to an address other than the head office (Mumbai)']);
+  it('an order picks one: its address is that one (whatever was sent), no approval for it; none set / not picked / removed = refused in words', async () => {
+    const noneSet = await create(mkt, HO()).expect(400);
+    expect(noneSet.body.error.details).toEqual([expect.objectContaining({ field: 'headOfficeId', message: expect.stringContaining('No head office address is set yet') })]);
+    const [mum, gur] = (await put(admin, [
+      { label: 'Mumbai HO', receiverName: 'Front desk', receiverPhone: '9820000000', address: BOOMERANG },
+      { label: 'Gurugram office', receiverName: 'Reception', receiverPhone: '9810000000', address: GURGAON },
+    ]).expect(200)).body.data.addresses as { id: string }[];
+    expect((await create(mkt, HO()).expect(400)).body.error.details[0]).toMatchObject({ field: 'headOfficeId', message: 'Pick one of the head office addresses' });
+    expect((await create(mkt, HO({ headOfficeId: 'nope' })).expect(400)).body.error.details[0].message).toMatch(/was removed/);
+    const o = (await create(mkt, HO({ headOfficeId: gur.id, address: ADDRESS })).expect(201)).body.data; // Andheri sent: Gurugram kept
+    expect(o.status).toBe('submitted');
+    expect(o.location.address).toEqual(GURGAON);
+    // edit: still locked to the list
+    const moved = (await edit(mkt, o.id, HO({ headOfficeId: mum.id })).expect(200)).body.data;
+    expect(moved.location.address).toEqual(BOOMERANG);
+    // one receiver only
     const { receiverName: _n, receiverPhone: _p, address: _a, lines: _l, ...rest } = HO();
-    const two = (await create(mkt, { ...rest, receivers: [
+    const two = await create(mkt, { ...rest, headOfficeId: mum.id, receivers: [
       { receiverName: 'Front desk', receiverPhone: '9820000000', address: BOOMERANG, lines: [{ pepCode: 'SKU_A', qty: 2 }] },
       { receiverName: 'Ravi', receiverPhone: '9876543210', address: ADDRESS, lines: [{ pepCode: 'SKU_A', qty: 2 }] },
-    ] }).expect(201)).body.data;
-    expect(two.status).toBe('pending_approval');
-    expect((await create(mkt, order({ lines: [{ pepCode: 'SKU_A', qty: 5 }] })).expect(201)).body.data.status).toBe('submitted'); // Marketing: no such rule
+    ] }).expect(400);
+    expect(fields(two)).toEqual(['receivers']);
+    // a draft may be saved before picking; Marketing has no such rule
+    expect((await create(mkt, { type: 'head_office', draft: true }).expect(201)).body.data.status).toBe('draft');
+    expect((await create(mkt, order({ lines: [{ pepCode: 'SKU_A', qty: 5 }] })).expect(201)).body.data.location.address).toEqual(ADDRESS);
+  });
+
+  it('the 2026-11-25 single address is read as the list\'s only one (picked by itself); no receivers file for Head office', async () => {
+    await rows("INSERT INTO app_state (state_key, value, updated_at) VALUES ('bulk-head-office:address', CAST(? AS JSON), NOW())", [JSON.stringify({ receiverName: 'Front desk', receiverPhone: '9820000000', ...BOOMERANG, updatedBy: 1 })]);
+    expect((await api().get(HS).set('Cookie', admin.cookie).expect(200)).body.data.addresses).toEqual([expect.objectContaining({ id: 'main', label: 'Head office', city: 'Mumbai' })]);
+    expect((await create(mkt, HO()).expect(201)).body.data.location.address).toEqual(BOOMERANG);
+    const file = await api().post(`${V}/receivers/check`).set('Cookie', mkt.cookie).send({ type: 'head_office', brand: 'mCaffeine', rows: [{ row: 2, receiverName: 'A', receiverPhone: '9876543210', line: 'x', city: 'y', state: 'z', pincode: '400069', pepCode: 'SKU_A', qty: 1 }] }).expect(400);
+    expect(fields(file)).toEqual(['type']);
   });
 });
 
