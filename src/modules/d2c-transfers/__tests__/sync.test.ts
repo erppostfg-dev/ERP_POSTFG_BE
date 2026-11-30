@@ -182,7 +182,7 @@ describe('planSync: items cancelled in Uniware', () => {
 
   it('whole SO cancelled in Uniware before any dispatch -> cancelled, reason uniware_cancelled, texts Cancelled', () => {
     const so = dto([item('L1', 'SKU_A', 10, { statusCode: 'CANCELLED', cancelledQuantity: 10, allocatedQuantity: 0 })], [], 'CANCELLED');
-    const s0: SyncState = { header: header({ transferStage: D2C_STAGE.PACKED }), lines: [line('1', 'SKU_A', 10)], invoices: [] };
+    const s0: SyncState = { header: header({ transferStage: D2C_STAGE.PACKED, statusWarehouse: 'Packed' }), lines: [line('1', 'SKU_A', 10)], invoices: [] };
     const p = planSync(s0, so, NOW);
     expect(p.stage).toBe(D2C_STAGE.CANCELLED);
     expect(p.header).toMatchObject({ transferStage: 'cancelled', balanceClosedReason: 'uniware_cancelled', statusPlanning: 'Cancelled', statusWarehouse: null });

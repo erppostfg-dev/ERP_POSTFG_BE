@@ -1,6 +1,8 @@
 import type { AddressInfo } from 'net';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import app from '../../src/app';
+import { CACHE_NS } from '../../src/constants';
+import { forgetCache } from '../../src/modules/cache/cache.service';
 import { refDateToken, todayIst } from '../../src/modules/d2c-transfers/reference';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, count, insert, resetDb, rows } from '../helpers/db';
@@ -131,6 +133,8 @@ describe('upload', () => {
     const uid = String(d.transfers[0].uid);
     await api().get(`${V}/po-overview/shipments/${uid}`).set('Cookie', admin.cookie).expect(404);
     await rows("UPDATE master_purchase_orders SET soState = 'created', orderNo1 = 'erp_it_TEST001', transferStage = 'sale_order', statusWarehouse = 'Confirmed' WHERE uid = ?", [uid]);
+    // the sync writes a History row here, which makes the live watcher drop the cached list totals; raw SQL does not
+    await forgetCache(CACHE_NS.PO_OVERVIEW_COUNTS);
     const shown = (await api().get(`${V}/po-overview/shipments`).set('Cookie', admin.cookie).expect(200)).body;
     expect(shown.meta.total).toBe(1);
     expect(shown.data[0]).toMatchObject({ uid, poNumber: ref(1), channel: 'McaffeineB2C' });
