@@ -61,6 +61,13 @@ export const PO_UNIWARE_SYNC = {
    * (FOUND_REMARK), unless a person removed the mark before.
    */
   BUTTON_EVERY_MIN: 30,
+  /**
+   * Processed, not marked uploaded, CSV never downloaded (2026-11-30, user: "how to not get this now and in the future"):
+   * the PO can still be in Uniware under its code (PEPIMS made the sale order before the move: prod 662 POs with sf_ /
+   * Amazon-Flipkart codes; or punched by hand with our code). The timer reads it once every UNMARKED_EVERY_MIN; found =
+   * marked uploaded (FOUND_REMARK). Never downloaded and no processed upload (or marked): never asked, as before.
+   */
+  UNMARKED_EVERY_MIN: 1440,
   BUTTON_FRESH_MIN: 5,
   BUTTON_STATE_KEY: 'po-uniware:button',
   FOUND_REMARK: 'found in Uniware by the sync',
