@@ -1,5 +1,5 @@
 import {
-  D2C_BALANCE_CLOSED_REASON, D2C_PACKAGE_STATUS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_SO_ITEM_DONE, D2C_SYNC, D2cStage, round2, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE,
+  D2C_BALANCE_CLOSED_REASON, D2C_CODE, D2C_PACKAGE_STATUS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_SO_ITEM_DONE, D2C_SYNC, D2cStage, round2, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE,
 } from '../../constants';
 import type { DetailsPurchaseOrder, MasterPurchaseOrder, PoInvoice, PoInvoiceGrn, PoInvoiceSkuQty } from '../../entities';
 import { HttpError, sleep } from '../intransit/sources/http';
@@ -375,6 +375,14 @@ export const joinInwardCodes = (invoices: Pick<PoInvoice, 'id' | 'inwardPoState'
 };
 
 /**
+ * poNumberInwardCWH is the tool's own while empty or every code in it is one of ours (<SO code>-<n>, the SO prefix only
+ * the tool makes): then the tool keeps it up to date. A value a person typed on PO Overview (editable since 2026-11-30)
+ * is left as it is.
+ */
+export const inwardCodesAreOurs = (value: string | null | undefined): boolean =>
+  !value || value.split(',').map((x) => x.trim()).filter(Boolean).every((x) => x.toLowerCase().startsWith(D2C_CODE.SO_PREFIX.toLowerCase()));
+
+/**
  * The PO was cancelled in Uniware with no GRN (user, 2026-11-03): the invoice goes back to the Create inward PO tab
  * (state failed, "Inward PO <code> cancelled in Uniware", code cleared: the next create takes the next <SO>-<n>, the
  * cancelled code stays in the inward_po_requested log). A cancelled PO WITH GRNs is not touched (a person must look).
@@ -515,7 +523,7 @@ export const planGrn = (state: GrnState, read: GrnRead, now: Date = new Date()):
   const header: Partial<MasterPurchaseOrder> = {};
   if (cancelled) {
     const joined = joinInwardCodes(after);
-    if ((h.poNumberInwardCWH ?? null) !== joined) {
+    if (inwardCodesAreOurs(h.poNumberInwardCWH) && (h.poNumberInwardCWH ?? null) !== joined) {
       header.poNumberInwardCWH = joined;
       logs.push({ uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: src, field: 'poNumberInwardCWH', oldValue: h.poNumberInwardCWH, newValue: joined, uniwareStatus });
     }

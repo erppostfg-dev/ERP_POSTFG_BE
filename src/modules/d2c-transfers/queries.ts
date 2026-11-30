@@ -10,7 +10,7 @@ import { csvCell } from '../../utils/csv';
 import { draftBlock, editableState } from './transfers.service';
 import { parseDay, peekReferences, todayIst } from './reference';
 import { readSettings } from './settings';
-import { varianceBlock } from './inward-po.service';
+import { inwardReferenceNo, varianceBlock } from './inward-po.service';
 import { cancelBlock, gateError, gateOf, uniwareWritesAllowed } from './so.service';
 import { editToken, groupOfRemark, safeCell, sourceTag } from './stage';
 import { mrpOf } from './validate';
@@ -490,6 +490,7 @@ const INVOICE_TABS = Object.keys(INVOICE_TAB_SQL) as D2cTab[];
 const INVOICE_FROM = `FROM ${I} i JOIN ${P} p ON p.uid = i.po_uid
   LEFT JOIN ${TABLES.DETAILS_CHANNELS} d ON d.id = p.locationId
   LEFT JOIN ${TABLES.MASTER_FACILITIES} rf ON rf.id = d.transfer_facility_id
+  LEFT JOIN ${TABLES.MASTER_FACILITIES} sf ON sf.id = p.facilityId
   LEFT JOIN ${TABLES.D2C_TRANSFER_ROUTES} tr ON tr.id = p.transferRouteId`;
 
 /** The route's vendor: the chosen route, else the only active route of the sender + location. */
@@ -522,7 +523,7 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
   const [[{ total }], rows, settings] = await Promise.all([
     AppDataSource.query<{ total: string | number }[]>(`SELECT COUNT(*) total ${from} WHERE ${sql}`, w.params),
     AppDataSource.query<Record<string, unknown>[]>(
-      `SELECT i.*, p.uid, p.transferCode, p.poNumber, p.orderNo1, p.transferStage, p.transferPriority, p.facility, p.soState, rf.code rcode, ${ROUTE_VENDOR} vendor
+      `SELECT i.*, p.uid, p.transferCode, p.poNumber, p.orderNo1, p.transferStage, p.transferPriority, p.facility, p.soState, rf.code rcode, rf.pickup_location rcity, sf.pickup_location scity, ${ROUTE_VENDOR} vendor
        ${from} WHERE ${sql}
        ORDER BY ${d2cPriorityOrderSql('p.transferPriority')}, p.poDate ASC, p.uid ASC, i.id ASC LIMIT ? OFFSET ?`,
       [...w.params, p.pageSize, (p.page - 1) * p.pageSize],
@@ -536,11 +537,19 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
     const state = (r.inward_po_state as string | null) ?? null;
     const dispatched = !!r.dispatched_at;
     const created = state === R.CREATED || state === R.REQUESTED || state === R.UNKNOWN;
+    // ReferenceNo: invoice number, or the SO code within one city (inward-po.service.ts inwardReferenceNo)
+    const ref = inwardReferenceNo({
+      soCode: (r.orderNo1 as string | null) ?? null, sender: (r.facility as string | null) ?? null, receiving,
+      senderCity: (r.scity as string | null) ?? null, receivingCity: (r.rcity as string | null) ?? null,
+      invoice: { invoiceDisplayCode: (r.invoice_display_code as string | null) ?? null, invoiceCode: (r.invoice_code as string | null) ?? null },
+    });
+    const refBlock = 'block' in ref ? ref.block : null;
     const blocked = !dispatched ? 'not dispatched'
       : created ? `inward PO ${state}`
         : r.soState !== R.CREATED ? 'no sale order in Uniware'
           : !receiving ? 'no receiving facility: fill it in Masters'
             : !vendor ? `vendor code missing on route ${(r.facility as string | null) ?? '-'} -> ${receiving}: fill it in Masters`
+              : refBlock ? refBlock
               : !uniwareWritesAllowed(settings, envWrites, { sender: (r.facility as string | null) ?? null, receiving }, 'receiving')
                 ? gateError({ sender: (r.facility as string | null) ?? null, receiving }).message
                 : null;

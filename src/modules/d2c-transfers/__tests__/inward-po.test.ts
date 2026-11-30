@@ -5,12 +5,12 @@ import { describe, expect, it } from 'vitest';
 import { D2C_STAGE, D2C_TAB, SHIPMENT_LOG_ACTION } from '../../../constants';
 import { HttpError } from '../../intransit/sources/http';
 import {
-  decideAfterPoCreate, decideAfterPoGet, inwardCodeOf, inwardDatesOf, inwardItemsOf, inwardReconcileCheck, InwardReserveFacts, inwardReserveBlock,
+  decideAfterPoCreate, decideAfterPoGet, inwardCodeOf, inwardReferenceNo, inwardDatesOf, inwardItemsOf, inwardReconcileCheck, InwardReserveFacts, inwardReserveBlock,
   invoiceReceivingOf, nextInwardNumber, receivingOfRemark, receivingRemark, varianceBlock, varianceBodyOf, varianceRemark,
 } from '../inward-po.service';
 import { deriveStage, tabsOf } from '../stage';
 import {
-  combineSyncErrors, GrnInvoice, GrnPlan, GrnState, grnsToRead, isCancelledPo, joinInwardCodes, planGrn, RunErrors, stageInvoices,
+  combineSyncErrors, GrnInvoice, GrnPlan, GrnState, grnsToRead, inwardCodesAreOurs, isCancelledPo, joinInwardCodes, planGrn, RunErrors, stageInvoices,
 } from '../sync-plan';
 import {
   buildInwardPoPayload, classifyPo, createPurchaseOrder, getPurchaseOrder, grnCodesOf, grnDetailOf, InwardPoInput, poDetailOf, UniwarePoster,
@@ -63,8 +63,11 @@ describe('inward PO code <SO code>-<n>', () => {
 describe('reserve rules (plan 5.5)', () => {
   const ok: InwardReserveFacts = {
     soState: 'created', soCode: 'erp_it_20261103001', reference: 'TEST_RECV|03Nov2026|1', sender: 'TEST_FACILITY', receiving: 'TEST_RECV',
-    route: { vendorCode: 'Test_Vendor' },
-    invoice: { dispatchedAt: NOW, packageStatus: 'DISPATCHED', inwardPoState: null, inwardPoCode: null, skuQty: { A: { dispatched: 5, inward: 0, received: 0 } } },
+    senderCity: 'Mumbai', receivingCity: 'Pune', route: { vendorCode: 'Test_Vendor' },
+    invoice: {
+      dispatchedAt: NOW, packageStatus: 'DISPATCHED', inwardPoState: null, inwardPoCode: null, skuQty: { A: { dispatched: 5, inward: 0, received: 0 } },
+      invoiceDisplayCode: 'PEP2627MH/0201', invoiceCode: 'INV-1',
+    },
   };
   const inv = (o: Partial<InwardReserveFacts['invoice']>) => ({ ...ok, invoice: { ...ok.invoice, ...o } });
   it('a dispatched invoice with a vendor and dispatched units passes; failed may be retried', () => {
@@ -88,18 +91,46 @@ describe('reserve rules (plan 5.5)', () => {
     expect(inwardReserveBlock({ ...ok, soState: 'failed' })).toBe('its transfer has no sale order in Uniware');
     expect(inwardReserveBlock({ ...ok, receiving: null })).toContain('no receiving facility');
   });
+  it('Reference No. needs both cities, and an invoice number across cities (user, 2026-11-30)', () => {
+    expect(inwardReserveBlock(inv({ invoiceDisplayCode: null, invoiceCode: null }))).toBe('waiting for the invoice number from Uniware');
+    expect(inwardReserveBlock({ ...ok, receivingCity: ' ' })).toBe('no city for TEST_RECV: fill it in Masters > Warehouses');
+    expect(inwardReserveBlock({ ...ok, senderCity: null })).toBe('no city for TEST_FACILITY: fill it in Masters > Warehouses');
+    // same city: the SO code, no invoice number needed
+    expect(inwardReserveBlock({ ...ok, receivingCity: ' mumbai ', invoice: { ...ok.invoice, invoiceDisplayCode: null, invoiceCode: null } })).toBeNull();
+  });
+});
+
+describe('inward PO Reference No. (user, 2026-11-30)', () => {
+  const f = {
+    soCode: 'erp_it_20261126050', sender: 'MUM_WAREHOUSE2', receiving: 'mCaff_Mumbai2', senderCity: 'Mumbai', receivingCity: 'Mumbai',
+    invoice: { invoiceDisplayCode: 'SI/M2/2627/0001', invoiceCode: 'INV-9' },
+  };
+  it('same city (case and spaces ignored) -> the SO code', () => {
+    expect(inwardReferenceNo(f)).toEqual({ value: 'erp_it_20261126050' });
+    expect(inwardReferenceNo({ ...f, receivingCity: '  MUMBAI ' })).toEqual({ value: 'erp_it_20261126050' });
+  });
+  it('different cities -> the invoice display number, else the invoice code', () => {
+    const away = { ...f, receiving: 'mCaff_Hyderabad3', receivingCity: 'Hyderabad' };
+    expect(inwardReferenceNo(away)).toEqual({ value: 'SI/M2/2627/0001' });
+    expect(inwardReferenceNo({ ...away, invoice: { invoiceDisplayCode: null, invoiceCode: 'INV-9' } })).toEqual({ value: 'INV-9' });
+    expect(inwardReferenceNo({ ...away, invoice: { invoiceDisplayCode: null, invoiceCode: null } })).toEqual({ block: 'waiting for the invoice number from Uniware' });
+  });
+  it('a blank city blocks', () => {
+    expect(inwardReferenceNo({ ...f, senderCity: '' })).toEqual({ block: 'no city for MUM_WAREHOUSE2: fill it in Masters > Warehouses' });
+  });
 });
 
 describe('create payload (contract proven on TEST_FACILITY)', () => {
   const input: InwardPoInput = {
-    code: 'erp_it_20261103001-2', vendorCode: 'Test_Vendor', facility: 'TEST_RECV', soCode: 'erp_it_20261103001', reference: 'TEST_RECV|03Nov2026|1',
+    code: 'erp_it_20261103001-2', vendorCode: 'Test_Vendor', facility: 'TEST_RECV', soCode: 'erp_it_20261103001', referenceNo: 'PEP2627MH/0201',
+    reference: 'TEST_RECV|03Nov2026|1',
     receiveBy: '2026-11-10', expiry: '2026-11-18', items: inwardItemsOf({ B: { dispatched: 3, inward: 0, received: 0 }, A: { dispatched: 7, inward: 0, received: 0 }, C: { dispatched: 0, inward: 0, received: 0 } }),
   };
   it('qty per SKU = dispatched on that invoice (0 left out), unit price 1, custom fields, deliveryDate = receive by, expiryDate = PO date + 15', () => {
     expect(buildInwardPoPayload(input)).toEqual({
       purchaseOrderCode: 'erp_it_20261103001-2', vendorCode: 'Test_Vendor', expiryDate: '2026-11-18', deliveryDate: '2026-11-10',
       purchaseOrderItems: [{ itemSKU: 'A', quantity: 7, unitPrice: 1 }, { itemSKU: 'B', quantity: 3, unitPrice: 1 }],
-      customFieldValues: [{ name: 'ReferenceNo', value: 'erp_it_20261103001' }, { name: 'ReferenceOrder', value: 'TEST_RECV|03Nov2026|1' }],
+      customFieldValues: [{ name: 'ReferenceNo', value: 'PEP2627MH/0201' }, { name: 'ReferenceOrder', value: 'TEST_RECV|03Nov2026|1' }],
     });
   });
   it('is sent with Facility = the RECEIVING facility', async () => {
@@ -135,6 +166,9 @@ describe('what an answer means', () => {
     const po = poDetailOf(fixture('po-details-created.json'));
     expect(decideAfterPoGet({ kind: 'found', po }, 'erp_it_TEST')).toEqual({ state: 'created', error: null });
     expect(decideAfterPoGet({ kind: 'found', po }, 'erp_it_OTHER')).toMatchObject({ state: 'unknown', error: expect.stringContaining('check it in Uniware') });
+    // ReferenceNo = the invoice number since 2026-11-30; the SO code (older POs, same city) still counts as ours
+    expect(decideAfterPoGet({ kind: 'found', po }, ['erp_it_OTHER', null, 'erp_it_TEST'])).toEqual({ state: 'created', error: null });
+    expect(decideAfterPoGet({ kind: 'found', po: { ...po, fields: { ...po.fields, ReferenceNo: 'PEP/1' } } }, ['erp_it_TEST', 'PEP/1'])).toEqual({ state: 'created', error: null });
     expect(decideAfterPoGet({ kind: 'not_found' }, 'erp_it_TEST')).toMatchObject({ state: 'failed' });
     expect(decideAfterPoGet({ kind: 'error', error: new HttpError(500, 'boom') }, 'erp_it_TEST')).toMatchObject({ state: 'unknown', error: expect.stringContaining('could not check') });
   });
@@ -330,6 +364,13 @@ describe('variance reason + header codes', () => {
     ])).toBe('S-1, S-2');
     expect(joinInwardCodes([{ id: '1', inwardPoState: 'requested', inwardPoCode: 'S-1' }])).toBeNull();
   });
+  it("poNumberInwardCWH is the tool's while empty or only our codes; a typed value is a person's (2026-11-30)", () => {
+    expect(inwardCodesAreOurs(null)).toBe(true);
+    expect(inwardCodesAreOurs('')).toBe(true);
+    expect(inwardCodesAreOurs('erp_it_20261103001-1, ERP_IT_20261103001-2')).toBe(true);
+    expect(inwardCodesAreOurs('MGGN1/2627/API/0051')).toBe(false);
+    expect(inwardCodesAreOurs('erp_it_20261103001-1, typed')).toBe(false);
+  });
 });
 
 describe('fixes of 2026-11-03', () => {
@@ -413,6 +454,10 @@ describe('fixes of 2026-11-03', () => {
     expect(tabsOf({ stage: p.stage, soState: 'created', openBalance: 0, invoices: [{ dispatched: true, inwardPoState: 'failed' }] })).toContain(D2C_TAB.CREATE_INWARD_PO);
     // with a GRN it is not treated as cancelled (a person must look)
     expect(isCancelledPo({ po: po('CANCELLED'), codes: ['G1'] })).toBe(false);
+    // a code a person typed on PO Overview stays
+    const typed = planGrn({ ...s, header: { ...s.header, poNumberInwardCWH: 'MUM/PO/77' } }, read, NOW);
+    expect(typed.header.poNumberInwardCWH).toBeUndefined();
+    expect(typed.logs.find((l) => l.field === 'poNumberInwardCWH')).toBeUndefined();
   });
 
   it('after a cancel the next create takes the next code (the cancelled code is kept in the requested log)', () => {
