@@ -1,6 +1,7 @@
 import {
   CHANNEL_LOCATION_MATCH,
   CHANNEL_TOLERANCES, poTotalAllowed,
+  FREEBIE,
   EXPECTED_UNIWARE_CHANNEL,
   MASTER_PRICE_CHANNELS,
   OUR_PRICE_ONLY_CHANNELS,
@@ -83,6 +84,9 @@ export interface ValidatedLine {
   /** The code the sale order is punched with (Uniware CSV + saved PO line): pepCode, or its _S code for a combo /
    *  gift kit / M_Tool when our master has it switched on (PUNCH_S). "" when the SKU is not mapped. */
   punchCode: string;
+  /** A freebie (2026-11-30, FREEBIE): pepCode is the _F code (saved line), punchCode the code without it (CSV); the
+   *  PO's own token price, no MRP / price check. Absent on results validated before. */
+  freebie?: boolean;
   /** Our product name (master), for details_purchase_orders.skuName. */
   skuName: string;
   brandName: string;
@@ -296,7 +300,12 @@ const validateLine = (
   }
   else if (candidates.length > 1) skuIssue(VALIDATION_TEXT.SKU_MANY(line.channel_sku_code, candidates.map((c) => c.pepCode).join(', ')));
   const mapped = candidates.length === 1 ? candidates[0] : null;
-  const sku = mapped ? master.skus.get(matchKey(mapped.pepCode)) : undefined;
+  const mappedSku = mapped ? master.skus.get(matchKey(mapped.pepCode)) : undefined;
+  // a freebie (_F, 2026-11-30): the base code is the SKU that ships; the _F row itself may be inactive
+  const freebie = !!mapped && FREEBIE.SUFFIX_RE.test(mapped.pepCode);
+  const base = freebie && mapped ? freebieBaseOf(mapped.pepCode, mappedSku, master.skus) : '';
+  const sku = freebie ? master.skus.get(matchKey(base)) : mappedSku;
+  if (freebie && mapped && !sku) skuIssue(VALIDATION_TEXT.FREEBIE_BASE_MISSING(mapped.pepCode, base));
   // a PEP SKU switched off on the Masters page (2026-10-28): the line goes to review (values still filled below)
   if (sku && sku.isActive === false) skuIssue(VALIDATION_TEXT.SKU_INACTIVE(sku.pepCode));
 
@@ -333,11 +342,24 @@ const validateLine = (
 
   if (!mapped) return out;
   out.pepCode = mapped.pepCode;
-  out.punchCode = punchCodeOf(mapped.pepCode, sku, master.skus);
+  out.punchCode = freebie ? base : punchCodeOf(mapped.pepCode, sku, master.skus);
   out.channelSkuId = String(mapped.id);
-  out.skuName = sku?.productName ?? mapped.productName ?? '';
+  out.skuName = (freebie ? mappedSku?.productName : undefined) ?? sku?.productName ?? mapped.productName ?? '';
   // master_skus keeps "0" for "no brand" (all combos): then the channel SKU row's brand (user, 2026-10-26).
   out.brandName = [sku?.brandName, mapped.brandName].map((b) => b?.trim() ?? '').find((b) => !NO_BRAND.includes(b)) ?? '';
+
+  if (freebie) {
+    // the PO's own token price and MRP (PEPIMS did the same); our rate only when the PO prints no price
+    out.freebie = true;
+    const poMrp = num(line.channel_mrp);
+    out.ourMrp = orEmpty(poMrp);
+    out.masterMrp = orEmpty(mapped.mrp ?? sku?.mrp ?? null);
+    const unit = poUnit ?? mapped.rateAfterMargin;
+    out.ourRate = unit === null ? '' : Math.max(round2(unit), FREEBIE.MIN_UNIT_PRICE);
+    out.masterRate = orEmpty(mapped.rateAfterMargin);
+    if (unit === null) add(validationIssue(ISSUE_TYPE.OTHER, { field: ISSUE_FIELDS.RATE, lineNo }, `${where}: ${VALIDATION_TEXT.SKU_NO_RATE(mapped.pepCode)}`));
+    return out;
+  }
 
   // MRP: the PO's vs ours (the channel's row, else master_skus).
   const ourMrp = mapped.mrp ?? sku?.mrp ?? null;
@@ -364,6 +386,16 @@ const validateLine = (
     } else add(validationIssue(ISSUE_TYPE.PRICE_MISMATCH, { field: ISSUE_FIELDS.UNIT_PRICE, lineNo, expected: rate, actual: round2(poUnit) }, where, round2(poUnit), rate, tolerance.pricePerSku));
   }
   return out;
+};
+
+/** The code a freebie (_F) is punched with: its final_pep_code when that is an active code without _F, else the code
+ *  minus _F (spelled as our master has it). */
+export const freebieBaseOf = (pepCode: string, sku: MasterSku | undefined, skus: Map<string, MasterSku>): string => {
+  const final = sku?.finalPepCode?.trim() ?? '';
+  const byFinal = final && !FREEBIE.SUFFIX_RE.test(final) ? skus.get(matchKey(final)) : undefined;
+  if (byFinal && byFinal.isActive !== false) return byFinal.pepCode;
+  const stripped = pepCode.replace(FREEBIE.SUFFIX_RE, '');
+  return skus.get(matchKey(stripped))?.pepCode ?? stripped;
 };
 
 /** Runs every check on one PO. `master` is null when the channel is not configured. */
@@ -430,7 +462,8 @@ export const validatePo = async (
     return result(location, lines, noTotals);
   }
   const poValue = round2(priced.reduce((s, l) => s + (l.poLineValue as number), 0));
-  const ourValue = round2(priced.reduce((s, l) => s + (l.chargedQty as number) * (l.ourRate as number), 0));
+  // a freebie line counts at the PO's own value on both sides (its punch price is rounded up to Rs 0.01)
+  const ourValue = round2(priced.reduce((s, l) => s + (l.freebie ? (l.poLineValue as number) : (l.chargedQty as number) * (l.ourRate as number)), 0));
   const difference = round2(poValue - ourValue);
   const allowed = poTotalAllowed(tolerance, ourValue);
   // Lines the reviewer kept at OUR price (price check) explain their part of the difference: only the rest counts.

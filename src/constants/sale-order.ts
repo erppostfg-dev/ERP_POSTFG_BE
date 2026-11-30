@@ -51,6 +51,19 @@ export const PUNCH_S = {
 } as const;
 
 /**
+ * Freebies (user + PM 2026-11-30): a channel SKU mapped to one of our "_F" codes (15smcaf370_WB_N1_F) is a free item the
+ * warehouse stickers. The saved PO line (PO Overview) keeps the _F code; the Uniware CSV punches the code WITHOUT it (the
+ * _F codes are not in Uniware): master_skus.final_pep_code when it names an active code, else the code minus "_F". As in
+ * PEPIMS (714 lines, Jan-Nov 2026): the PO's own token price (about Rs 0.001-0.01 per unit), never our rate; no combo rule
+ * (no freebie combo ever, CMB156_F unused). The _F row may be inactive in the SKU master: the base SKU must be active.
+ */
+export const FREEBIE = {
+  SUFFIX_RE: /_F$/i,
+  /** Uniware's Selling Price has 2 decimals: a token price that rounds to 0.00 is punched at this. */
+  MIN_UNIT_PRICE: 0.01,
+} as const;
+
+/**
  * A PO number as it may stand in a file name (2026-11-05): slashes / backslashes -> "-" (Octavos "OG/00381/2026-27" ->
  * OG-00381-2026-27_final_<date>.csv; a "/" made a sub-folder). Every PO number without them stays exactly as it was.
  */

@@ -114,11 +114,13 @@ export const poRows = (
   };
   const details = lines.map((l: ValidatedLine, i): Partial<DetailsPurchaseOrder> => {
     const gmv = round2(n(l.qty) * n(l.ourMrp));
-    const poValue = round2(n(l.chargedQty) * n(l.ourRate));
+    // a freebie keeps the PO's own value (its punch price may be rounded up to Rs 0.01, FREEBIE)
+    const poValue = l.freebie ? round2(n(l.poLineValue)) : round2(n(l.chargedQty) * n(l.ourRate));
     return {
       srNo: String(i + 1),
       skuName: l.skuName || null,
-      skuCode: punchCode(l),
+      // a freebie shows its _F code here (PO Overview: the warehouse stickers it); the CSV punches the code without it
+      skuCode: l.freebie ? l.pepCode : punchCode(l),
       channelSkuCode: l.channelSkuCode,
       qty: n(l.qty),
       gmv,
