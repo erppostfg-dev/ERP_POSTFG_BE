@@ -400,8 +400,11 @@ export const D2C_UNIWARE = {
   DUPLICATE_CODE_NO: 30002,
   /** PO details of a code Uniware does not have: refused 80060 INVALID_PURCHASE_ORDER_CODE (read-only probe 2026-11-03). */
   INVALID_PURCHASE_ORDER_CODE: 'INVALID_PURCHASE_ORDER_CODE',
-  /** Custom fields of the inward PO (PEPIMS-era practice): ReferenceNo = SO code, ReferenceOrder = reference ID. */
-  PO_FIELD_SO: 'ReferenceNo',
+  /**
+   * Custom fields of the inward PO. ReferenceNo = the invoice number, or the SO code when sender and receiver are in
+   * the same city (user, 2026-11-30; was always the SO code); ReferenceOrder = the SO's reference ID (displayOrderCode).
+   */
+  PO_FIELD_REFERENCE_NO: 'ReferenceNo',
   PO_FIELD_REFERENCE: 'ReferenceOrder',
 } as const;
 

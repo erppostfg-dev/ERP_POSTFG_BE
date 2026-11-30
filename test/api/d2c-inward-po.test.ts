@@ -10,7 +10,7 @@ import { covers } from '../helpers/routes';
 /*
  * D2C internal transfers, phase 7 (2026-11-03): inward PO per dispatched invoice (202 job), the invoice list of the
  * Create inward PO / Inward POs tabs, the GRN read of the sync and the variance reason. Uniware is a fake
- * (setUniwareClient). Sender TEST_FACILITY (the gate lets only the test facilities write), receiver TEST_RECV.
+ * (setUniwareClient). Sender TEST_FACILITY (Mumbai; the gate lets only the test facilities write), receiver TEST_RECV (Pune).
  * The transfer is put straight into "dispatched" with SQL (the SO / package part is phase 5 / 6's tests).
  */
 covers(['GET /d2c-transfers/invoices', 'POST /d2c-transfers/create-inward-po', 'POST /d2c-transfers/invoices/:invoiceId/variance-reason']);
@@ -47,8 +47,8 @@ beforeEach(async () => {
   calls = [];
   answer = () => ({ successful: true });
   setUniwareClient(fake);
-  senderId = await insert('master_facilities', { code: 'TEST_FACILITY', name: 'Test', is_active: 1, source: 'manual', uniware_export: 0, allow_internal_transfer: 1 });
-  const receivingId = await insert('master_facilities', { code: 'TEST_RECV', name: 'Receiver', is_active: 1, source: 'manual', uniware_export: 0, allow_internal_transfer: 1 });
+  senderId = await insert('master_facilities', { code: 'TEST_FACILITY', name: 'Test', is_active: 1, source: 'manual', uniware_export: 0, allow_internal_transfer: 1, pickup_location: 'Mumbai' });
+  const receivingId = await insert('master_facilities', { code: 'TEST_RECV', name: 'Receiver', is_active: 1, source: 'manual', uniware_export: 0, allow_internal_transfer: 1, pickup_location: 'Pune' });
   // gate closed: sender AND receiving facility must both be test facilities
   await rows("UPDATE app_state SET value = JSON_SET(value, '$.testFacilities', JSON_ARRAY('TEST_FACILITY', 'TEST_RECV')) WHERE state_key = 'd2c:settings'");
   const ch = { id: await seedTransferChannel() };
@@ -114,12 +114,41 @@ describe('create inward PO', () => {
     expect(sent.body).toMatchObject({
       expiryDate: addDays(todayIst(), 15), deliveryDate: todayIst(),
       purchaseOrderCode: 'erp_it_20261103001-1', vendorCode: 'Test_Vendor', purchaseOrderItems: [{ itemSKU: m.pepCode, quantity: 10, unitPrice: 1 }],
-      customFieldValues: [{ name: 'ReferenceNo', value: 'erp_it_20261103001' }, { name: 'ReferenceOrder', value: expect.any(String) }],
+      customFieldValues: [{ name: 'ReferenceNo', value: 'SI/1' }, { name: 'ReferenceOrder', value: expect.stringMatching(/^TEST_PFX\|/) }],
     });
     expect(await invoice(invoiceId)).toMatchObject({ inward_po_state: 'created', inward_po_code: 'erp_it_20261103001-1' });
     expect(await head(uid)).toMatchObject({ poNumberInwardCWH: 'erp_it_20261103001-1', transferStage: 'inward_po_created' });
     const logs = await rows<{ action: string }>('SELECT action FROM shipment_logs WHERE shipment_uid = ? ORDER BY id', [uid]);
     expect(logs.map((l) => l.action)).toEqual(expect.arrayContaining(['inward_po_requested', 'inward_po_created', 'stage_changed']));
+  });
+
+  it('Reference No. = the SO code when both warehouses are in one city (user, 2026-11-30)', async () => {
+    const { invoiceId } = await dispatched();
+    await rows("UPDATE master_facilities SET pickup_location = ' mumbai' WHERE code = 'TEST_RECV'");
+    await waitJob((await api().post(`${P}/create-inward-po`).set('Cookie', admin.cookie).send({ invoiceIds: [invoiceId], receiveBy: todayIst() }).expect(202)).body.data.id);
+    const sent = calls.find((c) => c.path.endsWith('/purchaseOrder/create'))!;
+    expect((sent.body.customFieldValues as unknown[])[0]).toEqual({ name: 'ReferenceNo', value: 'erp_it_20261103001' });
+  });
+
+  it('across cities with no invoice number yet / a warehouse with no city: blocked, nothing sent', async () => {
+    const { invoiceId } = await dispatched();
+    await rows('UPDATE po_invoices SET invoice_code = NULL, invoice_display_code = NULL WHERE id = ?', [invoiceId]);
+    let row = (await api().get(`${P}/invoices?tab=create_inward_po`).set('Cookie', admin.cookie).expect(200)).body.data[0];
+    expect(row).toMatchObject({ canCreate: false, createBlockedBecause: 'waiting for the invoice number from Uniware' });
+    const job = await waitJob((await api().post(`${P}/create-inward-po`).set('Cookie', admin.cookie).send({ invoiceIds: [invoiceId], receiveBy: todayIst() }).expect(202)).body.data.id);
+    expect(job.results[0]).toMatchObject({ outcome: 'skipped', error: expect.stringContaining('waiting for the invoice number') });
+    await rows("UPDATE master_facilities SET pickup_location = NULL WHERE code = 'TEST_RECV'");
+    row = (await api().get(`${P}/invoices?tab=create_inward_po`).set('Cookie', admin.cookie).expect(200)).body.data[0];
+    expect(row.createBlockedBecause).toBe('no city for TEST_RECV: fill it in Masters > Warehouses');
+    expect(calls.filter((c) => c.path.endsWith('/purchaseOrder/create'))).toHaveLength(0);
+  });
+
+  it('a code a person typed in PO Number (Inward - CWH) stays when the inward PO is created', async () => {
+    const { uid, invoiceId } = await dispatched();
+    await rows("UPDATE master_purchase_orders SET poNumberInwardCWH = 'TYPED/1' WHERE uid = ?", [uid]);
+    await waitJob((await api().post(`${P}/create-inward-po`).set('Cookie', admin.cookie).send({ invoiceIds: [invoiceId], receiveBy: todayIst() }).expect(202)).body.data.id);
+    expect(await invoice(invoiceId)).toMatchObject({ inward_po_state: 'created' });
+    expect(await head(uid)).toMatchObject({ poNumberInwardCWH: 'TYPED/1' });
   });
 
   it('refused: failed + reason; a retry keeps the same code', async () => {

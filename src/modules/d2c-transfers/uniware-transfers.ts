@@ -277,8 +277,10 @@ export interface InwardPoInput {
   vendorCode: string;
   /** Receiving facility code (Facility header). */
   facility: string;
-  /** SO code -> custom field ReferenceNo. */
+  /** The transfer's SO code (the <SO>-<n> code is made from it). */
   soCode: string;
+  /** -> custom field ReferenceNo: the invoice number, or the SO code within one city (inwardReferenceNo). */
+  referenceNo: string;
   /** Reference ID -> custom field ReferenceOrder. */
   reference: string;
   /** 'YYYY-MM-DD': "Receive by", picked in the dialog -> Uniware deliveryDate. */
@@ -296,7 +298,7 @@ export const buildInwardPoPayload = (o: InwardPoInput) => ({
   deliveryDate: o.receiveBy,
   purchaseOrderItems: o.items.filter((i) => i.qty > 0).map((i) => ({ itemSKU: i.sku, quantity: i.qty, unitPrice: D2C_PRICE.INWARD_PO_UNIT_PRICE })),
   customFieldValues: [
-    { name: D2C_UNIWARE.PO_FIELD_SO, value: o.soCode },
+    { name: D2C_UNIWARE.PO_FIELD_REFERENCE_NO, value: o.referenceNo },
     { name: D2C_UNIWARE.PO_FIELD_REFERENCE, value: o.reference },
   ],
 });
