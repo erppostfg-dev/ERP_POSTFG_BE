@@ -390,7 +390,7 @@ const validateLine = (
 
 /** The code a freebie (_F) is punched with: its final_pep_code when that is an active code without _F, else the code
  *  minus _F (spelled as our master has it). */
-export const freebieBaseOf = (pepCode: string, sku: MasterSku | undefined, skus: Map<string, MasterSku>): string => {
+const freebieBaseOf = (pepCode: string, sku: MasterSku | undefined, skus: Map<string, MasterSku>): string => {
   const final = sku?.finalPepCode?.trim() ?? '';
   const byFinal = final && !FREEBIE.SUFFIX_RE.test(final) ? skus.get(matchKey(final)) : undefined;
   if (byFinal && byFinal.isActive !== false) return byFinal.pepCode;
