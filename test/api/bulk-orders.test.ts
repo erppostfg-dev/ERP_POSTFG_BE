@@ -493,6 +493,22 @@ describe('bulk orders: payment check + documents + settings (2026-11-12)', () =>
     expect((await up(mkt, m.id, 'invoice', PDF, 'late.pdf').expect(409)).body.error.code).toBe('BULK_ORDER_CLOSED');
   });
 
+  it('Institutional KYC (2026-11-30): GST certificate, PAN card, cancelled cheque on Institutional orders only; a new one replaces the old; payment untouched', async () => {
+    const i = (await create(inst, order({ type: 'institutional' })).expect(201)).body.data;
+    for (const [kind, name] of [['gst_certificate', 'gst.pdf'], ['pan_card', 'pan.png'], ['cancelled_cheque', 'cheque.pdf']]) {
+      await up(inst, i.id, kind, name.endsWith('.png') ? PNG : PDF, name).expect(201);
+    }
+    const again = (await up(inst, i.id, 'pan_card', PDF, 'pan-2.pdf').expect(201)).body.data;
+    expect(again.documents.filter((d: { kind: string }) => d.kind === 'pan_card').map((d: { fileName: string; replacedAt: string | null }) => [d.fileName, d.replacedAt === null]))
+      .toEqual([['pan-2.pdf', true], ['pan.png', false]]);
+    expect(again.payment.status).toBe('unbilled'); // KYC is not a payment
+    const m = (await create(mkt, order()).expect(201)).body.data;
+    const refused = await up(mkt, m.id, 'gst_certificate', PDF, 'gst.pdf').expect(400);
+    expect(fields(refused)).toEqual(['kind']);
+    expect(refused.body.error.details[0].message).toContain('not an Institutional order');
+    expect(await count('bulk_order_documents')).toBe(4);
+  });
+
   it('our team: PO review editors upload (viewers only read), see payment + documents; portal people are refused', async () => {
     const i = (await create(inst, order({ type: 'institutional' })).expect(201)).body.data;
     const d = (await up(opsExec, i.id, 'invoice', PDF, 'inv-77.pdf', T).expect(201)).body.data;

@@ -290,9 +290,19 @@ export const BULK_DOC_KIND = {
   PAYMENT_PROOF: 'payment_proof',
   /** 2026-11-24: a QR code to pay with (payment details; CAPABILITY.BULK_PAYMENT_DETAILS); a new one replaces the old. */
   PAYMENT_QR: 'payment_qr',
+  /** 2026-11-30 (PM): an Institutional buyer's KYC documents (BULK_KYC_KINDS); a new one replaces the old. */
+  GST_CERTIFICATE: 'gst_certificate',
+  PAN_CARD: 'pan_card',
+  CANCELLED_CHEQUE: 'cancelled_cheque',
 } as const;
 export type BulkDocKind = (typeof BULK_DOC_KIND)[keyof typeof BULK_DOC_KIND];
 export const BULK_DOC_KINDS = Object.values(BULK_DOC_KIND) as BulkDocKind[];
+/**
+ * 2026-11-30 (PM: "GST, PAN card, cancelled cheque: institutional orders need upload"): the documents an Institutional order
+ * asks for. Only on Institutional orders; they never block approval or processing (as the payment), the screens show
+ * which are still missing.
+ */
+export const BULK_KYC_KINDS: readonly BulkDocKind[] = [BULK_DOC_KIND.GST_CERTIFICATE, BULK_DOC_KIND.PAN_CARD, BULK_DOC_KIND.CANCELLED_CHEQUE];
 
 export const BULK_DOCS = {
   /** One file per upload, multipart field name. */

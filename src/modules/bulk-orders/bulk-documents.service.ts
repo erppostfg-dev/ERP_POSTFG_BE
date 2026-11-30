@@ -7,6 +7,8 @@ import {
   CAPABILITY,
   BULK_DOC_KIND,
   BULK_DOC_KINDS,
+  BULK_KYC_KINDS,
+  BULK_ORDER_TYPE,
   BULK_DOCS,
   BULK_EVENT,
   BULK_ORDER_STATUS,
@@ -78,13 +80,19 @@ const checkUpload = (body: Record<string, unknown>, file: DocFile | undefined) =
 /** Stores the file in S3, then (one transaction) the row, older ones of the kind replaced, payment status, timeline. */
 const addDocument = async (orderId: string, byUserId: number, body: Record<string, unknown>, file: DocFile | undefined): Promise<void> => {
   const u = checkUpload(body, file);
-  const found = await AppDataSource.getRepository(BulkOrder).findOne({ select: { id: true, poNumber: true, paymentStatus: true }, where: { id: orderId } });
+  const found = await AppDataSource.getRepository(BulkOrder).findOne({ select: { id: true, poNumber: true, paymentStatus: true, orderType: true }, where: { id: orderId } });
   if (!found) throw appError(ERROR_CODES.BULK_ORDER_NOT_FOUND, orderId);
   const po = found.poNumber;
   // no payment check on the order (Marketing, user 2026-11-13: "don't show the payment upload to marketing"): no proof
   if (u.kind === BULK_DOC_KIND.PAYMENT_PROOF && !found.paymentStatus) {
     const c = new Checker();
     c.add(F.KIND, `${po} has no payment check: upload a proforma or an invoice instead`);
+    c.fail();
+  }
+  // GST certificate / PAN card / cancelled cheque (2026-11-30): an Institutional buyer's documents only
+  if (BULK_KYC_KINDS.includes(u.kind) && found.orderType !== BULK_ORDER_TYPE.INSTITUTIONAL) {
+    const c = new Checker();
+    c.add(F.KIND, `${po} is not an Institutional order: GST certificate, PAN card and cancelled cheque are asked only of Institutional buyers`);
     c.fail();
   }
   const s3Url = s3UrlOfKey(`${BULK_DOCS.S3_FOLDER}/${po}/${randomUUID()}${u.ext}`);
