@@ -5,10 +5,11 @@ import {
 } from '../frame';
 import { cleanCols } from '../io';
 import { SRC_PO } from './combined-intransit';
+import { ENTITY, entityOfFacility } from './entity';
 
 /* Stock on hand per channel/facility, combined with in-transit units (inventory.py, legacy stageI). */
 
-const OUT_COLS = ['Channel SKU Code', 'SKU Code', 'SKU Name', 'Fulfilment Centre', 'Final Location', 'Channel Name', 'Channel type', 'Stock Type', 'Final Units'];
+const OUT_COLS = ['Channel SKU Code', 'SKU Code', 'SKU Name', 'Fulfilment Centre', 'Final Location', 'Channel Name', 'Channel type', 'Stock Type', 'Entity', 'Final Units'];
 export const KEY = OUT_COLS.slice(0, -1);
 const CANON_COLS = ['Channel SKU Code', 'SKU Code', 'Fulfilment Centre', 'Final Location', 'Channel Name', 'Channel type', 'Stock Type'];
 
@@ -18,7 +19,7 @@ const FACILITY_LOCATION_OVERRIDE = new Map([
   ['mum_warehouse2', 'mumbai'], ['ggn_warehouse', 'gurgaon'], ['hyp_b2b_ggn', 'gurgaon'],
   ['hyp_b2b_mum2', 'mumbai'], ['return_mum2', 'mumbai'], ['return_ggn', 'gurgaon'],
   // the Kolkata warehouse keeps its code as Final Location (reference report); listed so it is not "no Final Location"
-  ['kol_warehouse', 'KOL_WAREHOUSE'],
+  ['kol_warehouse', 'KOL_WAREHOUSE'], ['hyp_b2b_kol', 'KOL_WAREHOUSE'],
 ]);
 /**
  * D2C hubs and stock in transit to them keep their own code as Final Location (mCaff_Gurgaon3; Gurgaon3 for a transfer
@@ -31,7 +32,7 @@ const FC_CHANNEL_OVERRIDE = new Map([
   ['hyp_b2b_mum2', 'MUMMWH'], ['mum_warehouse2', 'MUMMWH'], ['mumbai', 'MUMMWH'],
   ['ggn_warehouse', 'GGNMWH'], ['hyp_b2b_ggn', 'GGNMWH'], ['gurgaon', 'GGNMWH'],
   // the Kolkata warehouse (Beyond-KOL), reported as KOLMWH at Final Location KOL_WAREHOUSE as in the reference report
-  ['kol_warehouse', 'KOLMWH'],
+  ['kol_warehouse', 'KOLMWH'], ['hyp_b2b_kol', 'KOLMWH'],
 ]);
 /** Bare city names are also Myntra WH locations: they only override rows that already belong to a warehouse channel. */
 const CITY_FC = new Set(['mumbai', 'gurgaon']);
@@ -233,6 +234,7 @@ export const run = async (ctx: Context): Promise<void> => {
 
   const parts = [...(await marketplaceSoh(ctx, skuMap, drop)), ...facilitySoh(ctx, ex)];
   let soh = Frame.concat(parts.map((p) => p.frame));
+  soh = soh.set(ENTITY.COLUMN, s(soh.get('Fulfilment Centre')).map(entityOfFacility));
   const skuMissing = parts.flatMap((p) => p.skuMissing);
   const facMissing = parts.flatMap((p) => p.facMissing);
 
@@ -288,6 +290,8 @@ export const run = async (ctx: Context): Promise<void> => {
     'Stock Type': 'Intransit',
     'Final Units': toNumeric(combIt.get('final Intransit units')).map((v) => v ?? 0),
   }, combIt.length);
+  // stock on its way to a Kreative warehouse is Kreative's (Fulfilment Centre = where it is going)
+  it = it.set(ENTITY.COLUMN, s(it.get('Fulfilment Centre')).map(entityOfFacility));
   it = it.set('Channel type', fillna(mapWith(lowerAll(it.get('Channel Name') as string[]), CHANNEL_TYPE), ''));
   it = applyFcOverride(it);
   const [itLoc, itLocMissing] = resolve(it.get('Channel Name'), it.get('Fulfilment Centre'));
