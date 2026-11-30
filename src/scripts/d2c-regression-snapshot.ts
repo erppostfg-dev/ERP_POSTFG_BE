@@ -79,7 +79,7 @@ const main = async (): Promise<void> => {
     sections['po-overview-lines'] = await allPages((page) => listLines(noFilters, { page, pageSize: PAGE_SIZE }, fullAccess));
     sections['po-overview-filter-options'] = await getFilterOptions();
     // as GET /po-overview/changes answers: transfer changes dropped, no flag
-    sections['po-overview-changes'] = (await changesSince(after)).filter((c) => !c.isTransfer).map(({ isTransfer: _t, ...c }) => c);
+    sections['po-overview-changes'] = (await changesSince(after)).filter((c) => !c.isTransfer).map(({ isTransfer: _t, onOverview: _o, ...c }) => c);
     for (const status of Object.values(UPLOAD_STATUS) as UploadStatus[]) {
       sections[`po-review-${status}`] = await allPages((page) => listPoReview({ status, page, pageSize: PO_REVIEW_LIST.MAX_PAGE_SIZE }));
     }

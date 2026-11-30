@@ -12,7 +12,7 @@ import { covers } from '../helpers/routes';
  * D2C internal transfers, phase 3 (2026-11-03; no Uniware calls): upload (template / preview / import), the form,
  * the reads (list per tab, counts, detail, timeline, export, options, SKU picker, next reference), draft edit with the
  * edit token, cancel, expiry change and the live feed (transfer changes only). Transfers are master_purchase_orders
- * rows with transferCode set; they must never show on PO Overview.
+ * rows with transferCode set; on PO Overview only once their sale order is in Uniware (2026-11-30, was never).
  */
 covers([
   'GET /d2c-transfers', 'GET /d2c-transfers/counts', 'GET /d2c-transfers/export', 'GET /d2c-transfers/options', 'GET /d2c-transfers/skus',
@@ -124,9 +124,23 @@ describe('upload', () => {
     const [state] = await rows<{ value: unknown }>("SELECT value FROM app_state WHERE state_key = 'd2c:ref-serial'");
     expect(JSON.stringify(state.value)).toContain(`"${today}":2`);
 
-    // PO Overview never shows transfers
+    // PO Overview (2026-11-30): a draft is not shown; once its sale order is in Uniware it is, also under the receiving
+    // warehouse's filter, and edited there like any PO (History too)
     const po = await api().get(`${V}/po-overview/shipments`).set('Cookie', admin.cookie).expect(200);
     expect(po.body.meta.total).toBe(0);
+    const uid = String(d.transfers[0].uid);
+    await api().get(`${V}/po-overview/shipments/${uid}`).set('Cookie', admin.cookie).expect(404);
+    await rows("UPDATE master_purchase_orders SET soState = 'created', orderNo1 = 'erp_it_TEST001', transferStage = 'sale_order', statusWarehouse = 'Confirmed' WHERE uid = ?", [uid]);
+    const shown = (await api().get(`${V}/po-overview/shipments`).set('Cookie', admin.cookie).expect(200)).body;
+    expect(shown.meta.total).toBe(1);
+    expect(shown.data[0]).toMatchObject({ uid, poNumber: ref(1), channel: 'McaffeineB2C' });
+    for (const f of ['TEST_SEND', 'TEST_RECV']) {
+      expect((await api().get(`${V}/po-overview/shipments`).query({ facility: f }).set('Cookie', admin.cookie).expect(200)).body.meta.total).toBe(1);
+    }
+    expect((await api().get(`${V}/po-overview/shipments`).query({ facility: 'TEST_WH1' }).set('Cookie', admin.cookie).expect(200)).body.meta.total).toBe(0);
+    await api().patch(`${V}/po-overview/shipments/${uid}`).set('Cookie', admin.cookie).send({ changes: { remarksWarehouse: { from: null, to: 'call before sending' } } }).expect(200);
+    const hist = (await api().get(`${V}/po-overview/shipments/${uid}/history`).set('Cookie', admin.cookie).expect(200)).body.data as { field: string }[];
+    expect(hist.map((h) => h.field)).toContain('remarksWarehouse');
   });
 
   it('import with one bad row: 422, nothing written, no file kept', async () => {

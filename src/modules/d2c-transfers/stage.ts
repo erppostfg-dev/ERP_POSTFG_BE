@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { D2C_REQUEST_STATE, D2C_SOURCE_TAG, D2C_STAGE, D2C_STATUS_TEXT, D2C_TAB, D2cStage, D2cTab } from '../../constants';
+import { D2C_REQUEST_STATE, D2C_SOURCE_TAG, D2C_STAGE, D2C_STATUS_LADDER, D2C_STATUS_TEXT, D2C_TAB, D2cStage, D2cTab } from '../../constants';
 
 /*
  * Pure rules of a transfer (no database): status texts per stage (plan 1.5), sub-tab membership from facts (1.3), the
@@ -11,6 +11,30 @@ import { D2C_REQUEST_STATE, D2C_SOURCE_TAG, D2C_STAGE, D2C_STATUS_TEXT, D2C_TAB,
 export const statusTextsOf = (stage: D2cStage) => {
   const t = D2C_STATUS_TEXT[stage];
   return { statusPlanning: t.planning, statusWarehouse: t.warehouse, statusLogistics: t.logistics };
+};
+
+type StatusCols = { statusPlanning?: string | null; statusWarehouse?: string | null; statusLogistics?: string | null };
+
+/**
+ * The status texts of a new stage, only where the tool may write (2026-11-30, D2C_STATUS_LADDER): an empty column, or
+ * one still holding the tool's own value, moved forward on its ladder (a null target clears only the tool's own value).
+ * A person's value (Hold, Delayed, ...) is never touched, as the channel PO Uniware sync.
+ */
+export const statusUpdatesOf = (cur: StatusCols, stage: D2cStage): Partial<Record<keyof StatusCols, string | null>> => {
+  const target = statusTextsOf(stage);
+  const out: Partial<Record<keyof StatusCols, string | null>> = {};
+  for (const col of Object.keys(D2C_STATUS_LADDER) as (keyof StatusCols)[]) {
+    const ladder = D2C_STATUS_LADDER[col];
+    const now = (cur[col] ?? '').trim();
+    const next = target[col];
+    if ((next ?? '') === now) continue;
+    if (!now) { if (next) out[col] = next; continue; }
+    const at = ladder.indexOf(now);
+    if (at < 0) continue; // a person's value
+    if (next === null) out[col] = null; // the tool's own value cleared (e.g. a cancelled transfer)
+    else if (ladder.indexOf(next) > at) out[col] = next;
+  }
+  return out;
 };
 
 export interface TabFacts {

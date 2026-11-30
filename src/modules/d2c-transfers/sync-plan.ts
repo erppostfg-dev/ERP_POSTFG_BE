@@ -4,7 +4,7 @@ import {
 import type { DetailsPurchaseOrder, MasterPurchaseOrder, PoInvoice, PoInvoiceGrn, PoInvoiceSkuQty } from '../../entities';
 import { HttpError, sleep } from '../intransit/sources/http';
 import { todayIst } from './reference';
-import { deriveStage, statusTextsOf } from './stage';
+import { deriveStage, statusUpdatesOf } from './stage';
 import type { LogRow } from './transfers.service';
 import { GrnDetail, itemCodeOf, PoDetail } from './uniware-transfers';
 
@@ -94,7 +94,7 @@ const soStatusText = (so: SoDetail): string =>
 
 export type SyncHeader = Pick<MasterPurchaseOrder,
   'uid' | 'transferStage' | 'soState' | 'rtsDate' | 'dispatchDate' | 'invoiceChallanNumber' | 'invoiceDate' | 'invoiceValue' | 'balanceClosedReason'
-  | 'syncError'>;
+  | 'syncError'> & Partial<Pick<MasterPurchaseOrder, 'statusPlanning' | 'statusWarehouse' | 'statusLogistics'>>;
 export type SyncLine = Pick<DetailsPurchaseOrder, 'id' | 'skuCode' | 'qty' | 'updatedQty' | 'dispatchedQty' | 'allocatedQty' | 'gmv' | 'poValue'>;
 export type SyncInvoice = Pick<PoInvoice,
   'shippingPackageCode' | 'saleOrderCode' | 'invoiceCode' | 'invoiceDisplayCode' | 'invoiceDate' | 'packageStatus' | 'dispatchedAt' | 'units' | 'skuQty'
@@ -276,7 +276,8 @@ export const planSync = (state: SyncState, so: SoDetail, now: Date = new Date())
   const live2 = allInvoices.filter((i) => i.packageStatus !== D2C_PACKAGE_STATUS.CANCELLED);
   const minTime = (ds: (Date | null)[]) => ds.filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
   const firstDispatch = minTime(shipped.map((i) => i.dispatchedAt));
-  if (firstDispatch && dayOf(h.dispatchDate) !== todayIst(firstDispatch)) {
+  // 2026-11-30: filled only when empty (a person's date stays; as the channel PO sync)
+  if (firstDispatch && !dayOf(h.dispatchDate)) {
     header.dispatchDate = todayIst(firstDispatch);
     fieldLog('dispatchDate', dayOf(h.dispatchDate), header.dispatchDate);
   }
@@ -289,14 +290,17 @@ export const planSync = (state: SyncState, so: SoDetail, now: Date = new Date())
     .sort((a, b) => (a.invoiceDate ? new Date(a.invoiceDate).getTime() : 0) - (b.invoiceDate ? new Date(b.invoiceDate).getTime() : 0) || a.shippingPackageCode.localeCompare(b.shippingPackageCode));
   if (invoiced.length) {
     const numbers = [...new Set(invoiced.map((i) => (i.invoiceDisplayCode ?? i.invoiceCode) as string))].join(', ').slice(0, 255);
-    if ((h.invoiceChallanNumber ?? null) !== numbers) {
+    // 2026-11-30: the tool's own as long as every number in it is one of Uniware's (more invoices = more numbers);
+    // a number a person typed over it = theirs: invoice number / date / value are not touched any more
+    const ours = !h.invoiceChallanNumber || h.invoiceChallanNumber.split(',').map((x) => x.trim()).filter(Boolean).every((x) => numbers.split(', ').includes(x));
+    if (ours && (h.invoiceChallanNumber ?? null) !== numbers) {
       header.invoiceChallanNumber = numbers;
       fieldLog('invoiceChallanNumber', h.invoiceChallanNumber, numbers);
     }
     const first = minTime(invoiced.map((i) => i.invoiceDate));
-    if (first && dayOf(h.invoiceDate) !== todayIst(first)) header.invoiceDate = todayIst(first);
+    if (ours && first && !dayOf(h.invoiceDate)) header.invoiceDate = todayIst(first);
     const values = so.packages.filter((p) => p.status !== D2C_PACKAGE_STATUS.CANCELLED && (p.invoiceCode || p.invoiceDisplayCode));
-    if (values.length && values.every((p) => p.value !== null)) {
+    if (ours && values.length && values.every((p) => p.value !== null)) {
       const value = round2(values.reduce((s, p) => s + (p.value as number), 0));
       if (h.invoiceValue === null || h.invoiceValue === undefined || round2(Number(h.invoiceValue)) !== value) header.invoiceValue = value;
     }
@@ -316,7 +320,7 @@ export const planSync = (state: SyncState, so: SoDetail, now: Date = new Date())
     })),
   });
   if (stage !== h.transferStage) {
-    Object.assign(header, { transferStage: stage, transferStageAt: now, ...statusTextsOf(stage) });
+    Object.assign(header, { transferStage: stage, transferStageAt: now, ...statusUpdatesOf(h, stage) });
     logs.push({ uid, action: SHIPMENT_LOG_ACTION.STAGE_CHANGED, source: src, field: 'transferStage', oldValue: h.transferStage, newValue: stage, uniwareStatus });
   }
   // syncError is set / cleared once per run by the caller (combineSyncErrors), never here
@@ -341,7 +345,7 @@ export type GrnInvoice = Pick<PoInvoice,
   | 'inwardPoState' | 'inwardPoStatus' | 'grnCodes' | 'receivedUnits' | 'grnCompletedAt' | 'varianceReason'>;
 export type GrnLine = Pick<DetailsPurchaseOrder, 'id' | 'skuCode' | 'qty' | 'updatedQty' | 'dispatchedQty' | 'channelInwardingQuantity'>;
 export interface GrnState {
-  header: Pick<MasterPurchaseOrder, 'uid' | 'transferStage' | 'soState' | 'deliveryDate' | 'poNumberInwardCWH'>;
+  header: Pick<MasterPurchaseOrder, 'uid' | 'transferStage' | 'soState' | 'deliveryDate' | 'poNumberInwardCWH'> & Partial<Pick<MasterPurchaseOrder, 'statusPlanning' | 'statusWarehouse' | 'statusLogistics'>>;
   lines: GrnLine[];
   invoices: GrnInvoice[];
 }
@@ -527,7 +531,7 @@ export const planGrn = (state: GrnState, read: GrnRead, now: Date = new Date()):
     invoices: stageInvoices(after),
   });
   if (stage !== h.transferStage) {
-    Object.assign(header, { transferStage: stage, transferStageAt: now, ...statusTextsOf(stage) });
+    Object.assign(header, { transferStage: stage, transferStageAt: now, ...statusUpdatesOf(h, stage) });
     logs.push({ uid, action: SHIPMENT_LOG_ACTION.STAGE_CHANGED, source: src, field: 'transferStage', oldValue: h.transferStage, newValue: stage, uniwareStatus });
   }
   return { invoice: set, lines, header, logs, stage, complete, changed: Object.keys(set).length > 0 || lines.length > 0 || Object.keys(header).length > 0 };

@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { AppDataSource } from '../../config/data-source';
 import {
   APPOINTMENT_FIELD,
+  D2C_REQUEST_STATE,
   COLUMN_ACCESS,
   DAY_PATTERN,
   EDIT_TEXT_MAX,
@@ -141,8 +142,9 @@ export const saveShipment = async (
   await AppDataSource.transaction(async (m) => {
     const repo = m.getRepository(MasterPurchaseOrder);
     const po = await repo.findOne({ where: { uid }, lock: { mode: 'pessimistic_write' } });
-    // a D2C internal transfer is not a PO Overview shipment (2026-11-03): changed only by its own screen
-    if (!po || po.transferCode) throw appError(ERROR_CODES.SHIPMENT_NOT_FOUND, uid);
+    // a D2C transfer is edited here like any PO once its sale order is in Uniware (2026-11-30; the tool's sync never
+    // writes over a person's value: stage.ts statusUpdatesOf); before that it is only its own screen's
+    if (!po || (po.transferCode && po.soState !== D2C_REQUEST_STATE.CREATED)) throw appError(ERROR_CODES.SHIPMENT_NOT_FOUND, uid);
     // 2. this shipment
     if (!canEditShipment(a, po.facilityId)) throw appError(ERROR_CODES.SHIPMENT_NOT_EDITABLE, uid);
 
@@ -223,10 +225,10 @@ export interface HistoryItem {
  * field) but without their old / new values, so hidden columns stay hidden.
  */
 export const shipmentHistory = async (uid: string, hidden: Set<string>): Promise<HistoryItem[]> => {
-  // a D2C internal transfer is not a PO Overview shipment (2026-11-03): its history is on its own screen
+  // a D2C transfer before its sale order is in Uniware is not a PO Overview shipment (2026-11-30)
   const [transfer] = await AppDataSource.query<unknown[]>(
-    `SELECT 1 x FROM ${TABLES.MASTER_PURCHASE_ORDERS} WHERE uid = ? AND transferCode IS NOT NULL`,
-    [uid],
+    `SELECT 1 x FROM ${TABLES.MASTER_PURCHASE_ORDERS} WHERE uid = ? AND transferCode IS NOT NULL AND (soState IS NULL OR soState <> ?)`,
+    [uid, D2C_REQUEST_STATE.CREATED],
   );
   if (transfer) throw appError(ERROR_CODES.SHIPMENT_NOT_FOUND, uid);
   const rows = (await AppDataSource.query(

@@ -16,7 +16,7 @@ import { addDays, parseDay, todayIst } from './reference';
 import { readSettings } from './settings';
 import { gateError, isGateCode, routeOf, runPool, uniwareWritesAllowed } from './so.service';
 import { assertTestTransfer, laneText, receivingOfLocation } from './test-mode';
-import { deriveStage, statusTextsOf } from './stage';
+import { deriveStage, statusUpdatesOf } from './stage';
 import { joinInwardCodes, stageInvoices, varianceOf } from './sync-plan';
 import { Actor, linesOfTransfer, lockTransfer, LogRow, nowSeconds, writeLogs } from './transfers.service';
 import {
@@ -236,7 +236,7 @@ const restage = (po: MasterPurchaseOrder, lines: DetailsPurchaseOrder[], invoice
     lines: lines.map((l) => ({ updatedQty: l.updatedQty ?? l.qty ?? 0, dispatched: l.dispatchedQty ?? 0 })),
     invoices: stageInvoices(invoices),
   });
-  const fields: Partial<MasterPurchaseOrder> = stage === po.transferStage ? {} : { transferStage: stage, transferStageAt: now, ...statusTextsOf(stage) };
+  const fields: Partial<MasterPurchaseOrder> = stage === po.transferStage ? {} : { transferStage: stage, transferStageAt: now, ...statusUpdatesOf(po, stage) };
   return { stage, fields };
 };
 

@@ -209,6 +209,17 @@ export const D2C_STATUS_TEXT: Record<D2cStage, { planning: string; warehouse: st
   [D2C_STAGE.CANCELLED]: { planning: 'Cancelled', warehouse: null, logistics: null },
 };
 
+/**
+ * 2026-11-30 (user: D2C transfers on PO Overview, edited there like any PO in PEPIMS): the status values the tool
+ * writes, in order, per column. A column holding anything else (Hold, ...) was set by a person and is never
+ * overwritten; the tool only moves a column forward on its own ladder (as the channel PO Uniware sync).
+ */
+export const D2C_STATUS_LADDER: Record<'statusPlanning' | 'statusWarehouse' | 'statusLogistics', readonly string[]> = {
+  statusPlanning: ['Confirmed', 'Cancelled'],
+  statusWarehouse: ['Confirmed', 'Packed', 'RTS', 'Dispatched'],
+  statusLogistics: ['Internal Transfer', 'Inward Done'],
+};
+
 /** Stages before anything left the dispatch warehouse ("open, not yet dispatched": the open-duplicate warning). */
 export const D2C_UNDISPATCHED_STAGES: readonly string[] = [D2C_STAGE.DRAFT, D2C_STAGE.SALE_ORDER, D2C_STAGE.PACKED, D2C_STAGE.READY_TO_SHIP, D2C_STAGE.INVOICED];
 /** Stages that end a transfer: no more expiry change. */
