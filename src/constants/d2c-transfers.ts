@@ -285,8 +285,8 @@ export const D2C_LIMITS = {
   GROUP_MAX: 100,
   /** Upload: a PO Number from the sheet (master_purchase_orders.poNumber varchar(255)). */
   PO_NUMBER_MAX: 255,
-  /** Priority: any text up to this length (master_purchase_orders.transferPriority varchar(20)). */
-  PRIORITY_MAX: 20,
+  /** Priority: any text up to this length (master_purchase_orders.transferPriority varchar(500); was 20 until 2026-11-30). */
+  PRIORITY_MAX: 500,
   /** List paging, as PO Overview. */
   DEFAULT_PAGE_SIZE: 100,
   MAX_PAGE_SIZE: 500,
