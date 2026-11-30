@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { entityOf } from '../stages/entity';
+import { entityOfFacility } from '../stages/entity';
 
-describe('entityOf', () => {
-  it('is Kreative when the SKU code has HYP anywhere, in any case', () => {
-    expect(entityOf('HYPMUBX001F050')).toBe('Kreative');
-    expect(entityOf('HYPN12345678')).toBe('Kreative');
-    expect(entityOf('cmb-hyp-kit')).toBe('Kreative');
+describe('entityOfFacility', () => {
+  it('is Kreative for the HYP_B2B warehouses, in any case', () => {
+    expect(entityOfFacility('HYP_B2B_MUM2')).toBe('Kreative');
+    expect(entityOfFacility('hyp_b2b_ggn')).toBe('Kreative');
+    expect(entityOfFacility(' HYP_B2B_KOL ')).toBe('Kreative');
   });
 
-  it('is Pep otherwise', () => {
-    expect(entityOf('MCAF-CF-100')).toBe('Pep');
-    expect(entityOf('')).toBe('Pep');
+  it('is Pep everywhere else, HYP SKUs and other HYP facilities included', () => {
+    expect(entityOfFacility('MUM_WAREHOUSE2')).toBe('Pep');
+    expect(entityOfFacility('HYP_SRGGN')).toBe('Pep');
+    expect(entityOfFacility('BLR8')).toBe('Pep');
+    expect(entityOfFacility('')).toBe('Pep');
   });
 });

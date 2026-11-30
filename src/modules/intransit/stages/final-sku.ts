@@ -18,7 +18,7 @@ const SKU_LEVEL_FRAMES: [string, string, string, string][] = [
   ['df_b2b_intransit', 'Export_B2B_InTransit_Orders', 'Channel Product ID', 'Item SKU Code'],
 ];
 const CHAN_COLS = ['Channel Name', 'Channel type', 'Stock Type'];
-const GROUP_KEY = ['Split SKU', 'SKU Code', 'Final Location', ...CHAN_COLS, 'Split Source'];
+const GROUP_KEY = ['Split SKU', 'SKU Code', 'Final Location', ...CHAN_COLS, 'Entity', 'Split Source'];
 const GAP_CHAN_COLS = ['Channel type', 'Stock Type'];
 /** Final Sheet35(2) reporting buckets, in column order. */
 const CT_ORDER = ['B2C', 'D2C+DarkStore', 'MUMMWH+ReturnMUM', 'GGNMWH+ReturnGGN', 'KOLMWH+ReturnKOL'];
@@ -141,7 +141,7 @@ const buildSplit = (base: Frame, idCol: string, splitDf: Frame, outName: string,
   ex = ex.set('Split SKU', canonValues(ex.get('Split SKU')));
   let out = ex.groupBy(GROUP_KEY, false).sum('Final Units').rename({ 'Split SKU': outName });
   out = out.set('Consider?', markConsider(out, [outName, 'SKU Code'], notConsider));
-  out = out.select([outName, 'SKU Code', 'Final Location', ...CHAN_COLS, 'Split Source', 'Consider?', 'Final Units']);
+  out = out.select([outName, 'SKU Code', 'Final Location', ...CHAN_COLS, 'Entity', 'Split Source', 'Consider?', 'Final Units']);
   return roundUnits(out).sortValues([outName, 'Final Location', 'Channel Name']);
 };
 
@@ -153,7 +153,7 @@ const sheet35Master = async (ctx: Context): Promise<Frame> => {
 };
 
 const buildSheet35 = async (ctx: Context, split2: Frame, master: Frame, notConsider: Set<string>): Promise<Frame> => {
-  let s35 = split2.groupBy(['Split2 SKU', 'Final Location', ...CHAN_COLS], false).sum('Final Units');
+  let s35 = split2.groupBy(['Split2 SKU', 'Entity', 'Final Location', ...CHAN_COLS], false).sum('Final Units');
   s35 = s35.set('_key', lowerAll(stripped(s35.get('Split2 SKU'))));
   s35 = s35.mergeLeft(master, ['_key'], ['_m_key']).drop(['_m_key', '_key']);
   s35 = s35.set('Found in Sheet35 Master', yesNo(s35.get('SKU Name').map((v) => !isNa(v))));
@@ -165,7 +165,7 @@ const buildSheet35 = async (ctx: Context, split2: Frame, master: Frame, notConsi
   const blank = stripped(s35.get('SKU Name')).map((n) => n === '');
   const names = skuNameMap(await readClean(ctx, 'Export-Inventory Snapshot.csv'));
   s35 = s35.setWhere(blank, 'SKU Name', lowerAll(stripped(s35.get('Split2 SKU'))).map((k) => names.get(k) ?? ''));
-  const order = ['Split2 SKU', ...SHEET35_FIELDS, 'Final Location', ...CHAN_COLS, 'Consider?', 'Final Units', 'Found in Sheet35 Master'];
+  const order = ['Split2 SKU', 'Entity', ...SHEET35_FIELDS, 'Final Location', ...CHAN_COLS, 'Consider?', 'Final Units', 'Found in Sheet35 Master'];
   s35 = roundUnits(s35.select(present(s35, order)));
   return s35.sortValues(['Split2 SKU', 'Final Location', 'Channel Name']);
 };
@@ -191,7 +191,7 @@ export const reportBucket = (channelType: string, location: string): string => {
 
 /** Sheet35(2) pivoted: one Final Units column per reporting bucket (reportBucket). */
 const buildFinalSheet35 = (s35: Frame): Frame => {
-  const pivotKey = present(s35, ['Split2 SKU', ...SHEET35_FIELDS, 'Stock Type', 'Consider?', 'Found in Sheet35 Master']);
+  const pivotKey = present(s35, ['Split2 SKU', 'Entity', ...SHEET35_FIELDS, 'Stock Type', 'Consider?', 'Found in Sheet35 Master']);
   const ctRaw = stripped(s35.get('Channel type'));
   const loc = lowerAll(stripped(s35.get('Final Location')));
   const ct = ctRaw.map((c, i) => reportBucket(c, loc[i]));
