@@ -22,7 +22,7 @@ import { openS3File, readS3JsonCached, s3DownloadLink } from '../email-intake/s3
 import { Num, ProcessedPo } from '../po-processing/common/processed-po';
 import { matchKey, panelMasterFor } from '../po-validation/master-data';
 import { validatePo } from '../po-validation/validate-po';
-import { verifyStatesOf, type VerifyStateItem } from '../po-verify/po-verify.service';
+import { unverifiedIds, verifyStatesOf, type VerifyStateItem } from '../po-verify/po-verify.service';
 import { outsideForUploads, type OutsideOnRow } from '../uniware-outside/read';
 
 /*
@@ -383,7 +383,12 @@ const toLocation = (d: DetailsChannel): PoReviewLocation => ({
  * One PO for the review panel. processed.json is read from S3 (never local disk); validation runs again, read-only,
  * to give our SKU, MRP and rate next to each line; issues come from po_issues (what the reviewer must act on).
  */
-export const getPoReview = async (uploadId: string): Promise<PoReviewDetail> => {
+/**
+ * csvLink (2026-12-01, audit K1): the direct Uniware CSV link only for a PO review EDITOR and only when the CSV is
+ * unlocked (verified, or Verify OFF for the channel: unverifiedIds, the same rule as the download routes). Was: every
+ * viewer got it, past the Verify lock and the 'downloaded' record. The screens download through Processed (recorded).
+ */
+export const getPoReview = async (uploadId: string, opts: { csvLink?: boolean } = {}): Promise<PoReviewDetail> => {
   const upload = await AppDataSource.getRepository(PoUpload).findOneBy({ id: uploadId });
   if (!upload) throw appError(ERROR_CODES.UPLOAD_NOT_FOUND, uploadId);
 
@@ -495,7 +500,7 @@ export const getPoReview = async (uploadId: string): Promise<PoReviewDetail> => 
       poFileDownload: await link(upload.fileUrl, 'attachment'),
       poFileType: upload.fileType,
       processedJson: await link(processedUrl),
-      uniwareCsv: await link(upload.uniwareCsvUrl),
+      uniwareCsv: opts.csvLink && upload.uniwareCsvUrl && !(await unverifiedIds([String(upload.id)])).length ? await link(upload.uniwareCsvUrl) : null,
     },
   };
 };

@@ -24,7 +24,7 @@ import {
   UNIWARE_OUTSIDE,
 } from '../constants';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
-import { hasCapability } from '../modules/auth/access.service';
+import { allows, hasCapability, resolveAccess } from '../modules/auth/access.service';
 import { cached } from '../modules/cache/cache.service';
 import { CACHE_NS } from '../constants/cache';
 import { getPoFile, getPoReview, listPoReview, PoReviewListQuery } from '../modules/po-review/po-review.service';
@@ -271,7 +271,9 @@ router.get('/:uploadId', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.V
   try {
     const { uploadId } = req.params;
     if (!UPLOAD_ID_PATTERN.test(uploadId)) throw appError(ERROR_CODES.UPLOAD_NOT_FOUND, uploadId);
-    res.json({ data: await getPoReview(uploadId) });
+    // the CSV link only for editors, and only when unlocked (2026-12-01, audit K1: getPoReview)
+    const editor = allows(await resolveAccess(req.auth!.user.id, req.auth!.roles, PAGE.PO_REVIEW), ACCESS_LEVEL.EDITOR);
+    res.json({ data: await getPoReview(uploadId, { csvLink: editor }) });
   } catch (err) {
     next(err);
   }
