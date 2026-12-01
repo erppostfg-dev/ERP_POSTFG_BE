@@ -16,7 +16,8 @@ import {
   PO_REVIEW_REMARK_MAX,
   UPLOAD_ID_PATTERN,
 } from '../constants';
-import { poSyncStatus, startPoSync } from '../modules/po-uniware-sync/sync.service';
+import { poSyncStatus, readPoSyncSettings, setPoSyncEnabled, startPoSync } from '../modules/po-uniware-sync/sync.service';
+import { USER_ADMIN_ROLES } from '../constants/users';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { Paging, PoOverviewFilters } from '../modules/po-overview/po-overview.queries';
 import { accessFor } from '../modules/po-overview/po-overview.access';
@@ -229,6 +230,30 @@ router.get(PO_OVERVIEW_ROUTES.UNIWARE_SYNC, ...viewer, async (_req, res, next) =
 router.post(PO_OVERVIEW_ROUTES.UNIWARE_SYNC, ...editor, async (req, res, next) => {
   try {
     res.status(202).json({ data: await startPoSync(req.body, req.auth!.user.email) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// The sync's ON / OFF switch (2026-12-01, user: "if we get issues, use PO Overview as PEPIMS"): anyone on PO Overview
+// sees it; only admin / developer change it (USER_ADMIN_ROLES). OFF = nothing read from Uniware (timer, button, Sync now).
+router.get(PO_OVERVIEW_ROUTES.UNIWARE_SYNC_SETTINGS, ...viewer, async (_req, res, next) => {
+  try {
+    res.json({ data: await readPoSyncSettings() });
+  } catch (err) {
+    next(err);
+  }
+});
+router.put(PO_OVERVIEW_ROUTES.UNIWARE_SYNC_SETTINGS, ...viewer, async (req, res, next) => {
+  try {
+    if (!req.auth!.roles.some((r) => (USER_ADMIN_ROLES as readonly string[]).includes(r))) {
+      throw appError(ERROR_CODES.UNIWARE_SYNC_SWITCH_FORBIDDEN, USER_ADMIN_ROLES.join(' / '));
+    }
+    const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled;
+    if (typeof enabled !== 'boolean') {
+      throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'enabled', code: ERROR_CODES.FIELD_REQUIRED, message: 'enabled must be true or false' }]);
+    }
+    res.json({ data: await setPoSyncEnabled(enabled, req.auth!.user.email) });
   } catch (err) {
     next(err);
   }

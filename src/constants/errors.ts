@@ -127,6 +127,8 @@ export const ERRORS = {
   DATA_SYNC_RUNNING: define(409, (job: string) => `${job} is running now: wait for it to finish (Admin > Data sync shows it)`),
   DATA_SYNC_NOT_HERE: define(409, (db: string, target: string) => `Data sync writes only into ${target}; this server's database is ${db}, so nothing was run (open it on prod)`),
   UNIWARE_SYNC_TOO_SOON: define(409, (ago: number, by: string, left: number) => `Sync from Uniware was run ${ago} min ago by ${by}: available again in ${left} min (the server also syncs every 30 min by itself)`),
+  UNIWARE_SYNC_OFF: define(409, () => 'Uniware sync is switched off (an admin turns it on in PO Overview)'),
+  UNIWARE_SYNC_SWITCH_FORBIDDEN: define(403, (roles: string) => `Only ${roles} can switch the Uniware sync on or off`),
   // --- POs punched in Uniware outside POST_FG (2026-11-25) ---
   UNIWARE_OUTSIDE_TOO_SOON: define(409, (ago: number, by: string, left: number) => `Uniware was checked ${ago} min ago by ${by}: available again in ${left} min (the server also checks every 2 hours by itself)`),
   UNIWARE_OUTSIDE_NOT_FOUND: define(404, (id: string) => `Uniware finding ${id} not found`),

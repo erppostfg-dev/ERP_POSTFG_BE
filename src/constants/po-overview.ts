@@ -19,6 +19,8 @@ export const PO_OVERVIEW_ROUTES = {
   CHANGES: '/changes',
   /** Uniware sale order status (2026-11-06): GET = last run, POST { uids? } = Sync now. */
   UNIWARE_SYNC: '/uniware-sync',
+  /** On / off switch of the sync (2026-12-01): GET = state, PUT { enabled } = admin / developer. */
+  UNIWARE_SYNC_SETTINGS: '/uniware-sync/settings',
 } as const;
 
 /*

@@ -9,10 +9,12 @@ import { covers } from '../helpers/routes';
 
 /*
  * Channel PO Uniware sync (2026-11-06): POs with a sale order code are read from Uniware (saleorder/get, a fake client
- * here) and their statuses / dates / invoice brought forward; History rows say it was Uniware; done POs are not read
- * again; D2C transfers are not touched; a 429 stops the run.
+ * here); done POs are not read again; D2C transfers are not touched; a 429 stops the run.
+ * 2026-12-01 (user: "PO Overview as PEPIMS, Uniware read-only beside it"): what Uniware says goes to po_uniware_state
+ * (read-only "Uniware" columns); the team's own columns (statuses, dates, invoice) are NEVER written by the sync any more;
+ * an admin / developer switch turns the sync off.
  */
-covers(['GET /po-overview/uniware-sync', 'POST /po-overview/uniware-sync']);
+covers(['GET /po-overview/uniware-sync', 'POST /po-overview/uniware-sync', 'GET /po-overview/uniware-sync/settings', 'PUT /po-overview/uniware-sync/settings']);
 
 const dto = (name: string) => (JSON.parse(fs.readFileSync(path.join(__dirname, '../../src/modules/po-uniware-sync/__tests__/fixtures', name), 'utf8')) as { saleOrderDTO: Record<string, unknown> }).saleOrderDTO;
 const refusal = (code: string) => new Error(`/services/rest/v1/oms/saleorder/get refused: ${JSON.stringify([{ code: 40005, message: code, description: code }])}`);
@@ -50,6 +52,8 @@ const po = async (orderNo1: string, extra: Record<string, unknown> = {}, upload:
 };
 const uploadOf = async (uid: number) => (await rows<{ at: unknown; uby: unknown }>('SELECT uniware_uploaded_at at, uniware_uploaded_by uby FROM po_uploads WHERE po_uid = ?', [uid]))[0];
 const read = async (uid: number) => (await rows<Record<string, unknown>>('SELECT statusWarehouse, statusLogistics, dispatchDate, invoiceChallanNumber, uniwareStatus, syncError, lastSyncedAt FROM master_purchase_orders WHERE uid = ?', [uid]))[0];
+/** What Uniware says about the PO (po_uniware_state), or undefined before the first answer. */
+const uw = async (uid: number) => (await rows<Record<string, unknown>>('SELECT so_code, so_status, warehouse_step, fully_dispatched, qty_ordered, qty_dispatched, dispatch_date, invoice_codes, view_hash FROM po_uniware_state WHERE po_uid = ?', [uid]))[0];
 
 beforeEach(async () => {
   await resetDb();
@@ -61,17 +65,21 @@ afterEach(() => setPoUniwareClient(null));
 afterAll(closeDb);
 
 describe('a run', () => {
-  it('reads each open PO with its facility, brings it forward, logs as Uniware; a done one is not read again after its after-care', async () => {
+  it('reads each open PO with its facility, keeps what Uniware says in its own row (team columns untouched); a done one is not read again after its after-care', async () => {
     const shipped = await po('erp_20261106001');
     const missing = await po('erp_20261106002', { facility: 'GGN_WAREHOUSE' }, 'downloaded');
     answer = (code) => (code === 'erp_20261106001' ? { successful: true, saleOrderDTO: dto('so-get-rts.json') } : (() => { throw refusal('INVALID_SALE_ORDER_CODE'); })());
     const r = await runPoSyncPass({ manual: true }, fake);
     expect(r.counts).toMatchObject({ picked: 2, read: 2, notInUniware: 1, changed: 1, done: 1, errors: 0 });
     expect(calls).toEqual([{ body: { code: 'erp_20261106001' }, facility: 'MUM_WAREHOUSE2' }, { body: { code: 'erp_20261106002' }, facility: 'GGN_WAREHOUSE' }]);
-    expect(await read(shipped)).toMatchObject({ statusWarehouse: 'Dispatched', statusLogistics: 'Dispatched', invoiceChallanNumber: 'PEP2627MH/0201', syncError: null });
+    // the team's columns stay as people left them (PEPIMS-style); Uniware's answer is in po_uniware_state
+    expect(await read(shipped)).toMatchObject({ statusWarehouse: null, statusLogistics: null, dispatchDate: null, invoiceChallanNumber: null, syncError: null, uniwareStatus: expect.stringContaining('COMPLETE') });
+    expect(await uw(shipped)).toMatchObject({ so_code: 'erp_20261106001', so_status: 'COMPLETE', warehouse_step: 'Dispatched', fully_dispatched: 1, invoice_codes: 'PEP2627MH/0201' });
     expect(await read(missing)).toMatchObject({ statusWarehouse: null, uniwareStatus: 'Not in Uniware yet' });
-    const logs = await rows<{ field_name: string; source: string; uniware_status: string }>('SELECT field_name, source, uniware_status FROM shipment_logs WHERE shipment_uid = ? ORDER BY id', [shipped]);
-    expect(logs[0]).toMatchObject({ field_name: 'statusWarehouse', source: 'uniware', uniware_status: expect.stringContaining('COMPLETE') });
+    expect(await uw(missing)).toBeUndefined();
+    // no History row for a team field (only people change those now)
+    const logs = await rows<{ field_name: string | null }>('SELECT field_name FROM shipment_logs WHERE shipment_uid = ? AND field_name IS NOT NULL', [shipped]);
+    expect(logs).toEqual([]);
 
     // done by Uniware's own answer: the time is kept; a timed run leaves both alone (read a moment ago)
     expect((await rows<{ d: unknown }>('SELECT uniwareDoneAt d FROM master_purchase_orders WHERE uid = ?', [shipped]))[0].d).not.toBeNull();
@@ -220,7 +228,7 @@ describe('routes', () => {
     answer = () => ({ successful: true, saleOrderDTO: dto('so-get-rts.json') });
     const started = await api().post('/api/v1/po-overview/uniware-sync').set('Cookie', editor.cookie).send({ uids: [String(uid)] }).expect(202);
     expect(['started', 'queued']).toContain(started.body.data.state);
-    await vi.waitFor(async () => expect((await read(uid)).statusWarehouse).toBe('Dispatched'), { timeout: 10_000 });
+    await vi.waitFor(async () => expect((await uw(uid))?.warehouse_step).toBe('Dispatched'), { timeout: 10_000 });
     const status = (await api().get('/api/v1/po-overview/uniware-sync').set('Cookie', viewer.cookie).expect(200)).body.data;
     expect(status).toMatchObject({ trigger: 'manual', lastError: null, everyMinutes: 30 });
     expect((await api().post('/api/v1/po-overview/uniware-sync').set('Cookie', editor.cookie).send({ uids: ['x'] })).status).toBe(400);
@@ -244,6 +252,50 @@ describe('routes', () => {
     // a sync of picked POs (uids) is not limited
     const uid = await po('erp_20261109090');
     await api().post('/api/v1/po-overview/uniware-sync').set('Cookie', a.cookie).send({ uids: [String(uid)] }).expect(202);
+  });
+});
+
+describe('Uniware read-only columns + the switch (2026-12-01)', () => {
+  it('a person\'s values are never overwritten; a new answer replaces the row, the same answer writes nothing', async () => {
+    const uid = await po('erp_20261201001', { statusWarehouse: 'Picking', dispatchDate: null, invoiceChallanNumber: null });
+    answer = () => ({ successful: true, saleOrderDTO: dto('so-get-rts.json') });
+    await runPoSyncPass({ manual: true }, fake);
+    expect(await read(uid)).toMatchObject({ statusWarehouse: 'Picking', dispatchDate: null, invoiceChallanNumber: null });
+    const first = await uw(uid);
+    expect(first).toMatchObject({ warehouse_step: 'Dispatched' });
+    // same answer again: the row is not rewritten (same hash), nothing logged
+    const again = await runPoSyncPass({ manual: true }, fake);
+    expect(again.counts).toMatchObject({ changed: 0 });
+    expect((await uw(uid))?.view_hash).toBe(first?.view_hash);
+  });
+
+  it('PO Overview shows the Uniware group, and where the team differs from Uniware', async () => {
+    const admin = await loginAs('admin');
+    const uid = await po('erp_20261201002', { statusWarehouse: 'Picking' });
+    answer = () => ({ successful: true, saleOrderDTO: dto('so-get-rts.json') });
+    await runPoSyncPass({ manual: true }, fake);
+    const cols = (await api().get('/api/v1/po-overview/columns').set('Cookie', admin.cookie).expect(200)).body.data as { uniwareColumns: { field: string }[] };
+    expect(cols.uniwareColumns.map((c) => c.field)).toContain('uwWarehouseStep');
+    const list = (await api().get('/api/v1/po-overview/shipments').set('Cookie', admin.cookie).expect(200)).body.data as Record<string, unknown>[];
+    const row = list.find((r) => String(r.uid) === String(uid));
+    expect(row).toMatchObject({ statusWarehouse: 'Picking', uwWarehouseStep: 'Dispatched', uwInvoice: 'PEP2627MH/0201', uwDiffers: expect.stringContaining('Warehouse: Picking · Uniware: Dispatched') });
+  });
+
+  it('the switch: anyone on PO Overview sees it; only admin / developer change it; OFF refuses Sync now', async () => {
+    const admin = await loginAs('admin');
+    const viewer = await loginAs('viewer');
+    expect((await api().get('/api/v1/po-overview/uniware-sync/settings').set('Cookie', viewer.cookie).expect(200)).body.data).toMatchObject({ enabled: true });
+    expect((await api().put('/api/v1/po-overview/uniware-sync/settings').set('Cookie', viewer.cookie).send({ enabled: false })).status).toBe(403);
+    expect((await api().put('/api/v1/po-overview/uniware-sync/settings').set('Cookie', admin.cookie).send({ enabled: 'no' })).status).toBe(400);
+    const off = (await api().put('/api/v1/po-overview/uniware-sync/settings').set('Cookie', admin.cookie).send({ enabled: false }).expect(200)).body.data;
+    expect(off).toMatchObject({ enabled: false, changedBy: admin.email });
+    const uid = await po('erp_20261201003');
+    const refused = await api().post('/api/v1/po-overview/uniware-sync').set('Cookie', admin.cookie).send({ uids: [String(uid)] });
+    expect(refused.status).toBe(409);
+    expect(calls).toEqual([]);
+    expect((await api().get('/api/v1/po-overview/uniware-sync').set('Cookie', viewer.cookie).expect(200)).body.data.settings).toMatchObject({ enabled: false });
+    await api().put('/api/v1/po-overview/uniware-sync/settings').set('Cookie', admin.cookie).send({ enabled: true }).expect(200);
+    await api().post('/api/v1/po-overview/uniware-sync').set('Cookie', admin.cookie).send({ uids: [String(uid)] }).expect(202);
   });
 });
 

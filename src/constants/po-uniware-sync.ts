@@ -69,6 +69,16 @@ export const PO_UNIWARE_SYNC = {
    */
   UNMARKED_EVERY_MIN: 1440,
   BUTTON_FRESH_MIN: 5,
+  /**
+   * Uniware in its own read-only columns (2026-12-01, user: "use PO Overview as PEPIMS; Uniware read-only beside it"):
+   * the sync NO LONGER writes the team's columns (statuses, RTS / dispatch date, invoice). What Uniware says goes into
+   * po_uniware_state (one row per PO, overwritten, no History rows) and shows as the "Uniware" column group; the sync's
+   * own bookkeeping on the PO row (uniwareStatus, syncError, lastSyncedAt, uniwareDoneAt) and "found in Uniware ->
+   * marked uploaded" stay. Values written before this change stay as they are (History source uniware).
+   * SETTINGS_KEY: the ON / OFF switch (app_state, admin / developer; OFF = no timer run, no button / Sync now).
+   */
+  SYSTEM_FIELDS: ['uniwareStatus', 'syncError'] as readonly string[],
+  SETTINGS_KEY: 'po-uniware:settings',
   BUTTON_STATE_KEY: 'po-uniware:button',
   FOUND_REMARK: 'found in Uniware by the sync',
   /** Our own Uniware client (uniware-client.ts): saleorder/get (lower case: the camelCase path answers 404). */

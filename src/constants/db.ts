@@ -42,6 +42,7 @@ export const TABLES = {
   DETAILS_PURCHASE_ORDERS: 'details_purchase_orders',
   SALE_ORDER_CODE_COUNTER: 'sale_order_code_counter',
   PO_UPLOADS: 'po_uploads',
+  PO_UNIWARE_STATE: 'po_uniware_state',
   PO_ISSUES: 'po_issues',
   PO_ISSUE_ACTIONS: 'po_issue_actions',
   PO_REVIEW_SUBMISSIONS: 'po_review_submissions',

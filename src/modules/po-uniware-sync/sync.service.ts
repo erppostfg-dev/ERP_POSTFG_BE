@@ -16,6 +16,7 @@ import { bumpReview } from '../po-review/po-review.live';
 import { nextDelayOf, runGentle, withRunLock } from './pacing';
 import { planPoSync, PoSyncState } from './plan';
 import { readSaleOrder, SoDetail } from './sale-order';
+import { uniwareViewOf, UniwareView } from './view';
 import { applyBulkTracking, bulkOrdersOfPos } from '../bulk-orders/bulk-tracking.service';
 import { isThrottled, poUniwareClient, UniwarePoster } from './uniware-client';
 import { forgetCache } from '../cache/cache.service';
@@ -31,7 +32,9 @@ import { CACHE_NS } from '../../constants/cache';
  *     it ages, marked uploaded since its last read at once, done once a day); never read / just uploaded first, then
  *     the oldest read, MAX_PER_RUN at most;
  *   - per PO: saleorder/get with Facility = the PO's facility, OUTSIDE any transaction; then in one transaction the row
- *     FOR UPDATE, planPoSync on what is stored NOW, only the changed fields + lastSyncedAt, History rows (source uniware);
+ *     FOR UPDATE, planPoSync on what is stored NOW, only the sync's OWN fields (uniwareStatus / syncError) + lastSyncedAt,
+ *     and what Uniware says into po_uniware_state (view.ts; 2026-12-01: the team's columns are never written any more);
+ *   - an ON / OFF switch (SETTINGS_KEY, admin / developer): OFF = no timed run, button / Sync now refused;
  *   - INVALID_SALE_ORDER_CODE = not uploaded yet: uniwareStatus "Not in Uniware yet", read again next time;
  *   - 2 at a time with a pause (the API user is shared with in-transit / D2C); a 429 that outlives the retries stops the
  *     run (the rest next time) and the next one waits twice as long (at most 2 h);
@@ -67,6 +70,27 @@ const saveRecord = (r: PoSyncRecord) => AppDataSource.query(
   [PO_UNIWARE_SYNC.STATE_KEY, JSON.stringify(r)],
 );
 
+// ---- ON / OFF (2026-12-01) ---------------------------------------------------------------------------------------------
+
+export interface PoSyncSettings { enabled: boolean; changedBy: string | null; changedAt: string | null }
+/** No row = ON (as before the switch existed). */
+export const readPoSyncSettings = async (): Promise<PoSyncSettings> => {
+  const [row] = await AppDataSource.query<{ value: unknown }[]>(`SELECT value FROM ${TABLES.APP_STATE} WHERE state_key = ?`, [PO_UNIWARE_SYNC.SETTINGS_KEY]);
+  const v = jsonOf<Partial<PoSyncSettings>>(row?.value, {});
+  return { enabled: v.enabled !== false, changedBy: v.changedBy ?? null, changedAt: v.changedAt ?? null };
+};
+/** Admin / developer (the route checks): saved at once, the timer reads it before every run. */
+export const setPoSyncEnabled = async (enabled: boolean, by: string): Promise<PoSyncSettings> => {
+  const s: PoSyncSettings = { enabled, changedBy: by, changedAt: new Date().toISOString() };
+  await AppDataSource.query(
+    `INSERT INTO ${TABLES.APP_STATE} (state_key, value, updated_at) VALUES (?, CAST(? AS JSON), NOW())
+     ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)`,
+    [PO_UNIWARE_SYNC.SETTINGS_KEY, JSON.stringify(s)],
+  );
+  log.info(LOG_SOURCE.APP, `${LOG} switched ${enabled ? 'ON' : 'OFF'} by ${by}`);
+  return s;
+};
+
 // ---- which POs ---------------------------------------------------------------------------------------------------------
 
 const STATE_COLS: (keyof PoSyncState)[] = [
@@ -74,7 +98,11 @@ const STATE_COLS: (keyof PoSyncState)[] = [
 ];
 
 /** A PO to read, with what is stored now (so an answer that changes nothing needs no transaction). */
-interface Candidate { uid: string; orderNo1: string; facility: string; state: PoSyncState; doneAt: Date | null; uploadedAt: Date | null }
+interface Candidate {
+  uid: string; orderNo1: string; facility: string; state: PoSyncState; doneAt: Date | null; uploadedAt: Date | null;
+  /** Its po_uniware_state row now (hash + first RTS seen); none yet = null. */
+  viewHash: string | null; rtsSeenAt: Date | null;
+}
 
 const dateOrNull = (v: unknown): Date | null => (v instanceof Date ? v : typeof v === 'string' || typeof v === 'number' ? new Date(v) : null);
 
@@ -123,8 +151,10 @@ const candidates = async (o: PoSyncRunOptions, now = new Date()): Promise<Candid
   const args: unknown[] = [new Date(now.getTime() - PO_UNIWARE_SYNC.AFTER_DONE_DAYS * 86_400_000), UNIWARE_NOT_FOUND, UNIWARE_UPLOADED_MISSING];
   // never downloaded, not marked uploaded and not known to Uniware: asked only when it is processed and not marked
   // uploaded (2026-11-30: its code may be in Uniware without a download here: PEPIMS codes, punched by hand), once a day
-  let sql = `SELECT m.uid, m.orderNo1, m.facility, m.uniwareDoneAt, up.uploadedAt, ${STATE_COLS.map((c) => `m.${c}`).join(', ')}
+  let sql = `SELECT m.uid, m.orderNo1, m.facility, m.uniwareDoneAt, up.uploadedAt, us.view_hash viewHash, us.rts_seen_at rtsSeenAt,
+      ${STATE_COLS.map((c) => `m.${c}`).join(', ')}
     FROM ${TABLES.MASTER_PURCHASE_ORDERS} m
+    LEFT JOIN ${TABLES.PO_UNIWARE_STATE} us ON us.po_uid = m.uid
     LEFT JOIN (SELECT po_uid, MAX(uniware_uploaded_at) uploadedAt, MAX(csv_downloaded_at) downloadedAt,
                       MAX(status = '${UPLOAD_STATUS.COMPLETED}' AND uniware_uploaded_at IS NULL) unmarked FROM ${TABLES.PO_UPLOADS}
                WHERE po_uid IS NOT NULL GROUP BY po_uid) up ON up.po_uid = m.uid
@@ -154,6 +184,7 @@ const candidates = async (o: PoSyncRunOptions, now = new Date()): Promise<Candid
   const found = await AppDataSource.query<(Record<string, unknown> & { uid: string | number; orderNo1: string; facility: string })[]>(sql, args);
   return found.map((r) => ({
     uid: String(r.uid), orderNo1: r.orderNo1, facility: r.facility, doneAt: dateOrNull(r.uniwareDoneAt), uploadedAt: dateOrNull(r.uploadedAt),
+    viewHash: typeof r.viewHash === 'string' ? r.viewHash : null, rtsSeenAt: dateOrNull(r.rtsSeenAt),
     state: Object.fromEntries(STATE_COLS.map((k) => [k, r[k] ?? null])) as unknown as PoSyncState,
   }));
 };
@@ -175,6 +206,33 @@ const writeLogs = async (m: EntityManager, uid: string, logs: { field: string; o
   })));
 };
 
+/**
+ * The plan with only the sync's OWN fields (2026-12-01, user: the team's columns stay PEPIMS-style, typed by people):
+ * statuses, RTS / dispatch date and invoice are what Uniware says in po_uniware_state instead. uniwareStatus History
+ * (after done) stays.
+ */
+export const systemOnly = (p: ReturnType<typeof planPoSync>): ReturnType<typeof planPoSync> => ({
+  ...p,
+  set: Object.fromEntries(Object.entries(p.set).filter(([k]) => PO_UNIWARE_SYNC.SYSTEM_FIELDS.includes(k))),
+  logs: p.logs.filter((l) => PO_UNIWARE_SYNC.SYSTEM_FIELDS.includes(l.field)),
+});
+
+/** Saves what Uniware says about the PO (one row per PO, overwritten). */
+const saveView = (m: EntityManager, uid: string, v: UniwareView, now: Date) => m.query(
+  `INSERT INTO ${TABLES.PO_UNIWARE_STATE} (po_uid, so_code, so_status, warehouse_step, fully_dispatched, qty_ordered, qty_cancelled, qty_dispatched,
+     rts_seen_at, dispatch_date, delivered_date, invoice_codes, invoice_date, invoice_value, couriers, awbs, courier_status, tracking_link,
+     packages_text, view_hash, changed_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   ON DUPLICATE KEY UPDATE so_code = VALUES(so_code), so_status = VALUES(so_status), warehouse_step = VALUES(warehouse_step),
+     fully_dispatched = VALUES(fully_dispatched), qty_ordered = VALUES(qty_ordered), qty_cancelled = VALUES(qty_cancelled),
+     qty_dispatched = VALUES(qty_dispatched), rts_seen_at = COALESCE(rts_seen_at, VALUES(rts_seen_at)), dispatch_date = VALUES(dispatch_date),
+     delivered_date = VALUES(delivered_date), invoice_codes = VALUES(invoice_codes), invoice_date = VALUES(invoice_date),
+     invoice_value = VALUES(invoice_value), couriers = VALUES(couriers), awbs = VALUES(awbs), courier_status = VALUES(courier_status),
+     tracking_link = VALUES(tracking_link), packages_text = VALUES(packages_text), view_hash = VALUES(view_hash), changed_at = VALUES(changed_at)`,
+  [uid, v.soCode, v.soStatus, v.warehouseStep, v.fullyDispatched, v.qtyOrdered, v.qtyCancelled, v.qtyDispatched, v.rtsSeenAt, v.dispatchDate,
+    v.deliveredDate, v.invoiceCodes, v.invoiceDate, v.invoiceValue, v.couriers, v.awbs, v.courierStatus, v.trackingLink, v.packagesText, v.viewHash, now],
+);
+
 /** Applies one answer to the PO as stored now (row locked). Returns whether anything people see changed. */
 const applyAnswer = async (c: Candidate, so: SoDetail | null, now = new Date()): Promise<{ changed: boolean; done: boolean }> =>
   AppDataSource.transaction(async (m) => {
@@ -183,12 +241,15 @@ const applyAnswer = async (c: Candidate, so: SoDetail | null, now = new Date()):
     // gone, or its SO code changed meanwhile (e.g. re-punch): this answer is not about it any more
     if (!row || row.orderNo1 !== c.orderNo1 || row.transferCode !== null) return { changed: false, done: false };
     const state = Object.fromEntries(STATE_COLS.map((k) => [k, row[k as keyof MasterPurchaseOrder]])) as unknown as PoSyncState;
-    const plan = planPoSync(state, so, now, { uploadedAt: c.uploadedAt, wasDone: !!row.uniwareDoneAt });
+    const plan = systemOnly(planPoSync(state, so, now, { uploadedAt: c.uploadedAt, wasDone: !!row.uniwareDoneAt }));
     // done by Uniware's own answer: from now on only the after-care reads
     const doneNow = plan.done && !row.uniwareDoneAt ? { uniwareDoneAt: now } : {};
     await repo.update({ uid: c.uid }, { ...plan.set, ...doneNow, lastSyncedAt: now, ...(plan.logs.length ? { updatedAt: now } : {}) });
     await writeLogs(m, c.uid, plan.logs, plan.uniwareText);
-    return { changed: plan.logs.length > 0, done: plan.done };
+    const view = so ? uniwareViewOf(so, now, c.rtsSeenAt) : null;
+    const viewChanged = !!view && view.viewHash !== c.viewHash;
+    if (view && viewChanged) await saveView(m, c.uid, view, now);
+    return { changed: plan.logs.length > 0 || viewChanged, done: plan.done };
   });
 
 /** A Uniware error on one PO: kept on the row (syncError), the run goes on. */
@@ -251,8 +312,9 @@ export const runPoSyncPass = async (o: PoSyncRunOptions, api: UniwarePoster = po
         .catch((err) => logError(LOG_SOURCE.APP, `${LOG} bulk order tracking of ${c.orderNo1} failed (the next read tries again)`, err));
       if (!so) counts.notInUniware++;
       // nothing to change on what is stored: no transaction, only "read at" (in bulk, below)
-      const quick = planPoSync(c.state, so, new Date(), { uploadedAt: c.uploadedAt, wasDone: !!c.doneAt });
-      if (!Object.keys(quick.set).length && !(quick.done && !c.doneAt)) {
+      const quick = systemOnly(planPoSync(c.state, so, new Date(), { uploadedAt: c.uploadedAt, wasDone: !!c.doneAt }));
+      const viewSame = !so || uniwareViewOf(so, new Date(), c.rtsSeenAt).viewHash === c.viewHash;
+      if (!Object.keys(quick.set).length && !(quick.done && !c.doneAt) && viewSame) {
         unchanged.push(c.uid);
         if (quick.done) counts.done++;
         return;
@@ -310,11 +372,15 @@ const loop = async (o: PoSyncRunOptions): Promise<void> => {
   nextRunAt = null;
   let waitMin: number = PO_UNIWARE_SYNC.EVERY_MIN;
   try {
-    const r = await withRunLock(PO_UNIWARE_SYNC.LOCK, () => runJob(PO_UNIWARE_SYNC.JOB, () => runPoSyncPass(o), { trigger: o.manual ? 'manual' : 'timer' }), o.manual ? 5 : 0);
-    if (!r) log.info(LOG_SOURCE.APP, `${LOG} another server is running it: skipped`);
+    // switched off by an admin (2026-12-01): nothing is read; the timer keeps checking every EVERY_MIN
+    if (!(await readPoSyncSettings()).enabled) log.info(LOG_SOURCE.APP, `${LOG} switched off: skipped (checked again in ${waitMin} min)`);
     else {
-      waitMin = r.nextDelayMin;
-      lastWaitMin = r.failed ? r.nextDelayMin : null;
+      const r = await withRunLock(PO_UNIWARE_SYNC.LOCK, () => runJob(PO_UNIWARE_SYNC.JOB, () => runPoSyncPass(o), { trigger: o.manual ? 'manual' : 'timer' }), o.manual ? 5 : 0);
+      if (!r) log.info(LOG_SOURCE.APP, `${LOG} another server is running it: skipped`);
+      else {
+        waitMin = r.nextDelayMin;
+        lastWaitMin = r.failed ? r.nextDelayMin : null;
+      }
     }
   } catch (err) {
     waitMin = nextDelayOf(waitMin, true, lastWaitMin);
@@ -368,12 +434,12 @@ const takeButton = async (by: string, now: Date): Promise<boolean> => {
 };
 
 export const poSyncStatus = async () => {
-  const [r, click] = await Promise.all([readRecord(), readButton()]);
+  const [r, click, settings] = await Promise.all([readRecord(), readButton(), readPoSyncSettings()]);
   const okAt = r.lastOkAt ? Date.parse(r.lastOkAt) : null;
   const clickAt = click.at ? Date.parse(click.at) : null;
   const nextAt = clickAt ? clickAt + PO_UNIWARE_SYNC.BUTTON_EVERY_MIN * 60_000 : null;
   return {
-    ...r, timerOn: started, running, queued: pending !== null, nextRunAt: nextRunAt?.toISOString() ?? null, everyMinutes: PO_UNIWARE_SYNC.EVERY_MIN,
+    ...r, settings, timerOn: started, running, queued: pending !== null, nextRunAt: nextRunAt?.toISOString() ?? null, everyMinutes: PO_UNIWARE_SYNC.EVERY_MIN,
     minutesAgo: okAt ? Math.max(0, Math.floor((Date.now() - okAt) / 60_000)) : null, notFoundText: UNIWARE_NOT_FOUND,
     // the button: when it was last clicked, by whom, and when it can be clicked again (null = now)
     button: {
@@ -396,6 +462,7 @@ export const startPoSync = async (body: unknown, by = 'someone') => {
   if (uids && uids.length > PO_UNIWARE_SYNC.MANUAL_MAX_IDS) {
     throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'uids', code: ERROR_CODES.FIELD_OUT_OF_RANGE, message: `at most ${PO_UNIWARE_SYNC.MANUAL_MAX_IDS} POs at a time` }]);
   }
+  if (!(await readPoSyncSettings()).enabled) throw appError(ERROR_CODES.UNIWARE_SYNC_OFF);
   const button = !uids?.length;
   if (button && !(await takeButton(by, new Date()))) {
     const click = await readButton();

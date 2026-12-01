@@ -13,6 +13,7 @@ import {
   MasterPurchaseOrder,
   MasterShipmentStatus,
   MasterSku,
+  PoUniwareState,
 } from '../../entities';
 
 /*
@@ -226,6 +227,13 @@ export const lineTotals = async (uids: string[]): Promise<Map<string, LineTotals
     updatedGmv: Math.round(Number(r.updatedGmv) * 100) / 100,
     updatedPoValue: Math.round(Number(r.updatedPoValue) * 100) / 100,
   }]));
+};
+
+/** What Uniware says about these POs (po_uniware_state, 2026-12-01), by PO uid; one query per page. */
+export const uniwareStatesOf = async (uids: string[]): Promise<Map<string, PoUniwareState>> => {
+  if (!uids.length) return new Map();
+  const rows = await AppDataSource.getRepository(PoUniwareState).find({ where: { poUid: In(uids) } });
+  return new Map(rows.map((r) => [String(r.poUid), r]));
 };
 
 export const finalStatusRows = (): Promise<MasterFinalStatusMap[]> =>
