@@ -122,14 +122,31 @@ export const startProcessMonitor = (): { stop: () => void } => {
   return { stop: () => { clearInterval(timer); clearInterval(ticker); loop.disable(); } };
 };
 
-/** Logs crashes with their reason, then exits 1 (pm2 restarts the process). Call once at start. */
+/*
+ * Crashes (2026-12-01, backlog A17 step 2). An unhandled promise failure (a missing catch in a route, timer or job) used
+ * to exit -> the whole server restarted (10-30 s down, OCR / robots / uploads cut) for one failed task. Now it is logged
+ * with where it failed and the server KEEPS RUNNING; only a flood (PROCESS_SAFETY.REJECTIONS_MAX in REJECTIONS_WINDOW_MS)
+ * still exits, as something is then badly wrong. An uncaught EXCEPTION still exits: the process state may be broken.
+ */
+export const PROCESS_SAFETY = { REJECTIONS_MAX: 25, REJECTIONS_WINDOW_MS: 10 * 60_000 } as const;
+const rejections: number[] = [];
+/** true = too many unhandled rejections lately (this one counted): the caller exits. */
+export const rejectionFlood = (now = Date.now()): boolean => {
+  rejections.push(now);
+  while (rejections.length && rejections[0] < now - PROCESS_SAFETY.REJECTIONS_WINDOW_MS) rejections.shift();
+  return rejections.length > PROCESS_SAFETY.REJECTIONS_MAX;
+};
+
+/** Logs crashes with their reason; exits 1 (Docker / pm2 restarts) on an uncaught exception or a flood of rejections. */
 export const logCrashes = (): void => {
   process.on('unhandledRejection', (reason) => {
     const f = classifyError('process', reason);
-    logEvent('PROCESS_UNHANDLED_REJECTION', 'unhandled promise failure: exiting for a clean restart', {
-      errorCode: f.errorCode, error: f.error, failedAt: whereFailed(reason), running: runningNow(), stack: reason instanceof Error ? reason.stack : undefined,
-    });
-    process.exit(1);
+    const flood = rejectionFlood();
+    logEvent(flood ? 'PROCESS_REJECTION_FLOOD' : 'PROCESS_UNHANDLED_REJECTION',
+      flood ? `unhandled promise failures: more than ${PROCESS_SAFETY.REJECTIONS_MAX} in ${PROCESS_SAFETY.REJECTIONS_WINDOW_MS / 60_000} min: exiting for a clean restart` : 'unhandled promise failure: logged, the server keeps running', {
+        errorCode: f.errorCode, error: f.error, failedAt: whereFailed(reason), running: runningNow(), stack: reason instanceof Error ? reason.stack : undefined,
+      });
+    if (flood) process.exit(1);
   });
   process.on('uncaughtException', (err) => {
     const f = classifyError('process', err);

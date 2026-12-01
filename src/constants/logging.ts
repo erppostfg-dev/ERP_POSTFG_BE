@@ -191,7 +191,9 @@ export const LOG_EVENTS = {
   PROCESS_HEARTBEAT: { level: 'info', reason: 'Periodic health: memory, CPU, event loop, requests, errors, DB pool (every MONITOR_HEARTBEAT_MINUTES).' },
   PROCESS_EVENT_LOOP_LAG: { level: 'warn', reason: 'The event loop was blocked longer than EVENT_LOOP_WARN_MS: some code ran a long synchronous step (big JSON / CSV, a loop over many rows), and every request waited.' },
   PROCESS_MEMORY_HIGH: { level: 'warn', reason: 'Process memory (RSS) is above MEMORY_WARN_MB: a large file or list held in memory, or a leak if it keeps growing.' },
-  PROCESS_UNHANDLED_REJECTION: { level: 'error', reason: 'A promise failed and nothing handled it: a missing catch. The process exits and pm2 restarts it.' },
+  PROCESS_UNHANDLED_REJECTION: { level: 'error', reason: 'A promise failed and nothing handled it: a missing catch somewhere (see failedAt / stack). Since 2026-12-01 the server KEEPS RUNNING (it used to restart); only a flood restarts it (PROCESS_REJECTION_FLOOD).' },
+  PROCESS_REJECTION_FLOOD: { level: 'error', reason: 'Too many unhandled promise failures in a short time (PROCESS_SAFETY): something is badly wrong, so the process exits and Docker / pm2 restarts it.' },
+  REQUEST_TIMEOUT: { level: 'warn', reason: 'A request gave no answer within REQUEST_TIMEOUT_MS: the person got 503 "took too long". The work may still be running: look for a slow query / outside call on the same requestId.' },
   PROCESS_UNCAUGHT_EXCEPTION: { level: 'error', reason: 'An error was thrown that nothing caught. The process exits and pm2 restarts it.' },
   // --- the shared cache (modules/cache, 2026-11-10): one line per change of state, never one per request ---
   CACHE_START: { level: 'info', reason: 'The cache started: where answers are kept (redis / memory / off), host, TLS, key prefix, life in seconds.' },

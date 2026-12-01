@@ -20,6 +20,7 @@ export const ERRORS = {
   NO_FILES_UPLOADED: define(400, () => 'No files uploaded; send them in the "files" field'),
   VALIDATION_FAILED: define(400, () => 'Validation failed'),
   INTERNAL: define(500, () => 'Internal server error'),
+  REQUEST_TIMEOUT: define(503, () => 'The server took too long to answer. Please try again in a minute; if it keeps happening, use Report a problem.'),
 
   // --- Request field checks (details of VALIDATION_FAILED) --------------------------------------------------------
   FIELD_NOT_EMAIL: define(400, (field: string) => `${field} must be an email`),
