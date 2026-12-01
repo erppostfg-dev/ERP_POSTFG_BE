@@ -30,6 +30,8 @@ declare module 'express-serve-static-core' {
 export const requestStats = { count: 0, errors5xx: 0, errors4xx: 0, slow: 0, totalMs: 0, maxMs: 0, active: 0 };
 
 const STREAM = 'text/event-stream';
+/** The page (screen) the person was on, sent by POST_FG's frontend with each call (2026-12-01). */
+export const PAGE_HEADER = 'X-Page';
 
 export const requestLog = (req: Request, res: Response, next: NextFunction): void => {
   const requestId = crypto.randomUUID();
@@ -63,6 +65,8 @@ export const requestLog = (req: Request, res: Response, next: NextFunction): voi
     const stream = String(res.getHeader('Content-Type') ?? '').startsWith(STREAM);
     const fields = {
       method: req.method, path, status: res.statusCode, ms, userId,
+      // the screen the person was on (2026-12-01, X-Page from POST_FG's frontend): People & Errors timelines
+      ...(req.get(PAGE_HEADER) ? { page: String(req.get(PAGE_HEADER)).slice(0, 200) } : {}),
       dbQueries: ctx.dbQueries, extCalls: ctx.extCalls, extMs: ctx.extMs, kb: Math.round(bytes / 1024),
       ...(ctx.cacheHits || ctx.cacheMisses ? { cacheHits: ctx.cacheHits ?? 0, cacheMisses: ctx.cacheMisses ?? 0 } : {}),
       ...(ctx.cacheShared ? { cacheShared: ctx.cacheShared } : {}),

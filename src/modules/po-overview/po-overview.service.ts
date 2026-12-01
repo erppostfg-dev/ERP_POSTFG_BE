@@ -7,14 +7,16 @@ import {
   PICKUP_CHANNELS,
   PO_KEY_COLUMNS,
   PO_SYSTEM_COLUMNS,
+  PO_UNIWARE_COLUMNS,
   PO_TEAM_COLUMNS,
   PO_TEAM_LABEL,
   PO_TEAM_ORDER,
   PoTeam,
   STATUS_WHEN_EMPTY,
+  UNIWARE_WAREHOUSE_LADDER,
 } from '../../constants';
 import { canEditShipment, PoOverviewAccess } from './po-overview.access';
-import { DetailsPurchaseOrder, MasterCourierRate, MasterPurchaseOrder } from '../../entities';
+import { DetailsPurchaseOrder, MasterCourierRate, MasterPurchaseOrder, PoUniwareState } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { matchKey } from '../masters/master-match';
 import {
@@ -28,6 +30,7 @@ import {
   findShipmentPage,
   lineTotals,
   locationsByIds,
+  uniwareStatesOf,
   Paging,
   partnersByIds,
   PoOverviewFilters,
@@ -90,13 +93,14 @@ export type ShipmentItem = Omit<Record<string, unknown>, keyof ShipmentComputed>
 const contextFor = async (pos: MasterPurchaseOrder[]) => {
   const ids = <T>(values: (T | null | undefined)[]) => [...new Set(values.filter((v): v is T => v !== null && v !== undefined))];
   const partnerIds = ids(pos.map((p) => p.firstTransporterId));
-  const [totals, finals, facilities, partners, rates, locations] = await Promise.all([
+  const [totals, finals, facilities, partners, rates, locations, uniware] = await Promise.all([
     lineTotals(pos.map((p) => p.uid)),
     finalStatusRows(),
     facilitiesByIds(ids(pos.map((p) => p.facilityId))),
     partnersByIds(partnerIds),
     ratesOfPartners(partnerIds),
     locationsByIds(ids(pos.map((p) => p.locationId))),
+    uniwareStatesOf(pos.map((p) => p.uid)),
   ]);
   return {
     totals,
@@ -105,9 +109,37 @@ const contextFor = async (pos: MasterPurchaseOrder[]) => {
     partners: new Map(partners.map((p) => [p.id, p])),
     rates,
     locations: new Map(locations.map((l) => [String(l.id), l])),
+    uniware,
   };
 };
 type Context = Awaited<ReturnType<typeof contextFor>>;
+
+/** The read-only Uniware columns of a shipment (PO_UNIWARE_COLUMNS); never read = all empty. */
+const uniwareFields = (po: MasterPurchaseOrder, u: PoUniwareState | undefined): Record<string, unknown> => {
+  if (!u) return Object.fromEntries(PO_UNIWARE_COLUMNS.map((col) => [col.field, null]));
+  const ladder = UNIWARE_WAREHOUSE_LADDER as readonly string[];
+  const team = (po.statusWarehouse ?? '').trim() || ladder[0];
+  const differs: string[] = [];
+  // only on Uniware's ladder: Hold / Cancelled / other team statuses are the team's call, not a difference
+  if (u.warehouseStep && ladder.includes(team) && team !== u.warehouseStep) differs.push(`Warehouse: ${team} · Uniware: ${u.warehouseStep}`);
+  if (u.dispatchDate && !day(po.dispatchDate)) differs.push(`Dispatch date empty · Uniware: ${day(u.dispatchDate)}`);
+  if (u.invoiceCodes && !(po.invoiceChallanNumber ?? '').trim()) differs.push(`Invoice empty · Uniware: ${u.invoiceCodes}`);
+  return {
+    uwDiffers: differs.length ? differs.join('; ') : null,
+    uwWarehouseStep: u.warehouseStep,
+    uwSoStatus: u.soStatus,
+    uwQty: u.qtyOrdered ? `${u.qtyDispatched} / ${u.qtyOrdered}${u.qtyCancelled ? ` (${u.qtyCancelled} cancelled)` : ''}` : null,
+    uwDispatchDate: day(u.dispatchDate),
+    uwDeliveredDate: day(u.deliveredDate),
+    uwInvoice: u.invoiceCodes,
+    uwInvoiceDate: day(u.invoiceDate),
+    uwInvoiceValue: u.invoiceValue === null ? null : Number(u.invoiceValue),
+    uwCourier: u.couriers,
+    uwAwb: u.awbs,
+    uwCourierStatus: u.courierStatus,
+    uwReadAt: po.lastSyncedAt ? new Date(po.lastSyncedAt).toISOString() : null,
+  };
+};
 
 const toShipmentItem = (po: MasterPurchaseOrder, c: Context): ShipmentItem => {
   const plain: Record<string, unknown> = { ...po };
@@ -132,6 +164,7 @@ const toShipmentItem = (po: MasterPurchaseOrder, c: Context): ShipmentItem => {
     ratePerKg: po.rpk ?? rate?.ratePerKg ?? null,
     deliveryType: po.deliveryType || (PICKUP_CHANNELS.includes(matchKey(po.channel)) ? DELIVERY_TYPE.PICK_UP : DELIVERY_TYPE.DROP_IN),
     channelType: po.channelType || location?.appointmentChannelType || null,
+    ...uniwareFields(po, c.uniware.get(String(po.uid))),
   };
 };
 
@@ -264,6 +297,8 @@ export interface TeamColumns {
 export interface PoOverviewColumns {
   keyColumns: readonly ColumnDef[];
   systemColumns: readonly ColumnDef[];
+  /** What Uniware says, read-only (2026-12-01). */
+  uniwareColumns: readonly ColumnDef[];
   /** In workflow order; teams whose columns the person may not see are left out. */
   teams: TeamColumns[];
   /** The person's team (null = none). */
@@ -277,6 +312,7 @@ export interface PoOverviewColumns {
 export const getColumns = (a: PoOverviewAccess): PoOverviewColumns => ({
   keyColumns: PO_KEY_COLUMNS,
   systemColumns: PO_SYSTEM_COLUMNS,
+  uniwareColumns: PO_UNIWARE_COLUMNS,
   teams: PO_TEAM_ORDER.map((key, i) => ({ key, label: PO_TEAM_LABEL[key], step: i + 1, access: a.groups[key], columns: PO_TEAM_COLUMNS[key] }))
     .filter((t) => t.access !== COLUMN_ACCESS.NONE),
   team: a.team,

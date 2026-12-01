@@ -28,8 +28,10 @@ export type UiTheme = (typeof UI_THEMES)[number];
 const V = ACCESS_LEVEL.VIEWER;
 const E = ACCESS_LEVEL.EDITOR;
 const MASTERS = ['/masters', '/masters/pep-skus', '/masters/channel-skus', '/masters/channel-customers', '/masters/channel-locations', '/masters/warehouses', '/masters/transfer-routes'];
-const OPERATIONS = ['/operations', '/operations/po-overview', '/operations/po-review', '/operations/po-working', '/operations/skus-short', '/operations/analytics', '/operations/d2c-transfers'];
+const OPERATIONS = ['/operations', '/operations/po-overview', '/operations/po-review', '/operations/po-working', '/operations/analytics', '/operations/d2c-transfers'];
 const PLANNING = ['/planning', '/planning/inventory', '/planning/drr-aging', '/planning/analytics'];
+const WAREHOUSE_ROLE_KEYS = ['warehouse-executive', 'warehouse-manager'] as const;
+const WAREHOUSE_ROLE_LABEL: Record<(typeof WAREHOUSE_ROLE_KEYS)[number], string> = { 'warehouse-executive': 'Warehouse Executive', 'warehouse-manager': 'Warehouse Manager' };
 const all = (pages: string[], level: AccessLevel) => Object.fromEntries(pages.map((p) => [p, level]));
 
 export interface RoleDef {
@@ -54,7 +56,7 @@ export const ROLE_CATALOG: readonly RoleDef[] = [
     key: 'operations-executive', label: 'Operations Executive', description: 'Works on PO Overview, PO Review and PO Working; sees Masters', isSystem: false,
     grants: {
       '/operations': V, '/operations/po-overview': E, '/operations/po-review': E, '/operations/po-working': E,
-      '/operations/skus-short': V, '/operations/analytics': V, '/operations/d2c-transfers': E, ...all(MASTERS, V),
+      '/operations/analytics': V, '/operations/d2c-transfers': E, ...all(MASTERS, V),
     },
   },
   {
@@ -65,6 +67,15 @@ export const ROLE_CATALOG: readonly RoleDef[] = [
     key: 'viewer', label: 'Viewer', description: 'Sees every page except Users & Roles; changes nothing', isSystem: false,
     grants: { ...all(MASTERS, V), ...all(OPERATIONS, V), ...all(PLANNING, V), '/approvals': V },
   },
+  // Warehouse people (2026-12-01, user): only PO Overview (PEP IMS), EDIT (user, same day: "they can edit also"; which
+  // columns / POs = the person's Team + facilities, as for everyone); both roles the same today (they
+  // may differ later). Every other Operations page is set to none explicitly, so the open /operations section gives
+  // them nothing else. Admins can change it on the Roles tab (e.g. Open PO Working later). Migrations WarehouseRoles +
+  // WarehouseRolesEdit.
+  ...WAREHOUSE_ROLE_KEYS.map((key): RoleDef => ({
+    key, label: WAREHOUSE_ROLE_LABEL[key], description: 'Edits PO Overview (PEP IMS) only (columns / POs by Team + warehouses)', isSystem: false,
+    grants: { ...all(OPERATIONS, ACCESS_LEVEL.NONE), '/operations/amazon-inbound': ACCESS_LEVEL.NONE, '/operations': V, '/operations/po-overview': E },
+  })),
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts): each opens ONLY the portal (no POST_FG page); independent
   // of each other (user: "they all are independent"). Migration BulkOrders inserts them.
   {

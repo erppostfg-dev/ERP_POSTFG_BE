@@ -79,6 +79,27 @@ export const PO_SYSTEM_COLUMNS: readonly ColumnDef[] = [
   c('uniwareStatus', 'Uniware Status'),
 ];
 
+/**
+ * What Uniware says (2026-12-01, user: "Uniware read-only beside the team's columns"): po_uniware_state, filled by the
+ * Uniware sync, never typed, never copied into the team's columns. uwDiffers = where the team's value and Uniware's
+ * disagree (the team fixes its own column if Uniware is right).
+ */
+export const PO_UNIWARE_COLUMNS: readonly ColumnDef[] = [
+  c('uwDiffers', 'Differs from Uniware'),
+  c('uwWarehouseStep', 'Uniware: Warehouse Step', K.STATUS),
+  c('uwSoStatus', 'Uniware: Sale Order Status'),
+  c('uwQty', 'Uniware: Dispatched / Ordered'),
+  c('uwDispatchDate', 'Uniware: Dispatch Date', K.DATE),
+  c('uwDeliveredDate', 'Uniware: Delivered Date', K.DATE),
+  c('uwInvoice', 'Uniware: Invoice', K.MONO),
+  c('uwInvoiceDate', 'Uniware: Invoice Date', K.DATE),
+  c('uwInvoiceValue', 'Uniware: Invoice Value', K.MONEY),
+  c('uwCourier', 'Uniware: Courier'),
+  c('uwAwb', 'Uniware: AWB', K.MONO),
+  c('uwCourierStatus', 'Uniware: Courier Status'),
+  c('uwReadAt', 'Uniware: Read At'),
+];
+
 /** Each team's own columns (PEPIMS's role field lists; open points marked in the design doc). */
 export const PO_TEAM_COLUMNS: Record<PoTeam, readonly ColumnDef[]> = {
   [PO_TEAM.PLANNING]: [

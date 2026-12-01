@@ -4,7 +4,8 @@
  */
 export const MONITOR = {
   /** Windows the page offers, in seconds. */
-  WINDOWS: { '1h': 3600, '24h': 86_400, '7d': 604_800 } as Record<string, number>,
+  // 30d (2026-12-01): the prod log group keeps 30 days (People & Errors looks back that far)
+  WINDOWS: { '1h': 3600, '24h': 86_400, '7d': 604_800, '30d': 2_592_000 } as Record<string, number>,
   DEFAULT_WINDOW: '24h',
   /** A Logs Insights query is given this long, polled every POLL_MS. */
   QUERY_TIMEOUT_MS: 25_000,
@@ -22,6 +23,7 @@ export const MONITOR = {
   ROUTES: {
     ACCESS: '/monitor/access', OVERVIEW: '/monitor/overview', PEAK: '/monitor/peak',
     ERRORS: '/monitor/errors', ERRORS_COUNT: '/monitor/errors/count', ERROR_REQUEST: '/monitor/errors/request/:requestId',
+    PEOPLE: '/monitor/people', PERSON: '/monitor/people/:userId',
   },
 } as const;
 
@@ -30,6 +32,22 @@ export const MONITOR = {
  * and solve them"). Read from CloudWatch (no table): what people were refused / what failed on the server (API lines),
  * what failed in the background (warn / error lines of jobs), and what failed in a browser (CLIENT_ERROR lines).
  */
+/*
+ * Admin > Monitor > People & Errors (2026-12-01, user: "see the logs and errors of each user, filter them, and when
+ * someone says they got an error, see their logs"). Read from CloudWatch (nothing stored; logs kept 30 days): every
+ * request line carries userId (+ page since 2026-12-01), browser errors carry userId + page. Developers only.
+ */
+export const MONITOR_PEOPLE = {
+  /** The request lines (one per request; middlewares/request-log.ts). */
+  REQUEST_CODES: ['API_REQUEST', 'API_SLOW', 'API_CLIENT_ERROR', 'API_SERVER_ERROR'],
+  /** People listed at most. */
+  LIMIT: 200,
+  /** A person's timeline: newest lines, at most. */
+  TIMELINE_LINES: 500,
+  /** Background polling the screens do every few seconds: left out of a timeline unless it failed (quiet = true). */
+  QUIET_PATHS: /\/(feedback\/notifications|notices|sync-status|uniware-sync|live-state|changes|events|errors\/count|auth\/me|state)(\?|$)/,
+} as const;
+
 export const MONITOR_ERRORS = {
   /** Groups listed per kind. */
   LIMIT: 100,

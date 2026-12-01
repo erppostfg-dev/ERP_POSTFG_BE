@@ -247,6 +247,17 @@ describe('verification before the Uniware hand-off', () => {
     expect(csv.text).toContain('CUST_TEST_1');
   });
 
+  it('the review panel\'s direct CSV link: editors only, and only once the CSV is unlocked (audit K1, 2026-12-01)', async () => {
+    const viewer = await loginAs('viewer');
+    const done = await runPo(bigBasketPo(m));
+    const linkFor = async (cookie: string) => ((await api().get(`${V}/po-review/${done.id}`).set('Cookie', cookie).expect(200)).body.data as { files: { uniwareCsv: string | null } }).files.uniwareCsv;
+    expect(await linkFor(reviewer.cookie)).toBeNull(); // not verified yet: locked for everyone
+    expect(await linkFor(viewer.cookie)).toBeNull();
+    await api().post(`${V}/po-verify/${done.id}/verify`).set('Cookie', reviewer.cookie).send({ remark: 'checked', linesChecked: 1, lineCount: 1 }).expect(200);
+    expect(await linkFor(reviewer.cookie)).toEqual(expect.any(String));
+    expect(await linkFor(viewer.cookie)).toBeNull(); // a viewer never gets it
+  });
+
   it('send back: the saved PO is cancelled, the PO is back in review, and it is not a duplicate of itself later', async () => {
     const done = await runPo(bigBasketPo(m));
     await api().post(`${V}/po-verify/${done.id}/send-back`).set('Cookie', reviewer.cookie).send({}).expect(400);

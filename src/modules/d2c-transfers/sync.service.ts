@@ -17,8 +17,10 @@ import { jsonOf, readSettings } from './settings';
 import { sleep } from '../intransit/sources/http';
 import { invoiceReceivingOf, reconcileInwardPo } from './inward-po.service';
 import { reconcileSo } from './so.service';
-import { testScopeSql } from './test-mode';
-import { grnsToRead, isThrottled, nextDelayOf, planGrn, planSync, runGentle, RunErrors, soDetailOf } from './sync-plan';
+import { receivingOfLocation, testScopeSql } from './test-mode';
+import {
+  grnsToRead, isThrottled, nextDelayOf, planAdoption, planGrn, planSync, runGentle, RunErrors, soDetailOf, typedInwardCodes,
+} from './sync-plan';
 import { checkId, linesOfTransfer, lockTransfer, writeLogs } from './transfers.service';
 import {
   errorText, getGrn, getPurchaseOrder, getSaleOrder, GrnDetail, grnCodesOf, PoDetail, refusalOf, uniwareClient, UniwarePoster,
@@ -57,6 +59,8 @@ export interface SyncCounts {
   notStarted: number;
   /** Phase 7: inward PO requests looked up; invoices whose GRN was read / changed / failed. */
   reconciledInward?: number; grnRead?: number; grnChanged?: number; grnErrors?: number;
+  /** Inward PO codes made by hand in Uniware taken onto their invoices (2026-12-01). */
+  adopted?: number;
 }
 export interface SyncRecord {
   lastStartedAt: string | null; lastEndedAt: string | null; lastOkAt: string | null; lastError: string | null;
@@ -296,6 +300,55 @@ const syncGrnOne = async (invoiceId: string, api: UniwarePoster, pause: () => Pr
   return { result: out.result, down: false };
 };
 
+/**
+ * Transfers with an inward PO code typed by hand (PO Number (Inward - CWH), not the tool's <SO>-<n>) and a dispatched
+ * invoice still waiting for an inward PO (2026-12-01, sync-plan planAdoption). Database only, no Uniware call.
+ */
+const adoptionCandidates = async (o: SyncRunOptions, scope: Scope): Promise<string[]> => {
+  const f = idFilter(o.ids);
+  const rows = await AppDataSource.query<{ uid: string | number; inw: string | null }[]>(
+    `SELECT p.uid, p.poNumberInwardCWH inw FROM ${TABLES.MASTER_PURCHASE_ORDERS} p
+      WHERE p.transferCode IS NOT NULL AND p.poNumberInwardCWH IS NOT NULL AND TRIM(p.poNumberInwardCWH) <> ''
+        AND EXISTS (SELECT 1 FROM ${TABLES.PO_INVOICES} i WHERE i.po_uid = p.uid AND i.dispatched_at IS NOT NULL
+                      AND (i.inward_po_state IS NULL OR i.inward_po_state = ?))${f.sql}${scope.sql} ORDER BY p.uid`,
+    [R.FAILED, ...f.args, ...scope.args],
+  );
+  return rows.filter((r) => typedInwardCodes(r.inw).length > 0).map((r) => String(r.uid));
+};
+
+/** Take the typed inward PO codes of one transfer onto its waiting invoices (lock + re-read + planAdoption). */
+const adoptOne = async (uid: string, errs: RunErrors): Promise<number> => {
+  const out = await AppDataSource.transaction(async (m) => {
+    const cur = await lockTransfer(m, uid);
+    const invoices = await m.getRepository(PoInvoice).find({ where: { poUid: uid }, order: { id: 'ASC' } });
+    const plan = planAdoption(uid, cur.poNumberInwardCWH, invoices);
+    if (plan.problem) errs.grn(uid, plan.problem);
+    if (!plan.take.length) return 0;
+    const receiving = await receivingOfLocation(m, cur.locationId);
+    if (!receiving) {
+      errs.grn(uid, `inward PO ${plan.take.map((t) => t.code).join(', ')}: the location has no receiving facility in Masters`);
+      return 0;
+    }
+    // a code already on an invoice of another transfer (unique): left, named in the sync error
+    const taken = await m.query<{ code: string }[]>(
+      `SELECT inward_po_code code FROM ${TABLES.PO_INVOICES} WHERE inward_po_code IN (?) AND po_uid <> ?`, [plan.take.map((t) => t.code), uid]);
+    if (taken.length) {
+      errs.grn(uid, `inward PO ${taken.map((x) => x.code).join(', ')} typed in PO Number (Inward - CWH) is already on another transfer's invoice`);
+      return 0;
+    }
+    for (const t of plan.take) {
+      await m.getRepository(PoInvoice).update({ id: t.invoiceId }, {
+        inwardPoCode: t.code, inwardPoState: R.CREATED, receivingFacilityCode: receiving, inwardPoError: null, inwardPoStatus: null,
+        grnCodes: null, grnCompletedAt: null, receivedUnits: 0,
+      });
+    }
+    await writeLogs(m, plan.logs, randomUUID(), null, SHIPMENT_LOG_SOURCE.SYSTEM);
+    return plan.take.length;
+  });
+  if (out) void flushChanges();
+  return out;
+};
+
 // ---- one run ---------------------------------------------------------------------------------------------------------
 
 /** One pass (no lock of its own: the scheduler / Sync now wrap it in withLock). */
@@ -314,6 +367,15 @@ export const runSyncPass = async (o: SyncRunOptions = {}): Promise<{ counts: Syn
     const gentle = { concurrency: D2C_SYNC.CONCURRENCY, gapMs: D2C_SYNC.CALL_GAP_MS };
     // picked first: step 2 marks the transfers it reads as synced, which would hide their GRN from the timer
     const scope = testScopeSql(settings);
+    // inward POs made by hand (typed codes) onto their invoices first, so their GRN is read in this same run
+    counts.adopted = 0;
+    for (const uid of await adoptionCandidates(o, scope)) {
+      try {
+        counts.adopted += await adoptOne(uid, errs);
+      } catch (err) {
+        logError(LOG_SOURCE.APP, `${LOG} could not take the typed inward PO of ${uid}`, err);
+      }
+    }
     const grnTodo = await grnCandidates(o, settings.syncMinutes, scope);
     const toReconcile = await reconcileCandidates(o, scope);
     await runGentle(toReconcile, { ...gentle, concurrency: 1 }, async (uid) => {

@@ -22,6 +22,16 @@ export const errorHandler = (
   res: Response,
   _next: NextFunction,
 ): void => {
+  // The answer already started (2026-12-01, A17): a stream that failed half-way, or a request answered 503 by
+  // requestTimeout that finished late. Nothing more can be sent: log it, close the response, done.
+  if (res.headersSent) {
+    const f = classifyError(LOG_SOURCE.APP, err);
+    logFailure(LOG_SOURCE.APP, f.kind, `${req.method} ${req.originalUrl.split('?')[0]} failed after its answer started: ${f.error}`, {
+      errorCode: f.errorCode, error: f.error, failedAt: whereFailed(err), stack: err?.stack,
+    });
+    if (!res.writableEnded) res.end();
+    return;
+  }
   const appErr =
     err instanceof AppError
       ? err

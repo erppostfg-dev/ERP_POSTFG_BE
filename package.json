@@ -64,7 +64,8 @@
     "intransit:sku-backlog": "ts-node --transpile-only src/scripts/intransit-sku-backlog.ts",
     "d2c:purge": "ts-node --transpile-only src/scripts/d2c-purge.ts",
     "d2c:routes-load": "ts-node --transpile-only src/scripts/d2c-routes-load.ts",
-    "d2c:regression-snapshot": "ts-node --transpile-only src/scripts/d2c-regression-snapshot.ts"
+    "d2c:regression-snapshot": "ts-node --transpile-only src/scripts/d2c-regression-snapshot.ts",
+    "d2c:inward-codes": "ts-node --transpile-only src/scripts/d2c-inward-codes.ts"
   },
   "dependencies": {
     "@aws-sdk/client-cloudwatch": "^3.1162.0",

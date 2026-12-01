@@ -24,7 +24,7 @@ import { createUser, listUsers, sendWelcome, updateUser, UserInput, userOptions 
 import { appError } from '../utils/AppError';
 import { Problem } from './po-review.routes';
 import { runCleanupNow, serverView } from '../modules/admin/server-health.service';
-import { monitorAccess, monitorErrorCount, monitorErrors, monitorOverview, monitorPeak, monitorRequestLines } from '../modules/monitor/monitor.service';
+import { monitorAccess, monitorErrorCount, monitorErrors, monitorOverview, monitorPeak, monitorPeople, monitorPerson, monitorRequestLines } from '../modules/monitor/monitor.service';
 import { dataSyncStatus, setNightlySync, startDataSync } from '../modules/pepims-sync/sync-runner';
 
 /*
@@ -153,6 +153,20 @@ router.get(MONITOR.ROUTES.ERROR_REQUEST, ...devGuard, wrap(async (req) => {
     throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'requestId', code: ERROR_CODES.VALIDATION_FAILED, message: 'requestId: 4-100 letters, digits, . _ : -' }]);
   }
   return monitorRequestLines(id);
+}));
+
+// ---- Monitor > People & Errors (2026-12-01; developers only): per person, from CloudWatch, nothing stored ----
+
+/** GET /admin/monitor/people?window=1h|24h|7d|30d: people active in the window with requests / errors / last error. */
+router.get(MONITOR.ROUTES.PEOPLE, ...devGuard, wrap((req) => monitorPeople(windowParam(req))));
+
+/** GET /admin/monitor/people/:userId?window=&errorsOnly=true&quiet=false: one person's timeline, newest first. */
+router.get(MONITOR.ROUTES.PERSON, ...devGuard, wrap((req) => {
+  const id = Number(req.params.userId);
+  if (!Number.isInteger(id) || id < 1) {
+    throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'userId', code: ERROR_CODES.VALIDATION_FAILED, message: 'userId: a user number' }]);
+  }
+  return monitorPerson(id, windowParam(req), { errorsOnly: req.query.errorsOnly === 'true', quiet: req.query.quiet !== 'false' });
 }));
 
 // ---- Data sync: PEPIMS -> prod + dev -> prod, ONE WAY (2026-11-17; developers only) ----

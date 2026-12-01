@@ -144,8 +144,11 @@ const PO_HEADER = ['PO Code', 'Created', 'Delivery Date', 'Item Type Name', 'Ite
 const poRow = (code: string, sku: string, qty: number, facility: string, status = 'CREATED') =>
   [code, '2026-11-04', '2026-11-10', sku, sku, String(qty), '0', facility, String(qty), status, '', ''];
 
+/** Full_Shipment rows (PEPIMS's shipments) as the shipments stage leaves them: PO Number, inward PO, Final Status. */
+const shipments = (rows: [string, string, string][] = []) => Frame.fromRows(['PO Number', 'PO Number (Inward - CWH)', 'Final Status'], rows);
+
 /** A context with PEPIMS rows (not found in Export-B2B), Export-B2B rows and Purchase_Order.csv; the feed optional. */
-const contextWith = (feed: string[][] | null) => {
+const contextWith = (feed: string[][] | null, full: Frame = shipments(), extraPos: string[][] = []) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'd2c-feed-'));
   fs.writeFileSync(path.join(dir, 'Purchase_Order.csv'), toCsv([
     PO_HEADER,
@@ -153,9 +156,11 @@ const contextWith = (feed: string[][] | null) => {
     poRow('erp_it_20261104009-1', 'SKU_Z', 2, 'mCaff_Kolkata3'), // any code of our SO prefix (e.g. a fully received one)
     poRow('PO-OTHER', 'SKU_C', 4, 'mCaff_Kolkata3'),
     poRow('PO-CLOSED', 'SKU_C', 9, 'mCaff_Kolkata3', 'COMPLETE'),
+    ...extraPos,
   ]));
   if (feed) fs.writeFileSync(path.join(dir, D2C_TRANSFERS_FILE), toCsv(feed));
   const ctx = new Context({ inputDir: dir, templateXlsx: '', outputDir: dir, asOf: ASOF, facilityGroups: FACILITY_GROUPS }, () => undefined);
+  ctx.set('df_full_shipment', full);
   const nf = Frame.fromRows(TARGET, [
     // PEPIMS row of a reference our tool holds: the tool's rows count instead
     targetRow({ 'PO Number': 'mCaff_Kolkata3|04Nov2026|Int13', Facility: 'GGN_WAREHOUSE', Channel: 'McaffeineB2C', Location: 'Kolkata3', 'SKU Code': 'SKU_A', 'Channel SKU Code': 'SKU_A', 'Final Status': 'Intransit', 'final Intransit units': 10, 'Final Planning Units': 10 }),
@@ -183,8 +188,8 @@ const bySource = (f: Frame): Record<string, number> => {
   return out;
 };
 
-const runCombined = async (feed: string[][] | null): Promise<Frame> => {
-  const { ctx, dir } = contextWith(feed);
+const runCombined = async (feed: string[][] | null, full?: Frame, extraPos?: string[][]): Promise<Frame> => {
+  const { ctx, dir } = contextWith(feed, full, extraPos);
   try {
     await combined.run(ctx);
     return ctx.get('df_combined_intransit');
@@ -224,6 +229,43 @@ describe('combined-intransit reads the feed', () => {
     expect(rows(empty)).toEqual(rows(without));
     expect(rows(testOnly)).toEqual(rows(without));
     expect(bySource(without)).toEqual({ PO_Not_Found_in_Export_B2B: 17, Export_B2B_InTransit_Orders: 8, Purchase_Order: 4 });
+  });
+});
+
+describe('combined-intransit: PEPIMS says received (inward PO made by hand, 2026-12-01)', () => {
+  // transfer 2: dispatched, no inward PO of ours -> the feed says Intransit 8; the warehouse inwarded it on PO MUM2/0092
+  const handMade: FeedFacts = {
+    headers: [...partly.headers, head({ uid: '2', transferCode: 'IT-2', poNumber: 'Mcaff_Mumbai2|17Nov2026|P2-MUM', stage: 'dispatched' })],
+    lines: [...partly.lines, line({ shipmentOrderId: '2', skuCode: 'SKU_D', qty: 8, updatedQty: 8, dispatchedQty: 8 })],
+    invoices: [...partly.invoices, invoice({ poUid: '2', inwardPoCode: null, inwardPoState: null, dispatchedAt: '2026-11-20 10:00:00', skuQty: { SKU_D: { dispatched: 8 } } })],
+  };
+  const d2c = (f: Frame) => bySource(f).D2C_Transfers ?? 0;
+
+  it("GRN Done / Partial GRN Done / Don't Consider in PEPIMS: the feed rows of that reference are left out", async () => {
+    const feed = buildFeedRows(handMade, SETTINGS, ASOF);
+    expect(d2c(await runCombined(feed))).toBe(4 + 6 + 5 + 8);
+    for (const status of ['GRN Done', 'Partial GRN Done', "Don't Consider", 'GRN-Done(Delivered)']) {
+      const out = await runCombined(feed, shipments([['mcaff_mumbai2|17nov2026|p2-mum', 'MUM2/2627/API/0092', status]]));
+      expect(d2c(out)).toBe(4 + 6 + 5);
+    }
+  });
+
+  it('PEPIMS still in transit (Intransit / PO Created): the feed counts as before', async () => {
+    const feed = buildFeedRows(handMade, SETTINGS, ASOF);
+    for (const status of ['Intransit', 'PO Created', 'Working']) {
+      expect(d2c(await runCombined(feed, shipments([['Mcaff_Mumbai2|17Nov2026|P2-MUM', '', status]])))).toBe(4 + 6 + 5 + 8);
+    }
+  });
+
+  it('a hand-made inward PO PEPIMS has for our reference is not counted again from Purchase_Order.csv; others still are', async () => {
+    const feed = buildFeedRows(handMade, SETTINGS, ASOF);
+    const extra = [poRow('MUM2/2627/API/0092', 'SKU_D', 8, 'mCaff_Mumbai2'), poRow('MUM2/2627/API/0500', 'SKU_D', 3, 'mCaff_Mumbai2')];
+    const out = await runCombined(feed, shipments([
+      ['Mcaff_Mumbai2|17Nov2026|P2-MUM', 'MUM2/2627/API/0092, MUM2/2627/API/0093', 'PO Created'],
+      ['PEPIMS|1', 'MUM2/2627/API/0500', 'PO Created'], // not one of our references: its open PO counts
+    ]), extra);
+    expect(bySource(out).Purchase_Order).toBe(4 + 3);
+    expect(d2c(out)).toBe(4 + 6 + 5 + 8);
   });
 });
 

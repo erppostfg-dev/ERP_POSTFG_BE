@@ -12,6 +12,8 @@
   "GET /admin/monitor/errors/request/:requestId",
   "GET /admin/monitor/overview",
   "GET /admin/monitor/peak",
+  "GET /admin/monitor/people",
+  "GET /admin/monitor/people/:userId",
   "GET /admin/po-intake",
   "GET /admin/roles",
   "GET /admin/roles/pages",
@@ -113,6 +115,7 @@
   "GET /po-overview/shipments/:uid",
   "GET /po-overview/shipments/:uid/history",
   "GET /po-overview/uniware-sync",
+  "GET /po-overview/uniware-sync/settings",
   "GET /po-review",
   "GET /po-review/:uploadId",
   "GET /po-review/:uploadId/file",
@@ -269,5 +272,6 @@
   "PUT /bulk-orders/settings/head-office",
   "PUT /bulk-orders/settings/notifications",
   "PUT /bulk-orders/settings/orgs/:orgId",
-  "PUT /notices/settings"
+  "PUT /notices/settings",
+  "PUT /po-overview/uniware-sync/settings"
 ]
