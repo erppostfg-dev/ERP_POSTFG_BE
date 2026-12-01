@@ -85,6 +85,17 @@ describe('/auth/me', () => {
     expect(res.body.data.access['/admin']).toBe('none');
   });
 
+  // 2026-12-01 (user): warehouse people see PO Overview (PEP IMS) only, view only; SKUs Short is no page any more.
+  it.each(['warehouse-executive', 'warehouse-manager'])('%s: only PO Overview, view only', async (role) => {
+    const w = await loginAs(role);
+    const res = await api().get(`${P}/auth/me`).set('Cookie', w.cookie).expect(200);
+    const open = Object.entries(res.body.data.access as Record<string, string>).filter(([, level]) => level !== 'none');
+    expect(Object.fromEntries(open)).toEqual({ '/operations': 'viewer', '/operations/po-overview': 'viewer' });
+    expect(res.body.data.access).not.toHaveProperty('/operations/skus-short');
+    await api().get(`${P}/po-review`).set('Cookie', w.cookie).expect(403);
+    await api().get(`${P}/po-overview/shipments`).set('Cookie', w.cookie).expect(200);
+  });
+
   it('an inactive user is refused even with a valid session', async () => {
     const u = await loginAs('admin', { status: USER_STATUS.INACTIVE });
     expect((await api().get(`${P}/auth/me`).set('Cookie', u.cookie)).status).toBe(401);

@@ -38,12 +38,13 @@ export const PAGES: readonly PageEntry[] = [
   // its own page since 2026-11-26 (user: "add transfer routes to Roles"); was Warehouses' access. Starts as Masters' level.
   { slug: '/masters/transfer-routes', label: 'Transfer Routes', section: 'Masters' },
   { slug: '/operations', label: 'B2B/B2C Operations', section: 'B2B/B2C Operations' },
-  { slug: '/operations/po-overview', label: 'PO Overview', section: 'B2B/B2C Operations' },
+  // Renamed 2026-12-01 (user): 'PO Overview (PEP IMS)', 'Open PO Working'; slugs unchanged, so every grant stays valid.
+  { slug: '/operations/po-overview', label: 'PO Overview (PEP IMS)', section: 'B2B/B2C Operations' },
   { slug: '/operations/po-review', label: 'PO Processing & Review', section: 'B2B/B2C Operations' },
-  { slug: '/operations/po-working', label: 'PO Working', section: 'B2B/B2C Operations' },
+  { slug: '/operations/po-working', label: 'Open PO Working', section: 'B2B/B2C Operations' },
   // Amazon inbound plans + shipments (2026-10-19). No grant rows: roles inherit /operations (admin / developer editor).
   { slug: '/operations/amazon-inbound', label: 'Amazon Inbound', section: 'B2B/B2C Operations' },
-  { slug: '/operations/skus-short', label: 'SKUs Short', section: 'B2B/B2C Operations' },
+  // SKUs Short is a tab of Open PO Working since 2026-12-01 (user): no page of its own, it follows PO Working's access.
   // D2C internal transfers (2026-11-03): warehouse-to-warehouse transfers through Uniware (SO -> invoice -> inward PO).
   { slug: '/operations/d2c-transfers', label: 'D2C Internal Transfers', section: 'B2B/B2C Operations' },
   { slug: '/operations/analytics', label: 'Analytics', section: 'B2B/B2C Operations' },
