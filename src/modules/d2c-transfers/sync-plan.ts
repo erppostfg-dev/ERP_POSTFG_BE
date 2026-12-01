@@ -382,6 +382,59 @@ export const joinInwardCodes = (invoices: Pick<PoInvoice, 'id' | 'inwardPoState'
 export const inwardCodesAreOurs = (value: string | null | undefined): boolean =>
   !value || value.split(',').map((x) => x.trim()).filter(Boolean).every((x) => x.toLowerCase().startsWith(D2C_CODE.SO_PREFIX.toLowerCase()));
 
+/*
+ * Inward POs made by hand in Uniware (user, 2026-12-01): the warehouses often make the inward PO of a transfer
+ * themselves (or cancel the tool's and make their own) and type its code in "PO Number (Inward - CWH)" (PEPIMS / PO
+ * Overview). Such a code is taken onto the dispatched invoice still waiting for an inward PO, as if the tool had made
+ * it (inward_po_state created, receiving = the location's facility), so the GRN read below follows it and the
+ * transfer leaves in-transit when it is received. Taken only when it is unambiguous: as many typed codes (not on an
+ * invoice yet) as invoices waiting, paired in order; none while a tool request is open; a code already cancelled on
+ * that invoice is never taken again.
+ */
+export type AdoptInvoice = Pick<PoInvoice,
+  'id' | 'shippingPackageCode' | 'invoiceCode' | 'invoiceDisplayCode' | 'packageStatus' | 'dispatchedAt' | 'inwardPoCode' | 'inwardPoState' | 'inwardPoError'>;
+export interface AdoptPlan {
+  /** invoice id -> the typed code it takes. */
+  take: { invoiceId: string; code: string }[];
+  logs: LogRow[];
+  /** Why nothing was taken although codes are typed and invoices wait (shown as the transfer's sync error). */
+  problem: string | null;
+}
+
+/** The codes typed in poNumberInwardCWH that are not the tool's own (<SO code>-<n>), in the order typed. */
+export const typedInwardCodes = (value: string | null | undefined): string[] =>
+  [...new Set((value ?? '').split(',').map((x) => x.trim()).filter((x) => x && !x.toLowerCase().startsWith(D2C_CODE.SO_PREFIX.toLowerCase())))];
+
+export const planAdoption = (uid: string, typed: string | null | undefined, invoices: AdoptInvoice[]): AdoptPlan => {
+  const none: AdoptPlan = { take: [], logs: [], problem: null };
+  const live = invoices.filter((i) => i.packageStatus !== D2C_PACKAGE_STATUS.CANCELLED);
+  // a tool request in flight: wait for it
+  if (live.some((i) => i.inwardPoState === D2C_REQUEST_STATE.REQUESTED || i.inwardPoState === D2C_REQUEST_STATE.UNKNOWN)) return none;
+  const onInvoices = new Set(live.filter((i) => i.inwardPoCode).map((i) => (i.inwardPoCode as string).toLowerCase()));
+  const waiting = [...live].sort((a, b) => Number(a.id) - Number(b.id))
+    .filter((i) => i.dispatchedAt && (!i.inwardPoState || i.inwardPoState === D2C_REQUEST_STATE.FAILED));
+  if (!waiting.length) return none;
+  // a typed code cancelled on an invoice before (its error names it) is not taken again
+  const cancelledOn = (i: AdoptInvoice, code: string) => (i.inwardPoError ?? '').toLowerCase().includes(`inward po ${code.toLowerCase()} cancelled`);
+  const codes = typedInwardCodes(typed).filter((c) => !onInvoices.has(c.toLowerCase()) && !waiting.some((i) => cancelledOn(i, c)));
+  if (!codes.length) return none;
+  const invNo = (i: AdoptInvoice) => i.invoiceDisplayCode ?? i.invoiceCode ?? i.shippingPackageCode;
+  if (codes.length !== waiting.length) {
+    return {
+      ...none,
+      problem: `PO Number (Inward - CWH) has ${codes.length} inward PO code(s) (${codes.join(', ')}) for ${waiting.length} invoice(s) waiting for one `
+        + `(${waiting.map(invNo).join(', ')}): not matched, make or link them one per invoice`,
+    };
+  }
+  const take = waiting.map((i, k) => ({ invoiceId: String(i.id), code: codes[k] }));
+  const logs: LogRow[] = take.map((t, k) => ({
+    uid, action: SHIPMENT_LOG_ACTION.INWARD_PO_CREATED, source: SHIPMENT_LOG_SOURCE.SYSTEM, field: 'inwardPoCode',
+    oldValue: waiting[k].inwardPoCode, newValue: t.code,
+    remark: `${invNo(waiting[k])} | inward PO ${t.code} made by hand in Uniware (typed in PO Number (Inward - CWH)): its GRN is followed`,
+  }));
+  return { take, logs, problem: null };
+};
+
 /**
  * The PO was cancelled in Uniware with no GRN (user, 2026-11-03): the invoice goes back to the Create inward PO tab
  * (state failed, "Inward PO <code> cancelled in Uniware", code cleared: the next create takes the next <SO>-<n>, the
