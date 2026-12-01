@@ -86,12 +86,12 @@ describe('/auth/me', () => {
   });
 
   // 2026-12-01 (user): warehouse people see PO Overview (PEP IMS) only, view only; SKUs Short is no page any more.
-  it.each(['warehouse-executive', 'warehouse-manager'])('%s: only PO Overview, view only', async (role) => {
+  it.each(['warehouse-executive', 'warehouse-manager'])('%s: only PO Overview, editor (columns by Team)', async (role) => {
     const w = await loginAs(role);
     const res = await api().get(`${P}/auth/me`).set('Cookie', w.cookie).expect(200);
     const open = Object.entries(res.body.data.access as Record<string, string>).filter(([, level]) => level !== 'none');
     // Feedback is open to everyone (its own page, 2026-10-29)
-    expect(Object.fromEntries(open)).toEqual({ '/feedback': 'editor', '/operations': 'viewer', '/operations/po-overview': 'viewer' });
+    expect(Object.fromEntries(open)).toEqual({ '/feedback': 'editor', '/operations': 'viewer', '/operations/po-overview': 'editor' });
     expect(res.body.data.access).not.toHaveProperty('/operations/skus-short');
     await api().get(`${P}/po-review`).set('Cookie', w.cookie).expect(403);
     await api().get(`${P}/po-overview/shipments`).set('Cookie', w.cookie).expect(200);

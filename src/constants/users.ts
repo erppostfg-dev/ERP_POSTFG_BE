@@ -67,12 +67,14 @@ export const ROLE_CATALOG: readonly RoleDef[] = [
     key: 'viewer', label: 'Viewer', description: 'Sees every page except Users & Roles; changes nothing', isSystem: false,
     grants: { ...all(MASTERS, V), ...all(OPERATIONS, V), ...all(PLANNING, V), '/approvals': V },
   },
-  // Warehouse people (2026-12-01, user): only PO Overview (PEP IMS), view only for now; both roles the same today (they
+  // Warehouse people (2026-12-01, user): only PO Overview (PEP IMS), EDIT (user, same day: "they can edit also"; which
+  // columns / POs = the person's Team + facilities, as for everyone); both roles the same today (they
   // may differ later). Every other Operations page is set to none explicitly, so the open /operations section gives
-  // them nothing else. Admins can change it on the Roles tab (e.g. Open PO Working later). Migration WarehouseRoles.
+  // them nothing else. Admins can change it on the Roles tab (e.g. Open PO Working later). Migrations WarehouseRoles +
+  // WarehouseRolesEdit.
   ...WAREHOUSE_ROLE_KEYS.map((key): RoleDef => ({
-    key, label: WAREHOUSE_ROLE_LABEL[key], description: 'Sees PO Overview (PEP IMS) only', isSystem: false,
-    grants: { ...all(OPERATIONS, ACCESS_LEVEL.NONE), '/operations/amazon-inbound': ACCESS_LEVEL.NONE, '/operations': V, '/operations/po-overview': V },
+    key, label: WAREHOUSE_ROLE_LABEL[key], description: 'Edits PO Overview (PEP IMS) only (columns / POs by Team + warehouses)', isSystem: false,
+    grants: { ...all(OPERATIONS, ACCESS_LEVEL.NONE), '/operations/amazon-inbound': ACCESS_LEVEL.NONE, '/operations': V, '/operations/po-overview': E },
   })),
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts): each opens ONLY the portal (no POST_FG page); independent
   // of each other (user: "they all are independent"). Migration BulkOrders inserts them.
