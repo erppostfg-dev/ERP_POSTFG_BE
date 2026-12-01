@@ -146,6 +146,8 @@ const formRows = (h: Body, lines: { skuCode: string; qty: string }[]): RawRow[] 
     row: i + 1, channel: str(h.channel), location: str(h.location), locationId, poDate: str(h.poDate), sender: str(h.sender), senderId,
     routeId, uniwareChannel: str(h.uniwareChannel),
     priority: str(h.priority), group: '', type: str(h.type), expiry: str(h.expiry), skuCode: l.skuCode, skuName: '', qty: l.qty, remarks: str(h.remarks),
+    // the reference ID typed on the form (2026-12-01; blank = generated), checked like the sheet's PO Number
+    poNumber: str(h.poNumber).trim(),
   }));
 };
 
@@ -153,7 +155,7 @@ const formRows = (h: Body, lines: { skuCode: string; qty: string }[]): RawRow[] 
 const oneTransfer = async (rows: RawRow[], excludeUid?: string) => {
   const today = todayIst();
   const settings = await readSettings();
-  const masters = await loadMasters(rows.map((r) => r.skuCode), settings, today, excludeUid);
+  const masters = await loadMasters(rows.map((r) => r.skuCode), settings, today, excludeUid, rows.map((r) => r.poNumber ?? ''));
   const outcome = validateRows(rows, masters);
   if (outcome.errorCount || outcome.transfers.length !== 1 || !outcome.transfers[0].valid) throw invalid(outcome);
   return { transfer: outcome.transfers[0], outcome, today };
@@ -161,7 +163,8 @@ const oneTransfer = async (rows: RawRow[], excludeUid?: string) => {
 
 /**
  * POST /d2c-transfers { senderId | sender, channel, locationId | location, routeId? | uniwareChannel? (needed when the
- * route has 2+ Uniware channels), poDate? (today), priority?, type?, expiry?, remarks?, lines: [{ skuCode, qty }] }
+ * route has 2+ Uniware channels), poDate? (today), priority?, type?, expiry?, remarks?, poNumber? (the reference ID
+ * typed on the form, 2026-12-01; blank = generated), lines: [{ skuCode, qty }] }
  * -> the new draft (source screen) + the warnings.
  */
 export const createFromForm = async (body: unknown, by: Actor) => {
@@ -195,7 +198,7 @@ export const linesOfTransfer = (m: EntityManager, uid: string) => m.getRepositor
 /** The editable state of a draft (its token is checked under the lock). */
 export const editableState = (po: MasterPurchaseOrder, lines: DetailsPurchaseOrder[]): EditableState => ({
   facilityId: po.facilityId, channel: po.channel, locationId: po.locationId, poDate: po.poDate, priority: po.transferPriority, type: po.transferType,
-  expiry: po.labelsLink, remarks: po.specialRemarksCOPT, routeId: po.transferRouteId ?? null, lines: lines.map((l) => ({ id: l.id, skuCode: l.skuCode, qty: l.qty, updatedQty: l.updatedQty })),
+  expiry: po.labelsLink, remarks: po.specialRemarksCOPT, routeId: po.transferRouteId ?? null, reference: po.poNumber ?? null, lines: lines.map((l) => ({ id: l.id, skuCode: l.skuCode, qty: l.qty, updatedQty: l.updatedQty })),
 });
 
 /** Why a draft cannot be edited / cancelled here, or null. */
@@ -209,7 +212,9 @@ const active = (l: DetailsPurchaseOrder) => (l.updatedQty ?? l.qty ?? 0) > 0;
 
 /**
  * PATCH /d2c-transfers/:id { token, header?: { senderId|sender, channel, locationId|location, routeId|uniwareChannel,
- * poDate, priority, type, expiry, remarks }, lines?: [{ skuCode, qty }] (the full new list) } -> { changed, reference }.
+ * poDate, priority, type, expiry, remarks, poNumber }, lines?: [{ skuCode, qty }] (the full new list) } -> { changed, reference }.
+ * poNumber (2026-12-01): a reference ID typed on the form replaces the current one (logged; checked like the sheet's PO
+ * Number); blank or absent = the reference stays as below.
  * The route kept unless the sender / location / route changes (then it is picked again, see validate.ts pickRoute).
  * Draft only, sale order not requested (soState NULL / failed). A new reference ID is taken when the location, PO
  * date or type changes (they are part of it); the old one is logged and never reused. A removed line is kept with
@@ -238,6 +243,9 @@ export const editDraft = async (rawId: string, body: unknown, by: Actor) => {
     expiry: has('expiry') ? h.expiry : cur.labelsLink,
     remarks: has('remarks') ? h.remarks : cur.specialRemarksCOPT,
   };
+  // a reference typed on the form (2026-12-01): checked with the rest; blank = keep / re-take as before
+  const typedRef = has('poNumber') ? str(h.poNumber).trim() : '';
+  if (typedRef && typedRef !== cur.poNumber) merged.poNumber = typedRef;
   if (has('senderId') || has('sender')) Object.assign(merged, { senderId: h.senderId, sender: h.sender });
   else merged.senderId = cur.facilityId;
   if (has('locationId') || has('location')) Object.assign(merged, { locationId: h.locationId, location: h.location });
@@ -293,7 +301,15 @@ export const editDraft = async (rawId: string, body: unknown, by: Actor) => {
     const [old] = await m.query<{ prefix: string | null }[]>(`SELECT transfer_po_prefix prefix FROM ${TABLES.DETAILS_CHANNELS} WHERE id = ?`, [po.locationId]);
     const generated = isGeneratedReference(reference, old?.prefix?.trim() || null, po.poDate, po.transferType);
     const retake = generated && (String(po.locationId) !== String(t.locationId) || po.poDate !== t.poDate || po.transferType !== t.type);
-    if (retake) {
+    if (t.poNumber && t.poNumber !== reference) {
+      // typed on the form (2026-12-01): it wins; a typed one shaped like a generated reference moves that day's serial on
+      const refs = await RefSerials.open(m, await readSettings(m), today);
+      refs.note(t.poDate as string, t.poNumber);
+      await refs.save();
+      header.poNumber = t.poNumber;
+      logs.push({ uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, field: 'poNumber', oldValue: po.poNumber, newValue: t.poNumber, remark: 'reference ID typed on the form' });
+      reference = t.poNumber;
+    } else if (retake) {
       const refs = await RefSerials.open(m, await readSettings(m), today);
       reference = d2cReferenceId(t.prefix as string, t.poDate as string, t.type as string, await refs.take(t.poDate as string));
       await refs.save();

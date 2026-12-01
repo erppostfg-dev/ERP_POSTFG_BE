@@ -17,7 +17,7 @@ import { covers } from '../helpers/routes';
  * rows with transferCode set; on PO Overview only once their sale order is in Uniware (2026-11-30, was never).
  */
 covers([
-  'GET /d2c-transfers', 'GET /d2c-transfers/counts', 'GET /d2c-transfers/export', 'GET /d2c-transfers/options', 'GET /d2c-transfers/skus',
+  'GET /d2c-transfers', 'GET /d2c-transfers/counts', 'GET /d2c-transfers/export', 'GET /d2c-transfers/options', 'GET /d2c-transfers/skus', 'POST /d2c-transfers/skus/lookup',
   'GET /d2c-transfers/next-reference', 'GET /d2c-transfers/template', 'GET /d2c-transfers/events', 'GET /d2c-transfers/changes',
   'POST /d2c-transfers/uploads/preview', 'POST /d2c-transfers/uploads/import', 'POST /d2c-transfers', 'GET /d2c-transfers/:id',
   'GET /d2c-transfers/:id/events', 'PATCH /d2c-transfers/:id', 'POST /d2c-transfers/:id/cancel', 'POST /d2c-transfers/:id/expiry',
@@ -172,6 +172,23 @@ describe('form + reads', () => {
     expect((await api().get(`${P}/next-reference`).set('Cookie', admin.cookie)).status).toBe(400);
   });
 
+  it('SKU lookup of the form CSV upload: exact codes (any case), found in the picker shape, the rest with why', async () => {
+    await insert('master_skus', { pep_code: 'OLD_TEST', product_name: 'Old', brand_name: 'mCaffeine', product_type: 'Main Unit', mrp: 100, is_active: 0, created_at: new Date(), updated_at: new Date() });
+    await insert('master_skus', { pep_code: 'NOMRP_TEST', product_name: 'No MRP', brand_name: 'mCaffeine', product_type: 'Main Unit', mrp: null, is_active: 1, created_at: new Date(), updated_at: new Date() });
+    const res = (await api().post(`${P}/skus/lookup`).set('Cookie', admin.cookie)
+      .send({ codes: ['mcaff_test_001', 'MCAFF_TEST_001', ' MCAFF_TEST_002 ', 'COMBO_TEST', 'OLD_TEST', 'NOMRP_TEST', 'NOPE', ''] }).expect(200)).body.data;
+    expect(res.found.map((s: { code: string }) => s.code)).toEqual(['MCAFF_TEST_001', 'MCAFF_TEST_002']);
+    expect(res.found[0]).toMatchObject({ mrp: 499, soUnitPrice: 74.85 });
+    expect(res.missing).toEqual([
+      { code: 'COMBO_TEST', why: 'SKU COMBO_TEST is a combo: transfer its components' },
+      { code: 'OLD_TEST', why: 'SKU OLD_TEST is inactive' },
+      { code: 'NOMRP_TEST', why: 'SKU NOMRP_TEST has no MRP in the SKU master (GMV and PO value need it)' },
+      { code: 'NOPE', why: 'SKU NOPE is not in the SKU master' },
+    ]);
+    expect((await api().post(`${P}/skus/lookup`).set('Cookie', admin.cookie).send({ codes: 'X' })).status).toBe(400);
+    expect((await api().post(`${P}/skus/lookup`).set('Cookie', (await loginAs('viewer')).cookie).send({ codes: ['X'] })).status).toBe(403);
+  });
+
   it('form: a draft (source screen) with defaults; errors as 422 with details', async () => {
     const d = await newDraft({ remarks: 'BOGO' });
     expect(d).toMatchObject({ reference: ref(1), priority: 'P2', type: 'Regular', stage: 'draft', source: 'screen', remarks: 'BOGO', poDate: today });
@@ -228,6 +245,31 @@ describe('form + reads', () => {
 });
 
 describe('edit, cancel, expiry', () => {
+  it('reference ID typed on the form (2026-12-01): kept on create, refused when another transfer has it, changed on a draft (logged)', async () => {
+    const a = await newDraft({ poNumber: '  MY-REF-001 ' });
+    expect(a.reference).toBe('MY-REF-001');
+    const dup = await api().post(P).set('Cookie', admin.cookie).send({ senderId, channel: 'McaffeineB2C', locationId: String(locationId), poNumber: 'my-ref-001', lines: [{ skuCode: m.pepCode, qty: 1 }] });
+    expect(dup.status).toBe(422);
+    expect(dup.body.error.details[0].message).toContain(`is already used by transfer ${a.transferCode}`);
+    // blank = generated
+    const b = await newDraft({ poNumber: '' });
+    expect(b.reference).toBe(ref(1));
+    const e = (await api().patch(`${P}/${b.uid}`).set('Cookie', admin.cookie).send({ token: b.editToken, header: { poNumber: 'MY-REF-002' } }).expect(200)).body.data;
+    expect(e.reference).toBe('MY-REF-002');
+    const [lineRef] = await rows<{ poNumber: string }>('SELECT poNumber FROM details_purchase_orders WHERE shipmentOrderId = ?', [b.uid]);
+    expect(lineRef.poNumber).toBe('MY-REF-002');
+    const [log] = await rows<{ old_value: string; new_value: string; remark: string }>(
+      "SELECT old_value, new_value, remark FROM shipment_logs WHERE shipment_uid = ? AND field_name = 'poNumber'", [b.uid]);
+    expect(log).toMatchObject({ old_value: ref(1), new_value: 'MY-REF-002', remark: 'reference ID typed on the form' });
+    // another transfer's reference is refused; the old token is stale (the reference is part of it)
+    const taken = await api().patch(`${P}/${b.uid}`).set('Cookie', admin.cookie).send({ token: e.editToken, header: { poNumber: 'MY-REF-001' } });
+    expect(taken.status).toBe(422);
+    expect((await api().patch(`${P}/${b.uid}`).set('Cookie', admin.cookie).send({ token: b.editToken, header: { priority: 'P1' } })).status).toBe(409);
+    // a type change keeps a typed reference (only generated ones are re-taken)
+    const f = (await api().patch(`${P}/${b.uid}`).set('Cookie', admin.cookie).send({ token: e.editToken, header: { type: 'Internal' } }).expect(200)).body.data;
+    expect(f.reference).toBe('MY-REF-002');
+  });
+
   it('edit a draft: qty change, new line, type change re-takes the reference; every change logged', async () => {
     const d = await newDraft();
     const res = await api().patch(`${P}/${d.uid}`).set('Cookie', admin.cookie).send({
