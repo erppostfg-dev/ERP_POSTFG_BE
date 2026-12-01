@@ -32,7 +32,7 @@ import type { NewSku, SkuFill } from './sku-fill';
  *   inventory           df_current_inventory, df_combined_soh, df_channel_location_master, df_missing_items
  *   final_sku           adds Final SKU Code to the SKU-level frames; splits, Sheet35, gap sheets
  *   shelfwise           df_shelfwise (Shelfwise_Inventory: Uniware's Shelfwise Inventory export as it came)
- *   entity              Entity (Kreative: SKU code has HYP, else Pep) after Split2 SKU on Sheet35(2), Final Sheet35(2)
+ *   entity              Entity (Kreative: at / going to HYP_B2B_MUM2, GGN, KOL; else Pep; set in inventory) after Split2 SKU
  *   wh_summary          df_wh_summary (WH_Summary, the mail's table: GMV / Units / COGS per warehouse row)
  */
 

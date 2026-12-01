@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { AppDataSource } from '../../config/data-source';
-import { LIVE, SHIPMENT_LOG_ACTION, TABLES } from '../../constants';
+import { D2C_REQUEST_STATE, LIVE, SHIPMENT_LOG_ACTION, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { logError } from '../../utils/classify-error';
 import { inBackground } from '../../utils/log-context';
@@ -33,6 +33,8 @@ export interface ShipmentChange {
    * bus for both, PO Overview drops these changes, the D2C transfers screen keeps only these.
    */
   isTransfer: boolean;
+  /** 2026-11-30: a transfer whose sale order is in Uniware is on PO Overview too (its changes go there as well). */
+  onOverview: boolean;
 }
 
 const bus = new EventEmitter();
@@ -50,16 +52,17 @@ export const lastLogId = async (): Promise<number> => {
 /** Log rows after `after`, grouped per shipment (oldest first), at most LIVE.BATCH_MAX rows read. */
 export const changesSince = async (after: number): Promise<ShipmentChange[]> => {
   const rows = (await AppDataSource.query(
-    `SELECT l.id, l.shipment_uid uid, l.action, l.field_name field, u.name, p.transferCode IS NOT NULL is_transfer
+    `SELECT l.id, l.shipment_uid uid, l.action, l.field_name field, u.name, p.transferCode IS NOT NULL is_transfer,
+            (p.transferCode IS NULL OR p.soState = '${D2C_REQUEST_STATE.CREATED}') on_overview
        FROM ${TABLES.SHIPMENT_LOGS} l LEFT JOIN ${TABLES.USERS} u ON u.id = l.user_id
        LEFT JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = l.shipment_uid
       WHERE l.id > ? ORDER BY l.id LIMIT ?`,
     [after, LIVE.BATCH_MAX],
-  )) as { id: string | number; uid: string | number; action: string; field: string | null; name: string | null; is_transfer: string | number | null }[];
+  )) as { id: string | number; uid: string | number; action: string; field: string | null; name: string | null; is_transfer: string | number | null; on_overview: string | number | null }[];
   const byUid = new Map<string, ShipmentChange>();
   for (const r of rows) {
     const uid = String(r.uid);
-    const c = byUid.get(uid) ?? { uid, logId: '0', action: r.action, fields: [], by: null, isTransfer: Number(r.is_transfer) === 1 };
+    const c = byUid.get(uid) ?? { uid, logId: '0', action: r.action, fields: [], by: null, isTransfer: Number(r.is_transfer) === 1, onOverview: Number(r.on_overview) === 1 };
     c.logId = String(r.id);
     // A new PO stays "created" (lists reload); otherwise the latest action counts.
     if (c.action !== SHIPMENT_LOG_ACTION.CREATED) c.action = r.action;

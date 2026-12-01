@@ -326,7 +326,8 @@ export const verifyDetail = async (uploadId: string): Promise<VerifyDetail> => {
     // the PO's unit price with GST: as read, or (a PO priced before GST) its unit cost + GST as the checks work it out
     const gstRate = p ? withGst.get(String(p.line_no)) : undefined;
     const poRate = p && p.landing_rate !== '' ? n(p.landing_rate) : typeof gstRate === 'number' ? gstRate : null;
-    const name = saved.find((d) => d.skuCode === r[col.SKU])?.skuName ?? null;
+    // a freebie's saved line keeps its _F code (2026-11-30), the CSV punches the code without it
+    const name = saved.find((d) => d.skuCode === r[col.SKU] || d.skuCode === `${r[col.SKU]}_F`)?.skuName ?? null;
     return {
       lineNo: i + 1,
       skuCode: r[col.SKU],

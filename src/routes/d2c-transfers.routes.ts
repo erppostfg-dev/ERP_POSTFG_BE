@@ -171,7 +171,7 @@ router.get(D2C_ROUTES.TEMPLATE, ...viewer, (_req, res) => {
 });
 
 /** A change as the D2C screen gets it: transfers only, without the flag. */
-const forD2c = ({ isTransfer: _t, ...c }: ShipmentChange) => c;
+const forD2c = ({ isTransfer: _t, onOverview: _o, ...c }: ShipmentChange) => c;
 
 router.get(D2C_ROUTES.CHANGES, ...viewer, async (req, res, next) => {
   try {

@@ -182,7 +182,7 @@ describe('planSync: items cancelled in Uniware', () => {
 
   it('whole SO cancelled in Uniware before any dispatch -> cancelled, reason uniware_cancelled, texts Cancelled', () => {
     const so = dto([item('L1', 'SKU_A', 10, { statusCode: 'CANCELLED', cancelledQuantity: 10, allocatedQuantity: 0 })], [], 'CANCELLED');
-    const s0: SyncState = { header: header({ transferStage: D2C_STAGE.PACKED }), lines: [line('1', 'SKU_A', 10)], invoices: [] };
+    const s0: SyncState = { header: header({ transferStage: D2C_STAGE.PACKED, statusWarehouse: 'Packed' }), lines: [line('1', 'SKU_A', 10)], invoices: [] };
     const p = planSync(s0, so, NOW);
     expect(p.stage).toBe(D2C_STAGE.CANCELLED);
     expect(p.header).toMatchObject({ transferStage: 'cancelled', balanceClosedReason: 'uniware_cancelled', statusPlanning: 'Cancelled', statusWarehouse: null });
@@ -278,5 +278,21 @@ describe('pacing: 429 stop and back-off', () => {
     expect(isThrottled(new HttpError(429, 'x'))).toBe(true);
     expect(isThrottled(new HttpError(500, 'x'))).toBe(false);
     expect(isThrottled(new Error('/x refused: []'))).toBe(false);
+  });
+});
+
+describe("a person's values stay (2026-11-30: transfers are edited on PO Overview like any PO)", () => {
+  it("dispatch date, invoice number / value and a status typed by a person are not overwritten; empty ones are filled", () => {
+    const lines = [line('1', 'SKU_A', 10)];
+    const so = dto([item('L1', 'SKU_A', 10, { completedQuantity: 10, allocatedQuantity: 0 })],
+      [pkg('SP1', 'DISPATCHED', { SKU_A: 10 }, { dispatched: T('2026-11-03T06:00:00Z'), invoiceCode: 'INV1', invoiceDisplayCode: 'INV1', invoiceDate: T('2026-11-03T05:00:00Z') })], 'COMPLETE');
+    const typed: SyncState = { header: header({ dispatchDate: '2026-11-05', invoiceChallanNumber: 'MANUAL-7', statusWarehouse: 'Hold' }), lines, invoices: [] };
+    const p = planSync(typed, so, NOW);
+    expect(p.stage).toBe(D2C_STAGE.DISPATCHED);
+    expect(p.header.dispatchDate).toBeUndefined();
+    expect(p.header.invoiceChallanNumber).toBeUndefined();
+    expect(p.header.invoiceValue).toBeUndefined();
+    expect(p.header).not.toHaveProperty('statusWarehouse'); // Hold stays
+    expect(p.header).toMatchObject({ statusLogistics: 'Internal Transfer' }); // empty: filled
   });
 });

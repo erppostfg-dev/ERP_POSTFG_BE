@@ -224,13 +224,19 @@ export type FacilityGroups = readonly (readonly [string, string, readonly string
  * master_facilities.intransit_group / intransit_type (Facility check); this list is the fallback where there is no
  * database (the CLI build) and what the database was first filled from.
  */
+/**
+ * Entity of the in-transit report (user, 2026-11-30): stock on hand at, or on its way to, one of these warehouses
+ * belongs to Kreative; everything else to Pep. Replaces the earlier rule "HYP in the SKU code".
+ */
+export const KREATIVE_FACILITIES = ['HYP_B2B_MUM2', 'HYP_B2B_GGN', 'HYP_B2B_KOL'] as const;
+
 export const FACILITY_GROUPS: FacilityGroups = [
   ['D2C', 'D2C', D2C_FACILITIES],
   ['DarkStore', 'DarkStore', DARKSTORE_FACILITIES],
   ['GGNMWH', 'MWH', ['GGN_WAREHOUSE', 'HYP_B2B_GGN']],
   ['MUMMWH', 'MWH', ['HYP_B2B_MUM2', 'MUM_WAREHOUSE2']],
   // the Kolkata mother warehouse (Beyond-KOL), counted from 30-Oct; reported as KOLMWH (inventory FC_CHANNEL_OVERRIDE)
-  ['KOLMWH', 'MWH', ['KOL_WAREHOUSE']],
+  ['KOLMWH', 'MWH', ['KOL_WAREHOUSE', 'HYP_B2B_KOL']],
   ['Return', 'Return', ['Return_MUM2', 'Return_GGN']],
 ];
 

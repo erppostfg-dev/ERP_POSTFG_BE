@@ -1,8 +1,8 @@
-import { In, IsNull, SelectQueryBuilder } from 'typeorm';
+import { In, IsNull, Not, SelectQueryBuilder } from 'typeorm';
 import { cached } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
 import { AppDataSource } from '../../config/data-source';
-import { NOT_ASSIGNED, NOT_ASSIGNED_DATE, NotAssignedDate, PO_GROUPS, PoGroup, STATUS_STAGE, STATUS_WHEN_EMPTY, TABLES } from '../../constants';
+import { D2C_REQUEST_STATE, NOT_ASSIGNED, NOT_ASSIGNED_DATE, NotAssignedDate, PO_GROUPS, PoGroup, STATUS_STAGE, STATUS_WHEN_EMPTY, TABLES } from '../../constants';
 import {
   DetailsChannel,
   DetailsPurchaseOrder,
@@ -77,13 +77,20 @@ const range = <T extends object>(qb: SelectQueryBuilder<T>, sql: string, from: s
   if (to) qb.andWhere(`${sql} <= :${key}To`, { [`${key}To`]: to });
 };
 
+/** A D2C transfer is a PO Overview shipment once its sale order is created in Uniware (2026-11-30); channel POs always pass. */
+export const TRANSFER_OK = (a: string) => `(${a}.transferCode IS NULL OR ${a}.soState = '${D2C_REQUEST_STATE.CREATED}')`;
+/** What PO Overview shows (list, lines, counts): see applyFilters. */
+export const VISIBLE_SQL = (a: string) =>
+  `((${a}.transferCode IS NULL AND (${a}.importedFrom IS NOT NULL OR EXISTS (SELECT 1 FROM ${TABLES.PO_UPLOADS} hu WHERE hu.po_uid = ${a}.uid AND hu.uniware_uploaded_at IS NOT NULL)))
+    OR (${a}.transferCode IS NOT NULL AND ${a}.soState = '${D2C_REQUEST_STATE.CREATED}'))`;
+
 /** The shipment filters on alias `po` (and `d` for a line-level brand when `lineAlias` is given). */
 const applyFilters = async <T extends object>(qb: SelectQueryBuilder<T>, f: PoOverviewFilters, lineAlias?: string): Promise<void> => {
-  // Only POs whose sale order CSV was marked uploaded into Uniware (user, 2026-10-19); the rest wait on Processed.
-  // Imported POs (PEPIMS, 2026-11-16) have no CSV of ours: they are shown as they are.
-  qb.andWhere(`(po.importedFrom IS NOT NULL OR EXISTS (SELECT 1 FROM ${TABLES.PO_UPLOADS} hu WHERE hu.po_uid = po.uid AND hu.uniware_uploaded_at IS NOT NULL))`);
-  // Never a D2C internal transfer (user, 2026-11-02: transfers are not shown on PO Overview).
-  qb.andWhere('po.transferCode IS NULL');
+  // Channel POs: only when their sale order CSV was marked uploaded into Uniware (user, 2026-10-19); the rest wait on
+  // Processed. Imported POs (PEPIMS, 2026-11-16) have no CSV of ours: shown as they are. D2C internal transfers
+  // (2026-11-30, user: 'they also go to PO Overview, as in PEPIMS'; was hidden since 2026-11-02): once their sale
+  // order is created in Uniware (the tool creates it there: no CSV / upload mark).
+  qb.andWhere(`${VISIBLE_SQL('po')}`);
   if (f.q) qb.andWhere('(po.poNumber LIKE :q OR CAST(po.uid AS CHAR) LIKE :q)', { q: `%${f.q}%` });
   if (f.docketNo) qb.andWhere('(po.firstDocketNo LIKE :docket OR po.secondDocketNo LIKE :docket OR po.thirdDocketNo LIKE :docket)', { docket: `%${f.docketNo}%` });
   if (f.skuCode && lineAlias) qb.andWhere(`${lineAlias}.skuCode LIKE :sku`, { sku: `%${f.skuCode}%` });
@@ -95,7 +102,10 @@ const applyFilters = async <T extends object>(qb: SelectQueryBuilder<T>, f: PoOv
   whereIn(qb, 'po.statusWarehouse', f.statusWarehouse, 'stWarehouse');
   whereIn(qb, 'po.statusLogistics', f.statusLogistics, 'stLogistics');
   // Facility and transporter by their master rows (links), not by the free text.
-  whereIn(qb, 'po.facilityId', f.facility, 'facility', (p) => `po.facilityId IN (SELECT id FROM ${TABLES.MASTER_FACILITIES} WHERE code IN (${p}))`);
+  // a transfer is also its RECEIVING warehouse's (2026-11-30: they need to see what comes in)
+  whereIn(qb, 'po.facilityId', f.facility, 'facility', (p) => `(po.facilityId IN (SELECT id FROM ${TABLES.MASTER_FACILITIES} WHERE code IN (${p}))
+    OR (po.transferCode IS NOT NULL AND po.locationId IN (SELECT dc.id FROM ${TABLES.DETAILS_CHANNELS} dc WHERE dc.transfer_facility_id IN
+      (SELECT id FROM ${TABLES.MASTER_FACILITIES} WHERE code IN (${p})))))`);
   if (f.transporter.length) {
     const real = f.transporter.filter((v) => v !== NOT_ASSIGNED);
     const ids = `(SELECT id FROM ${TABLES.MASTER_COURIER_PARTNERS} WHERE code IN (:...transporter))`;
@@ -156,9 +166,9 @@ export const findShipmentPage = async (f: PoOverviewFilters, p: Paging): Promise
   return { rows, total };
 };
 
-/** A channel PO by uid; a D2C internal transfer is not found here (not on PO Overview, 2026-11-03). */
+/** A PO Overview shipment by uid: a channel PO, or a D2C transfer whose sale order is in Uniware (2026-11-30). */
 export const findShipment = (uid: string): Promise<MasterPurchaseOrder | null> =>
-  AppDataSource.getRepository(MasterPurchaseOrder).findOneBy({ uid, transferCode: IsNull() });
+  AppDataSource.getRepository(MasterPurchaseOrder).findOne({ where: [{ uid, transferCode: IsNull() }, { uid, transferCode: Not(IsNull()), soState: D2C_REQUEST_STATE.CREATED }] });
 
 /**
  * One page of lines with their shipment, newest shipment first, lines in their order (2026-11-27, prod jam fix).
@@ -265,10 +275,10 @@ export const filterOptions = async (): Promise<FilterOptions> => {
   const statuses = await AppDataSource.getRepository(MasterShipmentStatus).find({ where: { isActive: true }, order: { stage: 'ASC', sortOrder: 'ASC' } });
   const ofStage = (s: string) => statuses.filter((x) => x.stage === s).map((x) => x.value);
   const [brand, channel, location, facilities, partners, finals] = await Promise.all([
-    // channel POs only: D2C internal transfers (transferCode NOT NULL) are not on PO Overview
-    distinct(`SELECT DISTINCT d.brandName v FROM ${TABLES.DETAILS_PURCHASE_ORDERS} d JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = d.shipmentOrderId WHERE p.transferCode IS NULL ORDER BY v`),
-    distinct(`SELECT DISTINCT channel v FROM ${TABLES.MASTER_PURCHASE_ORDERS} WHERE transferCode IS NULL ORDER BY v`),
-    distinct(`SELECT DISTINCT location v FROM ${TABLES.MASTER_PURCHASE_ORDERS} WHERE transferCode IS NULL ORDER BY v`),
+    // as the list: channel POs + D2C transfers with a sale order in Uniware (2026-11-30)
+    distinct(`SELECT DISTINCT d.brandName v FROM ${TABLES.DETAILS_PURCHASE_ORDERS} d JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = d.shipmentOrderId WHERE ${TRANSFER_OK('p')} ORDER BY v`),
+    distinct(`SELECT DISTINCT channel v FROM ${TABLES.MASTER_PURCHASE_ORDERS} po WHERE ${TRANSFER_OK('po')} ORDER BY v`),
+    distinct(`SELECT DISTINCT location v FROM ${TABLES.MASTER_PURCHASE_ORDERS} po WHERE ${TRANSFER_OK('po')} ORDER BY v`),
     AppDataSource.getRepository(MasterFacility).find({ select: ['code'], where: { isActive: true }, order: { code: 'ASC' } }),
     AppDataSource.getRepository(MasterCourierPartner).find({ select: ['code'], where: { isActive: true }, order: { code: 'ASC' } }),
     finalStatusRows(),

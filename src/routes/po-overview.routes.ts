@@ -243,7 +243,7 @@ router.get(PO_OVERVIEW_ROUTES.EDIT_OPTIONS, ...viewer, async (_req, res, next) =
 });
 
 /** A change as PO Overview sends it: hidden fields left out, without the transfer flag (same message as before). */
-const forPoOverview = ({ isTransfer: _transfer, ...c }: ShipmentChange, hidden: Set<string>) => ({ ...c, fields: c.fields.filter((f) => !hidden.has(f)) });
+const forPoOverview = ({ isTransfer: _transfer, onOverview: _shown, ...c }: ShipmentChange, hidden: Set<string>) => ({ ...c, fields: c.fields.filter((f) => !hidden.has(f)) });
 
 /** "changes since <logId>": the fallback a screen polls while its SSE is down. No `after` = just the current cursor. */
 router.get(PO_OVERVIEW_ROUTES.CHANGES, ...viewer, async (req, res, next) => {
@@ -252,7 +252,7 @@ router.get(PO_OVERVIEW_ROUTES.CHANGES, ...viewer, async (req, res, next) => {
     const hidden = hiddenFields(await accessFor(req.auth!.user, req.auth!.roles));
     const all = Number.isFinite(after) ? await changesSince(after) : [];
     // D2C internal transfers are not on PO Overview (2026-11-03): dropped, but the cursor still moves past them
-    const changes = all.filter((c) => !c.isTransfer).map((c) => forPoOverview(c, hidden));
+    const changes = all.filter((c) => c.onOverview).map((c) => forPoOverview(c, hidden));
     res.json({ data: { lastId: String(all.at(-1)?.logId ?? (Number.isFinite(after) ? after : await lastLogId())), changes } });
   } catch (err) {
     next(err);
@@ -272,12 +272,12 @@ router.get(PO_OVERVIEW_ROUTES.EVENTS, ...viewer, async (req, res) => {
     await startLive();
     hidden = hiddenFields(await accessFor(req.auth!.user, req.auth!.roles));
     const after = Number(req.header('Last-Event-ID') ?? req.query.after);
-    if (Number.isFinite(after)) for (const c of await changesSince(after)) if (!c.isTransfer) send(LIVE.EVENT_SHIPMENT, forPoOverview(c, hidden), c.logId);
+    if (Number.isFinite(after)) for (const c of await changesSince(after)) if (c.onOverview) send(LIVE.EVENT_SHIPMENT, forPoOverview(c, hidden), c.logId);
     send(LIVE.EVENT_PING, { lastId: String(await lastLogId()) });
   } catch (err) {
     logError(LOG_SOURCE.DB, '[live] stream start failed (the screen falls back to polling)', err);
   }
-  const off = onShipmentChange((c) => { if (!c.isTransfer) send(LIVE.EVENT_SHIPMENT, forPoOverview(c, hidden), c.logId); });
+  const off = onShipmentChange((c) => { if (c.onOverview) send(LIVE.EVENT_SHIPMENT, forPoOverview(c, hidden), c.logId); });
   const beat = setInterval(() => send(LIVE.EVENT_PING, { at: Date.now() }), LIVE.HEARTBEAT_MS);
   req.on('close', () => { off(); clearInterval(beat); });
 });

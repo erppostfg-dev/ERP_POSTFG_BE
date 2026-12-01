@@ -209,6 +209,17 @@ export const D2C_STATUS_TEXT: Record<D2cStage, { planning: string; warehouse: st
   [D2C_STAGE.CANCELLED]: { planning: 'Cancelled', warehouse: null, logistics: null },
 };
 
+/**
+ * 2026-11-30 (user: D2C transfers on PO Overview, edited there like any PO in PEPIMS): the status values the tool
+ * writes, in order, per column. A column holding anything else (Hold, ...) was set by a person and is never
+ * overwritten; the tool only moves a column forward on its own ladder (as the channel PO Uniware sync).
+ */
+export const D2C_STATUS_LADDER: Record<'statusPlanning' | 'statusWarehouse' | 'statusLogistics', readonly string[]> = {
+  statusPlanning: ['Confirmed', 'Cancelled'],
+  statusWarehouse: ['Confirmed', 'Packed', 'RTS', 'Dispatched'],
+  statusLogistics: ['Internal Transfer', 'Inward Done'],
+};
+
 /** Stages before anything left the dispatch warehouse ("open, not yet dispatched": the open-duplicate warning). */
 export const D2C_UNDISPATCHED_STAGES: readonly string[] = [D2C_STAGE.DRAFT, D2C_STAGE.SALE_ORDER, D2C_STAGE.PACKED, D2C_STAGE.READY_TO_SHIP, D2C_STAGE.INVOICED];
 /** Stages that end a transfer: no more expiry change. */
@@ -274,8 +285,8 @@ export const D2C_LIMITS = {
   GROUP_MAX: 100,
   /** Upload: a PO Number from the sheet (master_purchase_orders.poNumber varchar(255)). */
   PO_NUMBER_MAX: 255,
-  /** Priority: any text up to this length (master_purchase_orders.transferPriority varchar(20)). */
-  PRIORITY_MAX: 20,
+  /** Priority: any text up to this length (master_purchase_orders.transferPriority varchar(500); was 20 until 2026-11-30). */
+  PRIORITY_MAX: 500,
   /** List paging, as PO Overview. */
   DEFAULT_PAGE_SIZE: 100,
   MAX_PAGE_SIZE: 500,
@@ -389,8 +400,11 @@ export const D2C_UNIWARE = {
   DUPLICATE_CODE_NO: 30002,
   /** PO details of a code Uniware does not have: refused 80060 INVALID_PURCHASE_ORDER_CODE (read-only probe 2026-11-03). */
   INVALID_PURCHASE_ORDER_CODE: 'INVALID_PURCHASE_ORDER_CODE',
-  /** Custom fields of the inward PO (PEPIMS-era practice): ReferenceNo = SO code, ReferenceOrder = reference ID. */
-  PO_FIELD_SO: 'ReferenceNo',
+  /**
+   * Custom fields of the inward PO. ReferenceNo = the invoice number, or the SO code when sender and receiver are in
+   * the same city (user, 2026-11-30; was always the SO code); ReferenceOrder = the SO's reference ID (displayOrderCode).
+   */
+  PO_FIELD_REFERENCE_NO: 'ReferenceNo',
   PO_FIELD_REFERENCE: 'ReferenceOrder',
 } as const;
 

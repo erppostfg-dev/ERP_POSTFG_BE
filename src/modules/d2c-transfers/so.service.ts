@@ -14,7 +14,7 @@ import { log } from '../../utils/logger';
 import { flushChanges } from '../po-overview/po-overview.live';
 import { takeSoCode, todayIst } from './reference';
 import { D2cSettings, readSettings } from './settings';
-import { deriveStage, statusTextsOf } from './stage';
+import { deriveStage, statusUpdatesOf } from './stage';
 import { isTestLane, laneText, receivingOfLocation, testCodesOf } from './test-mode';
 import {
   Actor, cancelDraft, checkId, linesOfTransfer, lockTransfer, LogRow, nowSeconds, reasonOf, writeLogs,
@@ -125,7 +125,7 @@ const stageOf = (po: MasterPurchaseOrder, soState: string | null, lines: Details
 
 /** Header fields of a stage change (texts + time), or nothing when the stage stays. */
 const stageFields = (po: MasterPurchaseOrder, stage: string, now: Date): Partial<MasterPurchaseOrder> =>
-  (po.transferStage === stage ? {} : { transferStage: stage, transferStageAt: now, ...statusTextsOf(stage as Parameters<typeof statusTextsOf>[0]) });
+  (po.transferStage === stage ? {} : { transferStage: stage, transferStageAt: now, ...statusUpdatesOf(po, stage as Parameters<typeof statusUpdatesOf>[1]) });
 
 /** Header update of a locked transfer. */
 const setHeader = (m: EntityManager, uid: string, h: Partial<MasterPurchaseOrder>) =>

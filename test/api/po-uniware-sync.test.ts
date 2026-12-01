@@ -255,13 +255,30 @@ describe('download / upload flags (2026-11-09)', () => {
     shippingPackages: [{ code: 'SP/1', status: 'PACKED', items: { mcaf1: { itemSku: 'mcaf1', quantity: 10 } } }],
   } });
 
-  it('a sale order CSV never downloaded is never asked (it cannot be in Uniware): timer, Sync now, button', async () => {
-    await po('erp_20261109101', {}, 'none');
+  it('no processed upload to mark (none / already marked and not downloaded never happens): never asked; the button never asks a never-downloaded one', async () => {
     await po('erp_20261109102', {}, false);
-    await runPoSyncPass({}, fake);
-    await runPoSyncPass({ manual: true }, fake);
+    await po('erp_20261109101', {}, 'none');
     await runPoSyncPass({ manual: true, button: true }, fake);
     expect(calls).toEqual([]);
+    await runPoSyncPass({}, fake);
+    expect(calls.map((c) => c.body.code)).toEqual(['erp_20261109101']); // processed, not marked: the timer asks (below)
+  });
+
+  it('processed, not marked, never downloaded (2026-11-30: PEPIMS codes on prod): the timer reads it once a day; found = marked uploaded', async () => {
+    const pepims = await po('sf_20261026116', { importedFrom: 'pepims', uniwareStatus: 'Not in Uniware yet', lastSyncedAt: minutesAgo(10 * 1440), createdAt: minutesAgo(30 * 1440) }, 'none');
+    const fresh = await po('erp_20261130001', {}, 'none'); // never read: read now
+    const readToday = await po('erp_20261130002', { uniwareStatus: 'Not in Uniware yet', lastSyncedAt: minutesAgo(180), createdAt: minutesAgo(60) }, 'none');
+    answer = (code) => (code === 'sf_20261026116' ? moving(code) : (() => { throw refusal('INVALID_SALE_ORDER_CODE'); })());
+    const r = await runPoSyncPass({}, fake);
+    expect(calls.map((c) => c.body.code).sort()).toEqual(['erp_20261130001', 'sf_20261026116']); // read 3 h ago: not again today
+    expect(r.counts.markedUploaded).toBe(1);
+    expect((await uploadOf(pepims)).at).not.toBeNull();
+    expect((await uploadOf(fresh)).at).toBeNull(); // not in Uniware: stays in Processed
+    expect((await uploadOf(readToday)).at).toBeNull();
+    // the next run within the day does not ask the not-found one again
+    calls = [];
+    await runPoSyncPass({}, fake);
+    expect(calls.map((c) => c.body.code)).not.toContain('erp_20261130001');
   });
 
   it('the button reads only what can move: in Uniware and not finished, marked uploaded but not seen yet', async () => {

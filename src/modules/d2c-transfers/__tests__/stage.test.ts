@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { D2C_STAGE, D2C_TAB } from '../../../constants';
-import { createdRemark, editToken, EditableState, groupOfRemark, safeCell, sourceTag, statusTextsOf, tabsOf } from '../stage';
+import { createdRemark, editToken, EditableState, groupOfRemark, safeCell, sourceTag, statusTextsOf, statusUpdatesOf, tabsOf } from '../stage';
 import { parseUpload, templateCsv, uploadKey } from '../upload.service';
 
 /*
@@ -117,5 +117,20 @@ describe('upload file', () => {
 
   it('S3 key of the file', () => {
     expect(uploadKey('b1', 'My file (1).csv', new Date('2026-11-03T10:00:00Z'))).toBe('d2c-transfers/uploads/2026/11/b1-My_file_1_.csv');
+  });
+});
+
+describe("status texts never over a person's value (2026-11-30: transfers are edited on PO Overview like any PO)", () => {
+  it("fills empty columns and moves the tool's own values forward only", () => {
+    expect(statusUpdatesOf({}, D2C_STAGE.SALE_ORDER)).toEqual({ statusPlanning: 'Confirmed', statusWarehouse: 'Confirmed' });
+    expect(statusUpdatesOf({ statusPlanning: 'Confirmed', statusWarehouse: 'Packed' }, D2C_STAGE.READY_TO_SHIP)).toEqual({ statusWarehouse: 'RTS' });
+    expect(statusUpdatesOf({ statusPlanning: 'Confirmed', statusWarehouse: 'Dispatched', statusLogistics: 'Internal Transfer' }, D2C_STAGE.GRN)).toEqual({ statusLogistics: 'Inward Done' });
+    // never backwards: the warehouse said Dispatched, a late stage of Packed does not undo it
+    expect(statusUpdatesOf({ statusPlanning: 'Confirmed', statusWarehouse: 'Dispatched' }, D2C_STAGE.PACKED)).toEqual({});
+  });
+  it("a person's value (Hold, Delayed ...) stays; a cancel clears only the tool's own values", () => {
+    expect(statusUpdatesOf({ statusPlanning: 'Confirmed', statusWarehouse: 'Hold' }, D2C_STAGE.DISPATCHED)).toEqual({ statusLogistics: 'Internal Transfer' });
+    expect(statusUpdatesOf({ statusPlanning: 'On hold by planning', statusWarehouse: 'RTS' }, D2C_STAGE.CANCELLED)).toEqual({ statusWarehouse: null });
+    expect(statusUpdatesOf({ statusPlanning: 'Confirmed', statusWarehouse: 'RTS', statusLogistics: 'Delayed' }, D2C_STAGE.CANCELLED)).toEqual({ statusPlanning: 'Cancelled', statusWarehouse: null });
   });
 });

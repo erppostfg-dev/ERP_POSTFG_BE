@@ -200,10 +200,27 @@ export const BULK_APPROVAL = {
   /** Why words on the timeline / API (approval.why). */
   WHY_UNITS: (units: number, over: number) => `${units} units (over ${over})`,
   WHY_MODE: (mode: string) => `${mode} delivery`,
-  /** 2026-11-25 (user): a Head office order to any address other than the head office (Boomerang, Mumbai) needs approval. */
-  WHY_NOT_HEAD_OFFICE: (city: string) => `delivery to an address other than the head office (${city})`,
-  /** app_state key of the head office address (admin: Users & Roles > Settings > Bulk Orders). */
+  /** app_state key of the head office addresses (admin: Users & Roles > Settings > Bulk Orders). */
   HEAD_OFFICE_KEY: 'bulk-head-office:address',
+} as const;
+
+/**
+ * Head office addresses (2026-11-30, user: "Head office = locked address only, from the setting; they can pick, and
+ * several addresses in the setting"): admins keep a LIST (app_state HEAD_OFFICE_KEY, value { addresses: [...] }; an old
+ * single address is read as the first one). A Head office order picks one by id (headOfficeId): its address is taken
+ * from the list, never typed; one receiver. Replaces 2026-11-25's "default, another address = approval".
+ */
+export const BULK_HEAD_OFFICE = {
+  MAX: 20,
+  /** The id an old single address gets. */
+  LEGACY_ID: 'main',
+  LEGACY_LABEL: 'Head office',
+  NOT_SET: 'No head office address is set yet: ask an admin to add one in Users & Roles > Settings > Bulk Orders',
+  PICK: 'Pick one of the head office addresses',
+  GONE: 'That head office address was removed: pick one of the head office addresses',
+  ONE_RECEIVER: 'Head office orders go to one head office address (one receiver)',
+  LABEL_TWICE: 'Each head office address needs its own name',
+  MARKETING_ONLY: 'Marketing only (Head office orders go to one head office address)',
 } as const;
 
 /** Timeline rows (bulk_order_events.action), one per change of an order, in the same transaction as the change. */
@@ -273,9 +290,19 @@ export const BULK_DOC_KIND = {
   PAYMENT_PROOF: 'payment_proof',
   /** 2026-11-24: a QR code to pay with (payment details; CAPABILITY.BULK_PAYMENT_DETAILS); a new one replaces the old. */
   PAYMENT_QR: 'payment_qr',
+  /** 2026-11-30 (PM): an Institutional buyer's KYC documents (BULK_KYC_KINDS); a new one replaces the old. */
+  GST_CERTIFICATE: 'gst_certificate',
+  PAN_CARD: 'pan_card',
+  CANCELLED_CHEQUE: 'cancelled_cheque',
 } as const;
 export type BulkDocKind = (typeof BULK_DOC_KIND)[keyof typeof BULK_DOC_KIND];
 export const BULK_DOC_KINDS = Object.values(BULK_DOC_KIND) as BulkDocKind[];
+/**
+ * 2026-11-30 (PM: "GST, PAN card, cancelled cheque: institutional orders need upload"): the documents an Institutional order
+ * asks for. Only on Institutional orders; they never block approval or processing (as the payment), the screens show
+ * which are still missing.
+ */
+export const BULK_KYC_KINDS: readonly BulkDocKind[] = [BULK_DOC_KIND.GST_CERTIFICATE, BULK_DOC_KIND.PAN_CARD, BULK_DOC_KIND.CANCELLED_CHEQUE];
 
 export const BULK_DOCS = {
   /** One file per upload, multipart field name. */
@@ -528,6 +555,8 @@ export const BULK_BODY = {
   ROW: 'row',
   RECEIVER_NAME: 'receiverName',
   RECEIVER_PHONE: 'receiverPhone',
+  /** 2026-11-30: a Head office order's address = this one of the head office list. */
+  HEAD_OFFICE_ID: 'headOfficeId',
   LOCATION_ID: 'locationId',
   ADDRESS: 'address',
   SAVE_LOCATION_AS: 'saveLocationAs',

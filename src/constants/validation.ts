@@ -397,6 +397,8 @@ export const VALIDATION_TEXT = {
   SKU_MANY: (code: string, pepCodes: string) => `channel SKU code ${code} maps to several of our SKUs (${pepCodes})`,
   SKU_NO_RATE: (pepCode: string) => `no price in our master: our SKU ${pepCode} has no rate after margin for this channel (master_channel_skus); the masters team adds it, then the re-check completes this PO`,
   /** Switched off on the Masters page (2026-10-28): the PO line or location goes to review. */
+  FREEBIE_BASE_MISSING: (pepCode: string, base: string) =>
+    `freebie ${pepCode}: its code without _F (${base}) is not in the PEP SKU master; the masters team adds it or fills final_pep_code on ${pepCode}`,
   SKU_INACTIVE: (pepCode: string) => `our SKU ${pepCode} is inactive in the PEP SKU master (switch it on, or map the line to another SKU)`,
   FACILITY_INACTIVE: (code: string, facility: string) => `location "${code}" is served by warehouse ${facility}, which is inactive in the Warehouses master`,
   QTY_MISSING: 'no quantity on the PO line',

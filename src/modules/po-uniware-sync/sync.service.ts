@@ -121,14 +121,16 @@ const buttonSql = (now: Date): { sql: string; args: unknown[] } => ({
 /** The POs to read now (manual = also the ones read a moment ago; button = only what can move). */
 const candidates = async (o: PoSyncRunOptions, now = new Date()): Promise<Candidate[]> => {
   const args: unknown[] = [new Date(now.getTime() - PO_UNIWARE_SYNC.AFTER_DONE_DAYS * 86_400_000), UNIWARE_NOT_FOUND, UNIWARE_UPLOADED_MISSING];
-  // never downloaded, not marked uploaded and not known to Uniware: it cannot be in Uniware, so it is never asked
+  // never downloaded, not marked uploaded and not known to Uniware: asked only when it is processed and not marked
+  // uploaded (2026-11-30: its code may be in Uniware without a download here: PEPIMS codes, punched by hand), once a day
   let sql = `SELECT m.uid, m.orderNo1, m.facility, m.uniwareDoneAt, up.uploadedAt, ${STATE_COLS.map((c) => `m.${c}`).join(', ')}
     FROM ${TABLES.MASTER_PURCHASE_ORDERS} m
-    LEFT JOIN (SELECT po_uid, MAX(uniware_uploaded_at) uploadedAt, MAX(csv_downloaded_at) downloadedAt FROM ${TABLES.PO_UPLOADS}
+    LEFT JOIN (SELECT po_uid, MAX(uniware_uploaded_at) uploadedAt, MAX(csv_downloaded_at) downloadedAt,
+                      MAX(status = '${UPLOAD_STATUS.COMPLETED}' AND uniware_uploaded_at IS NULL) unmarked FROM ${TABLES.PO_UPLOADS}
                WHERE po_uid IS NOT NULL GROUP BY po_uid) up ON up.po_uid = m.uid
     WHERE m.transferCode IS NULL AND m.orderNo1 IS NOT NULL AND m.orderNo1 <> '' AND m.facility IS NOT NULL AND m.facility <> ''
       AND (m.uniwareDoneAt IS NULL OR m.uniwareDoneAt > ?)
-      AND (up.downloadedAt IS NOT NULL OR up.uploadedAt IS NOT NULL OR (m.uniwareStatus IS NOT NULL AND m.uniwareStatus NOT IN (?, ?)))`;
+      AND (up.downloadedAt IS NOT NULL OR up.uploadedAt IS NOT NULL OR (m.uniwareStatus IS NOT NULL AND m.uniwareStatus NOT IN (?, ?)) OR up.unmarked = 1)`;
   if (o.uids?.length) {
     sql += ' AND m.uid IN (?)';
     args.push(o.uids);
@@ -141,6 +143,10 @@ const candidates = async (o: PoSyncRunOptions, now = new Date()): Promise<Candid
     const due = dueSql(now);
     sql += ` AND ${due.sql}`;
     args.push(...due.args);
+    // only there because it is processed and not marked (never downloaded, not known to Uniware): once a day
+    sql += ` AND NOT (up.downloadedAt IS NULL AND up.uploadedAt IS NULL AND (m.uniwareStatus IS NULL OR m.uniwareStatus IN (?, ?))
+      AND m.lastSyncedAt IS NOT NULL AND m.lastSyncedAt > ?)`;
+    args.push(UNIWARE_NOT_FOUND, UNIWARE_UPLOADED_MISSING, new Date(now.getTime() - (PO_UNIWARE_SYNC.UNMARKED_EVERY_MIN - PO_UNIWARE_SYNC.FRESH_SLACK_MIN) * 60_000));
   }
   // never read and just uploaded first, then the oldest read
   sql += ' ORDER BY (m.lastSyncedAt IS NULL OR (up.uploadedAt IS NOT NULL AND up.uploadedAt > m.lastSyncedAt)) DESC, m.lastSyncedAt LIMIT ?';

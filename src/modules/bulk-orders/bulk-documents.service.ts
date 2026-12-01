@@ -3,10 +3,12 @@ import { EntityManager, IsNull } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
   ACCESS_LEVEL,
-  BULK_BODY as F,
+  BULK_BODY as F, BULK_HEAD_OFFICE,
   CAPABILITY,
   BULK_DOC_KIND,
   BULK_DOC_KINDS,
+  BULK_KYC_KINDS,
+  BULK_ORDER_TYPE,
   BULK_DOCS,
   BULK_EVENT,
   BULK_ORDER_STATUS,
@@ -29,7 +31,7 @@ import { log } from '../../utils/logger';
 import { accessFrom, allows, hasCapability, loadAccess } from '../auth/access.service';
 import { openS3File, s3UrlOfKey, writeS3File } from '../email-intake/s3-mirror.service';
 import {
-  addEvent, BulkActor, Checker, checkAddress, getBulkOrder, HeadOffice, isId, needAnyBulk, normalPhone, readHeadOffice, teamBulkOrder, typeOfOrder, userNames,
+  addEvent, BulkActor, Checker, checkAddress, getBulkOrder, HeadOffice, isId, needAnyBulk, normalPhone, readHeadOffices, teamBulkOrder, typeOfOrder, userNames,
 } from './bulk-orders.service';
 import { notifyBulk } from './bulk-notify.service';
 
@@ -78,13 +80,19 @@ const checkUpload = (body: Record<string, unknown>, file: DocFile | undefined) =
 /** Stores the file in S3, then (one transaction) the row, older ones of the kind replaced, payment status, timeline. */
 const addDocument = async (orderId: string, byUserId: number, body: Record<string, unknown>, file: DocFile | undefined): Promise<void> => {
   const u = checkUpload(body, file);
-  const found = await AppDataSource.getRepository(BulkOrder).findOne({ select: { id: true, poNumber: true, paymentStatus: true }, where: { id: orderId } });
+  const found = await AppDataSource.getRepository(BulkOrder).findOne({ select: { id: true, poNumber: true, paymentStatus: true, orderType: true }, where: { id: orderId } });
   if (!found) throw appError(ERROR_CODES.BULK_ORDER_NOT_FOUND, orderId);
   const po = found.poNumber;
   // no payment check on the order (Marketing, user 2026-11-13: "don't show the payment upload to marketing"): no proof
   if (u.kind === BULK_DOC_KIND.PAYMENT_PROOF && !found.paymentStatus) {
     const c = new Checker();
     c.add(F.KIND, `${po} has no payment check: upload a proforma or an invoice instead`);
+    c.fail();
+  }
+  // GST certificate / PAN card / cancelled cheque (2026-11-30): an Institutional buyer's documents only
+  if (BULK_KYC_KINDS.includes(u.kind) && found.orderType !== BULK_ORDER_TYPE.INSTITUTIONAL) {
+    const c = new Checker();
+    c.add(F.KIND, `${po} is not an Institutional order: GST certificate, PAN card and cancelled cheque are asked only of Institutional buyers`);
     c.fail();
   }
   const s3Url = s3UrlOfKey(`${BULK_DOCS.S3_FOLDER}/${po}/${randomUUID()}${u.ext}`);
@@ -304,29 +312,44 @@ export const updateBulkSetting = async (actor: BulkActor, type: string, body: Re
   return listBulkSettings(actor);
 };
 
-// ---- head office address (2026-11-25, user: 'the default is our main Boomerang office in Mumbai') -----------------------
+// ---- head office addresses (2026-11-25 one, 2026-11-30 a list: Head office orders pick one, never type one) -------------
 
-/** The head office address (admin = editor on /bulk-orders); null = not set yet. */
+/** The head office addresses (admin = editor on /bulk-orders): { addresses } ([] = none yet). */
 export const getHeadOfficeSetting = async (actor: BulkActor) => {
   await needSettingsAdmin(actor);
-  return readHeadOffice();
+  return { addresses: await readHeadOffices() };
 };
 
 /**
- * { receiverName, receiverPhone, address: { line, city, state, pincode } } -> the head office address used as the default
- * of Head office orders; any other address on one needs approval (bulk-orders.service offHeadOfficeOf).
+ * { addresses: [{ id?, label, receiverName, receiverPhone, address: { line, city, state, pincode } }] } -> the whole list
+ * (replaced; at most BULK_HEAD_OFFICE.MAX, each name once). An id kept = the same address (orders pick by id); new ones
+ * get one. Problems are named addresses[i].<field>.
  */
 export const saveHeadOfficeSetting = async (actor: BulkActor, body: Record<string, unknown>) => {
   await needSettingsAdmin(actor);
   const c = new Checker();
-  const receiverName = c.text(body[F.RECEIVER_NAME], F.RECEIVER_NAME, BULK_ORDERS.NAME_MAX);
-  const phoneText = c.text(body[F.RECEIVER_PHONE], F.RECEIVER_PHONE, 20);
-  const receiverPhone = phoneText ? normalPhone(phoneText) : null;
-  if (phoneText && !receiverPhone) c.add(F.RECEIVER_PHONE, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, F.RECEIVER_PHONE, 'a 10-digit phone number'));
-  const a = checkAddress(c, body[F.ADDRESS]);
+  const raw = body[F.ADDRESSES];
+  if (!Array.isArray(raw)) c.add(F.ADDRESSES, errorMessage(ERROR_CODES.FIELD_NOT_LIST, F.ADDRESSES));
+  const items = Array.isArray(raw) ? raw : [];
+  if (items.length > BULK_HEAD_OFFICE.MAX) c.add(F.ADDRESSES, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, F.ADDRESSES, `at most ${BULK_HEAD_OFFICE.MAX} addresses`));
+  const before = new Set((await readHeadOffices()).map((h) => h.id));
+  const names = new Set<string>();
+  const list: HeadOffice[] = items.map((it, i) => {
+    const b = (it && typeof it === 'object' ? it : {}) as Record<string, unknown>;
+    const at = (f: string) => `${F.ADDRESSES}[${i}].${f}`;
+    const label = c.text(b[F.LABEL], at(F.LABEL), BULK_ORDERS.LABEL_MAX);
+    if (label && names.has(label.toLowerCase())) c.add(at(F.LABEL), BULK_HEAD_OFFICE.LABEL_TWICE);
+    names.add(label.toLowerCase());
+    const receiverName = c.text(b[F.RECEIVER_NAME], at(F.RECEIVER_NAME), BULK_ORDERS.NAME_MAX);
+    const phoneText = c.text(b[F.RECEIVER_PHONE], at(F.RECEIVER_PHONE), 20);
+    const receiverPhone = phoneText ? normalPhone(phoneText) : null;
+    if (phoneText && !receiverPhone) c.add(at(F.RECEIVER_PHONE), errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, at(F.RECEIVER_PHONE), 'a 10-digit phone number'));
+    const a = checkAddress(c, b[F.ADDRESS], at(F.ADDRESS));
+    const id = typeof b.id === 'string' && before.has(b.id) ? b.id : randomUUID().slice(0, 8);
+    return { id, label, receiverName, receiverPhone: receiverPhone ?? '', line: a.line, city: a.city, state: a.state, pincode: a.pincode };
+  });
   c.fail();
-  const value: HeadOffice = { receiverName, receiverPhone: receiverPhone!, line: a.line, city: a.city, state: a.state, pincode: a.pincode };
-  await AppDataSource.getRepository(AppState).save({ key: BULK_APPROVAL.HEAD_OFFICE_KEY, value: { ...value, updatedBy: actor.id }, updatedAt: new Date() });
-  log.info(LOG_SOURCE.API, `[bulk-orders] head office address set (${a.city} ${a.pincode}) by user ${actor.id}`);
-  return readHeadOffice();
+  await AppDataSource.getRepository(AppState).save({ key: BULK_APPROVAL.HEAD_OFFICE_KEY, value: { addresses: list, updatedBy: actor.id }, updatedAt: new Date() });
+  log.info(LOG_SOURCE.API, `[bulk-orders] head office addresses saved (${list.length}: ${list.map((h) => h.label).join(', ')}) by user ${actor.id}`);
+  return { addresses: await readHeadOffices() };
 };

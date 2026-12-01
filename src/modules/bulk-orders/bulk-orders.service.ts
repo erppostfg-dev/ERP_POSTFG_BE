@@ -5,6 +5,7 @@ import {
   ACCESS_LEVEL,
   AccessLevel,
   BULK_BODY as F,
+  BULK_HEAD_OFFICE,
   BULK_DELIVERY_MODES,
   BULK_EVENT,
   BULK_INSTITUTION,
@@ -241,14 +242,22 @@ export const searchBulkSkus = async (q: unknown, brand?: unknown): Promise<BulkS
   // v2 1f: SKUs of the chosen brand only; no brand chosen = nothing (the form says "Select the brand")
   const want = typeof brand === 'string' ? brandKey(brand) : '';
   if (text.length < BULK_ORDERS.SKU_QUERY_MIN || !want) return [];
-  const hits: { s: MasterSku; codeFirst: boolean }[] = [];
+  // 2026-11-30 (PM: "SKU code search is not working"): a code was found only from its first letters (Mcaf370, not "370" /
+  // "WB_N1"). Now: any part of the code, spaces / _ / - ignored (mcaf 370 = Mcaf370); every word of a name (coffee scrub);
+  // an EAN from its start. Rank: code starts with it, then code has it, then the rest.
+  const flat = (v: string | null | undefined) => (v ?? '').toLowerCase().replace(/[\s_-]+/g, '');
+  const typed = flat(text);
+  const words = text.split(/\s+/).filter(Boolean);
+  const hits: { s: MasterSku; rank: number }[] = [];
   for (const s of await cachedPepSkus()) {
     if (!orderable(s) || brandKey(s.brandName) !== want) continue;
-    const code = s.pepCode.toLowerCase();
-    const codeFirst = code.startsWith(text);
-    if (codeFirst || (s.productName ?? '').toLowerCase().includes(text) || (s.eanCode ?? '').toLowerCase() === text) hits.push({ s, codeFirst });
+    const code = flat(s.pepCode);
+    const name = (s.productName ?? '').toLowerCase();
+    const rank = code.startsWith(typed) ? 0 : code.includes(typed) ? 1
+      : words.every((w) => name.includes(w)) || (typed.length >= 4 && flat(s.eanCode).startsWith(typed)) ? 2 : -1;
+    if (rank >= 0) hits.push({ s, rank });
   }
-  hits.sort((a, b) => Number(b.codeFirst) - Number(a.codeFirst) || a.s.pepCode.localeCompare(b.s.pepCode));
+  hits.sort((a, b) => a.rank - b.rank || a.s.pepCode.localeCompare(b.s.pepCode));
   return hits.slice(0, BULK_ORDERS.SKU_RESULTS_MAX).map(({ s }) => ({ pepCode: s.pepCode, name: s.productName, mrp: Number(s.mrp), ean: s.eanCode, brand: s.brandName }));
 };
 
@@ -598,10 +607,8 @@ export const addEvent = (m: EntityManager, orderId: string, action: BulkEventAct
  * Does an order need approval (v2 1c, BULK_APPROVAL)? More units than the type's threshold, or a Porter delivery
  * (Marketing-like types). `why` = the reasons for the timeline / API, empty when not needed.
  */
-const approvalNeed = (setting: BulkTypeSetting | null, type: BulkOrderType, units: number, mode: string | null, offHeadOffice: string | null = null): { needed: boolean; why: string[] } => {
+const approvalNeed = (setting: BulkTypeSetting | null, type: BulkOrderType, units: number, mode: string | null): { needed: boolean; why: string[] } => {
   const why: string[] = [];
-  // 2026-11-25: a Head office order to another address than the head office (the city given)
-  if (offHeadOffice) why.push(BULK_APPROVAL.WHY_NOT_HEAD_OFFICE(offHeadOffice));
   const over = setting?.approvalOverUnits ?? null;
   if (over !== null && units > over) why.push(BULK_APPROVAL.WHY_UNITS(units, over));
   if (isMarketingLike(type) && mode && BULK_APPROVAL.MODES.includes(mode)) why.push(BULK_APPROVAL.WHY_MODE(mode));
@@ -609,31 +616,35 @@ const approvalNeed = (setting: BulkTypeSetting | null, type: BulkOrderType, unit
 };
 const settingOf = (type: BulkOrderType) => AppDataSource.getRepository(BulkTypeSetting).findOneBy({ orderType: type });
 
-/** 2026-11-25: the head office address (admin setting; null = not set yet: no default, no extra rule). */
-export interface HeadOffice { receiverName: string; receiverPhone: string; line: string; city: string; state: string; pincode: string }
-export const readHeadOffice = async (): Promise<HeadOffice | null> => {
+/** 2026-11-30: one head office address of the admin list (Users & Roles > Settings > Bulk Orders). */
+export interface HeadOffice { id: string; label: string; receiverName: string; receiverPhone: string; line: string; city: string; state: string; pincode: string }
+export const readHeadOffices = async (): Promise<HeadOffice[]> => {
   const row = await AppDataSource.getRepository(AppState).findOneBy({ key: BULK_APPROVAL.HEAD_OFFICE_KEY });
-  const v = row?.value as Partial<HeadOffice> | undefined;
-  return v?.line && v.pincode ? (v as HeadOffice) : null;
+  const v = (row?.value ?? null) as { addresses?: unknown; line?: string; pincode?: string } | null;
+  if (Array.isArray(v?.addresses)) return (v.addresses as HeadOffice[]).filter((x) => x && x.id && x.line && x.pincode);
+  // the 2026-11-25 single address (one object) = the list's first and only one
+  if (v?.line && v.pincode) return [{ ...(v as unknown as Omit<HeadOffice, 'id' | 'label'>), id: BULK_HEAD_OFFICE.LEGACY_ID, label: BULK_HEAD_OFFICE.LEGACY_LABEL }];
+  return [];
 };
-const sameAddress = (a: { line: string; pincode: string }, b: { line: string; pincode: string }) =>
-  a.pincode.trim() === b.pincode.trim() && a.line.toLowerCase().replace(/[^a-z0-9]+/g, '') === b.line.toLowerCase().replace(/[^a-z0-9]+/g, '');
 
 /**
- * A Head office order going anywhere but the head office -> the head office's city (= approval needed), else null. Saved
- * locations are read (one query) to compare their address. Other types / no head office set = null.
+ * 2026-11-30 (user: "Head office = locked address only, from the setting; they can pick"): a Head office order goes to
+ * the head office address it picked (body headOfficeId; the only one when there is one): whatever address / saved
+ * location came in is replaced by it; one receiver. A draft may be saved without (it is checked on Submit).
  */
-const offHeadOfficeOf = async (o: OrderIn): Promise<string | null> => {
-  if (o.type !== BULK_ORDER_TYPE.HEAD_OFFICE) return null;
-  const ho = await readHeadOffice();
-  if (!ho) return null;
-  const ids = o.receivers.flatMap((r) => (r.locationId ? [r.locationId] : []));
-  const saved = ids.length ? await AppDataSource.getRepository(BulkLocation).find({ select: { id: true, addressLine: true, pincode: true }, where: { id: In(ids) } }) : [];
-  const off = o.receivers.some((r) => {
-    const a = r.address ?? (() => { const l = saved.find((x) => String(x.id) === r.locationId); return l ? { line: l.addressLine, pincode: l.pincode } : null; })();
-    return !a || !sameAddress(a, ho);
-  });
-  return off ? ho.city : null;
+const lockHeadOffice = async (o: OrderIn, body: Record<string, unknown>, draft = false): Promise<OrderIn> => {
+  if (o.type !== BULK_ORDER_TYPE.HEAD_OFFICE) return o;
+  const c = new Checker();
+  if (o.receivers.length > 1) c.add(F.RECEIVERS, BULK_HEAD_OFFICE.ONE_RECEIVER);
+  const list = await readHeadOffices();
+  const raw = body[F.HEAD_OFFICE_ID];
+  const id = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+  const picked = id ? list.find((h) => h.id === id) : list.length === 1 ? list[0] : undefined;
+  if (!picked && !draft) c.add(F.HEAD_OFFICE_ID, !list.length ? BULK_HEAD_OFFICE.NOT_SET : id ? BULK_HEAD_OFFICE.GONE : BULK_HEAD_OFFICE.PICK);
+  c.fail();
+  if (!picked) return o;
+  const [r] = o.receivers;
+  return { ...o, receivers: [{ ...r, locationId: null, saveAs: '', address: { line: picked.line, city: picked.city, state: picked.state, pincode: picked.pincode } }] };
 };
 
 /**
@@ -642,12 +653,12 @@ const offHeadOfficeOf = async (o: OrderIn): Promise<string | null> => {
  */
 export const createBulkOrder = async (actor: BulkActor, body: Record<string, unknown>) => {
   if (body[F.DRAFT] === true) return createDraft(actor, body);
-  const o = await withCustomer(parseOrder(body), await buyerOrgOf(actor.id));
+  const o = await lockHeadOffice(await withCustomer(parseOrder(body), await buyerOrgOf(actor.id)), body);
   needType(await bulkRights(actor), o.type, ACCESS_LEVEL.EDITOR);
   const priced = await priceLines(o.type, o.receivers, o.brand);
   const setting = await settingOf(o.type);
   const paymentCheck = setting?.paymentCheck === true;
-  const approval = approvalNeed(setting, o.type, totalsOf(priced).totalUnits, o.mode, await offHeadOfficeOf(o));
+  const approval = approvalNeed(setting, o.type, totalsOf(priced).totalUnits, o.mode);
 
   const id = await withDeadlockRetry(() => AppDataSource.transaction(async (m) => {
     const { places, cols } = await placeAll(m, o, actor.id);
@@ -769,9 +780,9 @@ export const updateBulkOrder = async (actor: BulkActor, id: string, body: Record
   if (body[F.DRAFT] === true) throw appError(ERROR_CODES.BULK_ORDER_NOT_EDITABLE, id, now?.status ?? 'gone');
   // v2 1e: every edit says why (kept with the change); checked with the rest of the body (all problems in one 400)
   let remark = '';
-  const o = await withCustomer(parseOrder(body, t, (c) => { remark = c.text(body[F.EDIT_REMARK], F.EDIT_REMARK, BULK_ORDERS.EDIT_REMARK_MAX); }), await buyerOrgOf(actor.id));
+  const o = await lockHeadOffice(await withCustomer(parseOrder(body, t, (c) => { remark = c.text(body[F.EDIT_REMARK], F.EDIT_REMARK, BULK_ORDERS.EDIT_REMARK_MAX); }), await buyerOrgOf(actor.id)), body);
   const priced = await priceLines(t, o.receivers, o.brand);
-  const approval = approvalNeed(await settingOf(t), t, totalsOf(priced).totalUnits, o.mode, await offHeadOfficeOf(o));
+  const approval = approvalNeed(await settingOf(t), t, totalsOf(priced).totalUnits, o.mode);
   let moved = false;
   await AppDataSource.transaction(async (m) => {
     const cur = await lockEditable(m, id);
@@ -875,7 +886,8 @@ const groupKey = (r: { receiverName: string; receiverPhone: string; address: Add
 export const checkBulkReceiverRows = async (actor: BulkActor, body: Record<string, unknown>) => {
   const c = new Checker();
   const type = typeParam(c, body[F.TYPE]);
-  if (type && !isMarketingLike(type)) c.add(F.TYPE, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, F.TYPE, 'Marketing or Head office (only they go to several receivers)'));
+  // 2026-11-30: Head office orders go to one head office address (no receivers file)
+  if (type && type !== BULK_ORDER_TYPE.MARKETING) c.add(F.TYPE, BULK_HEAD_OFFICE.MARKETING_ONLY);
   const brand = c.text(body[F.BRAND], F.BRAND, BULK_ORDERS.BRAND_MAX);
   const rows = body[F.ROWS];
   if (!Array.isArray(rows) || !rows.length) c.add(F.ROWS, errorMessage(ERROR_CODES.FIELD_REQUIRED, F.ROWS));
@@ -980,7 +992,7 @@ const createDraft = async (actor: BulkActor, body: Record<string, unknown>) => {
   const type = typeParam(tc, body[F.TYPE]);
   tc.fail();
   needType(await bulkRights(actor), type!, ACCESS_LEVEL.EDITOR);
-  const o = await withCustomer(parseOrder(body, type!, undefined, true), await buyerOrgOf(actor.id));
+  const o = await lockHeadOffice(await withCustomer(parseOrder(body, type!, undefined, true), await buyerOrgOf(actor.id)), body, true);
   const priced = await priceLines(o.type, o.receivers, o.brand || undefined);
   const id = await AppDataSource.transaction(async (m) => {
     const { places, cols } = await placeAll(m, o, actor.id);
@@ -1001,7 +1013,7 @@ const createDraft = async (actor: BulkActor, body: Record<string, unknown>) => {
 
 /** A draft saved again: everything replaced, no history row (nothing was sent yet). */
 const saveDraft = async (actor: BulkActor, id: string, type: BulkOrderType, body: Record<string, unknown>) => {
-  const o = await withCustomer(parseOrder(body, type, undefined, true), await buyerOrgOf(actor.id));
+  const o = await lockHeadOffice(await withCustomer(parseOrder(body, type, undefined, true), await buyerOrgOf(actor.id)), body, true);
   const priced = await priceLines(type, o.receivers, o.brand || undefined);
   await AppDataSource.transaction(async (m) => {
     await lockEditable(m, id, actor.id);
@@ -1016,10 +1028,10 @@ const saveDraft = async (actor: BulkActor, id: string, type: BulkOrderType, body
 
 /** Submit a draft: every check of a new order, the approval rules, its real PO number, the payment check of today. */
 const submitDraft = async (actor: BulkActor, id: string, type: BulkOrderType, body: Record<string, unknown>) => {
-  const o = await withCustomer(parseOrder(body, type), await buyerOrgOf(actor.id));
+  const o = await lockHeadOffice(await withCustomer(parseOrder(body, type), await buyerOrgOf(actor.id)), body);
   const priced = await priceLines(type, o.receivers, o.brand);
   const setting = await settingOf(type);
-  const approval = approvalNeed(setting, type, totalsOf(priced).totalUnits, o.mode, await offHeadOfficeOf(o));
+  const approval = approvalNeed(setting, type, totalsOf(priced).totalUnits, o.mode);
   await withDeadlockRetry(() => AppDataSource.transaction(async (m) => {
     await lockEditable(m, id, actor.id);
     const { places, cols } = await placeAll(m, o, actor.id);
@@ -1319,12 +1331,12 @@ export const listBulkOrders = async (actor: BulkActor, q: Record<string, unknown
   for (const t of l.types) needType(r, t, ACCESS_LEVEL.VIEWER);
   const types = l.types.length ? l.types : viewable(r);
   // v2 1c: the approval rules of the types I see, so the order form can say before Submit whether approval is needed
-  const [found, settings, brands, headOffice] = await Promise.all([pageOfOrders(types, l, actor.id, r.org), AppDataSource.getRepository(BulkTypeSetting).find(), bulkBrands(), readHeadOffice()]);
+  const [found, settings, brands, headOffices] = await Promise.all([pageOfOrders(types, l, actor.id, r.org), AppDataSource.getRepository(BulkTypeSetting).find(), bulkBrands(), readHeadOffices()]);
   const approvalRules = Object.fromEntries(types.map((t) => [t, {
     overUnits: settings.find((s) => s.orderType === t)?.approvalOverUnits ?? null,
     modes: isMarketingLike(t) ? [...BULK_APPROVAL.MODES] : [],
   }]));
-  return { ...found, items: found.items.map(hideFreeMoney), meta: { ...found.meta, approvalRules, brands, headOffice } };
+  return { ...found, items: found.items.map(hideFreeMoney), meta: { ...found.meta, approvalRules, brands, headOffices } };
 };
 
 /**
