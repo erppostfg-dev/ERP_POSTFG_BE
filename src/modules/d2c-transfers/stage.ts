@@ -72,6 +72,8 @@ export interface EditableState {
   /** d2c_transfer_routes.id chosen (the Uniware channel when the route has 2+); absent = not set. */
   routeId?: number | null;
   lines: { id: string; skuCode: string | null; qty: number | null; updatedQty: number | null }[];
+  /** The reference ID (poNumber): editable on the form since 2026-12-01, so part of the token. */
+  reference?: string | null;
 }
 
 /** Edit token: sha256 of the editable fields + lines (line order does not matter). */
@@ -79,7 +81,7 @@ export const editToken = (s: EditableState): string => {
   const lines = [...s.lines].sort((a, b) => Number(a.id) - Number(b.id)).map((l) => [String(l.id), l.skuCode ?? '', l.qty ?? null, l.updatedQty ?? null]);
   const body = JSON.stringify([
     s.facilityId ?? null, s.channel ?? null, s.locationId === null ? null : String(s.locationId), s.poDate ?? null, s.priority ?? null,
-    s.type ?? null, s.expiry ?? null, s.remarks ?? null, lines, s.routeId ?? null,
+    s.type ?? null, s.expiry ?? null, s.remarks ?? null, lines, s.routeId ?? null, s.reference ?? null,
   ]);
   return createHash('sha256').update(body).digest('hex');
 };

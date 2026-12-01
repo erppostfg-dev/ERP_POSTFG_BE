@@ -441,6 +441,12 @@ export const transferOptions = async () => {
 };
 
 /** GET /d2c-transfers/skus?q=: active, not a combo, with an MRP; by code or name. */
+/** One SKU as the form's picker shows it (MRP = master MRP, else in-transit MRP; SO unit price = 15% of it). */
+const pickerSku = (r: Record<string, unknown>) => {
+  const mrp = mrpOf(r.mrp === null ? null : Number(r.mrp), r.intransit_mrp === null ? null : Number(r.intransit_mrp));
+  return { code: String(r.pep_code), name: r.product_name as string | null, brand: r.brand_name as string | null, mrp, soUnitPrice: mrp === null ? null : Math.round(mrp * D2C_PRICE.SO_MRP_SHARE * 100) / 100 };
+};
+
 export const skuPicker = async (q: string) => {
   const t = q.trim();
   const rows = await AppDataSource.query<Record<string, unknown>[]>(
@@ -450,10 +456,46 @@ export const skuPicker = async (q: string) => {
       ORDER BY pep_code LIMIT ?`,
     t ? [like(t), like(t), D2C_LIMITS.SKU_PICKER_MAX] : [D2C_LIMITS.SKU_PICKER_MAX],
   );
-  return rows.map((r) => {
-    const mrp = mrpOf(r.mrp === null ? null : Number(r.mrp), r.intransit_mrp === null ? null : Number(r.intransit_mrp));
-    return { code: String(r.pep_code), name: r.product_name as string | null, brand: r.brand_name as string | null, mrp, soUnitPrice: mrp === null ? null : Math.round(mrp * D2C_PRICE.SO_MRP_SHARE * 100) / 100 };
-  });
+  return rows.map(pickerSku);
+};
+
+/**
+ * POST /d2c-transfers/skus/lookup { codes } (2026-12-01, the form's "Upload CSV" of SKU lines): each code looked up
+ * exactly (any case) under the picker's rules. found = the SKUs the form can take (picker shape, in the order asked);
+ * missing = the others with why, in the words of the upload check (validate.ts): not in the SKU master / inactive /
+ * a combo / no MRP. Nothing is saved: the form's Save draft checks every line again.
+ */
+export const skuLookup = async (body: unknown) => {
+  const raw = body && typeof body === 'object' ? (body as Record<string, unknown>).codes : undefined;
+  if (!Array.isArray(raw)) {
+    throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'codes', code: ERROR_CODES.FIELD_REQUIRED, message: 'codes must be a list of SKU codes' }]);
+  }
+  const byKey = new Map<string, string>();
+  for (const x of raw) {
+    const c = typeof x === 'string' || typeof x === 'number' ? String(x).trim() : '';
+    if (c && !byKey.has(c.toLowerCase())) byKey.set(c.toLowerCase(), c);
+  }
+  if (byKey.size > D2C_LIMITS.SKU_LOOKUP_MAX) {
+    throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'codes', code: ERROR_CODES.FIELD_TOO_LONG, message: `at most ${D2C_LIMITS.SKU_LOOKUP_MAX} SKU codes at a time` }]);
+  }
+  if (!byKey.size) return { found: [], missing: [] };
+  const rows = await AppDataSource.query<Record<string, unknown>[]>(
+    `SELECT pep_code, product_name, brand_name, product_type, mrp, intransit_mrp, is_active FROM ${TABLES.MASTER_SKUS} WHERE pep_code IN (?)`,
+    [[...byKey.values()]],
+  );
+  const master = new Map(rows.map((r) => [String(r.pep_code).toLowerCase(), r]));
+  const found: ReturnType<typeof pickerSku>[] = [];
+  const missing: { code: string; why: string }[] = [];
+  for (const [key, code] of byKey) {
+    const r = master.get(key);
+    const sku = r ? pickerSku(r) : null;
+    if (!r || !sku) missing.push({ code, why: `SKU ${code} is not in the SKU master` });
+    else if (Number(r.is_active) !== 1) missing.push({ code, why: `SKU ${sku.code} is inactive` });
+    else if (((r.product_type as string | null) ?? '').toLowerCase() === 'combo') missing.push({ code, why: `SKU ${sku.code} is a combo: transfer its components` });
+    else if (sku.mrp === null) missing.push({ code, why: `SKU ${sku.code} has no MRP in the SKU master (GMV and PO value need it)` });
+    else found.push(sku);
+  }
+  return { found, missing };
 };
 
 /** GET /d2c-transfers/next-reference?locationId=&poDate=&type=: the reference the next save would take (may change). */

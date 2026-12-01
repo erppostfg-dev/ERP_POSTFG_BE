@@ -188,6 +188,7 @@
   "POST /d2c-transfers/create-inward-po",
   "POST /d2c-transfers/create-so",
   "POST /d2c-transfers/invoices/:invoiceId/variance-reason",
+  "POST /d2c-transfers/skus/lookup",
   "POST /d2c-transfers/stock-check",
   "POST /d2c-transfers/sync",
   "POST /d2c-transfers/uploads/import",
