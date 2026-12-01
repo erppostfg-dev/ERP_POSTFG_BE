@@ -9,7 +9,7 @@ import { hasCapability } from '../modules/auth/access.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { inwardJob, setVarianceReason, startCreateInwardPo } from '../modules/d2c-transfers/inward-po.service';
 import {
-  D2cFilters, exportTransfers, getTransfer, listInvoices, listTransfers, nextReference, Paging, skuPicker, tabCounts, transferEvents, transferOptions,
+  D2cFilters, exportTransfers, getTransfer, listInvoices, listTransfers, nextReference, Paging, skuLookup, skuPicker, tabCounts, transferEvents, transferOptions,
 } from '../modules/d2c-transfers/queries';
 import { todayIst } from '../modules/d2c-transfers/reference';
 import { cancelTransfer, closeShort, soJob, startCreateSo, stockCheck } from '../modules/d2c-transfers/so.service';
@@ -163,6 +163,8 @@ router.get(D2C_ROUTES.EXPORT, ...viewer, async (req, res, next) => {
 });
 router.get(D2C_ROUTES.OPTIONS, ...viewer, send(() => transferOptions()));
 router.get(D2C_ROUTES.SKUS, ...viewer, send((req) => skuPicker(typeof req.query.q === 'string' ? req.query.q : '')));
+// the form's "Upload CSV" of SKU lines (2026-12-01): a read, but only editors fill the form
+router.post(D2C_ROUTES.SKUS_LOOKUP, ...editor, send((req) => skuLookup(req.body)));
 router.get(D2C_ROUTES.NEXT_REFERENCE, ...viewer, send((req) => nextReference(req.query as Record<string, unknown>)));
 router.get(D2C_ROUTES.TEMPLATE, ...viewer, (_req, res) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');

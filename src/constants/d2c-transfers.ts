@@ -294,6 +294,8 @@ export const D2C_LIMITS = {
   EXPORT_MAX_ROWS: 20_000,
   /** SKU picker: at most this many answers. */
   SKU_PICKER_MAX: 50,
+  /** SKU lookup of the form's CSV upload (2026-12-01): at most this many codes in one call. */
+  SKU_LOOKUP_MAX: 5000,
   /** Timeline rows of the detail. */
   HISTORY_MAX: 500,
   /** d2c:ref-serial keeps this many days of counters. */
@@ -317,6 +319,8 @@ export const D2C_ROUTES = {
   EXPORT: '/export',
   OPTIONS: '/options',
   SKUS: '/skus',
+  /** POST { codes }: the form's "Upload CSV" of SKU lines (2026-12-01). */
+  SKUS_LOOKUP: '/skus/lookup',
   NEXT_REFERENCE: '/next-reference',
   TEMPLATE: '/template',
   EVENTS: '/events',
