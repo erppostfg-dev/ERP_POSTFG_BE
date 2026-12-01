@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { D2C_STAGE, SHIPMENT_LOG_ACTION } from '../../../constants';
 import { HttpError } from '../../intransit/sources/http';
 import {
-  isThrottled, nextDelayOf, planSync, runGentle, SoDetail, soDetailOf, SyncInvoice, SyncLine, SyncPlan, SyncState,
+  AdoptInvoice, isThrottled, nextDelayOf, planAdoption, planSync, runGentle, SoDetail, soDetailOf, SyncInvoice, SyncLine, SyncPlan, SyncState,
+  typedInwardCodes,
 } from '../sync-plan';
 
 /*
@@ -294,5 +295,55 @@ describe("a person's values stay (2026-11-30: transfers are edited on PO Overvie
     expect(p.header.invoiceValue).toBeUndefined();
     expect(p.header).not.toHaveProperty('statusWarehouse'); // Hold stays
     expect(p.header).toMatchObject({ statusLogistics: 'Internal Transfer' }); // empty: filled
+  });
+});
+
+// ---- inward POs made by hand (2026-12-01) ---------------------------------------------------------------------------
+describe('planAdoption: an inward PO code typed in PO Number (Inward - CWH) goes onto the waiting invoice', () => {
+  const inv = (o: Partial<AdoptInvoice> & { id: string }): AdoptInvoice => ({
+    shippingPackageCode: `SP${o.id}`, invoiceCode: null, invoiceDisplayCode: `INV${o.id}`, packageStatus: 'DISPATCHED', dispatchedAt: new Date('2026-11-21T10:00:00Z'),
+    inwardPoCode: null, inwardPoState: null, inwardPoError: null, ...o,
+  });
+
+  it("typedInwardCodes: the codes typed, the tool's own <SO>-<n> left out, duplicates once", () => {
+    expect(typedInwardCodes('CHEN/2627/API/0054, erp_it_20261117021-1 ,CHEN/2627/API/0054,')).toEqual(['CHEN/2627/API/0054']);
+    expect(typedInwardCodes(null)).toEqual([]);
+  });
+
+  it('one dispatched invoice with no inward PO, one typed code: taken, logged', () => {
+    const p = planAdoption('33348', 'CHEN/2627/API/0054', [inv({ id: '1' })]);
+    expect(p.take).toEqual([{ invoiceId: '1', code: 'CHEN/2627/API/0054' }]);
+    expect(p.problem).toBeNull();
+    expect(p.logs).toHaveLength(1);
+    expect(p.logs[0]).toMatchObject({ uid: '33348', action: SHIPMENT_LOG_ACTION.INWARD_PO_CREATED, field: 'inwardPoCode', newValue: 'CHEN/2627/API/0054' });
+    expect(p.logs[0].remark).toContain('INV1 | inward PO CHEN/2627/API/0054 made by hand');
+  });
+
+  it("the tool's inward PO was cancelled in Uniware (failed) and a hand-made one typed: taken", () => {
+    const p = planAdoption('33348', 'CHEN/2627/API/0054', [inv({ id: '1', inwardPoState: 'failed', inwardPoError: 'Inward PO erp_it_20261117021-1 cancelled in Uniware (status CANCELLED)' })]);
+    expect(p.take).toEqual([{ invoiceId: '1', code: 'CHEN/2627/API/0054' }]);
+  });
+
+  it('two waiting invoices, two typed codes: paired in order; a code already on an invoice is not taken again', () => {
+    const p = planAdoption('5', 'A/1, B/2', [inv({ id: '2' }), inv({ id: '1' })]);
+    expect(p.take).toEqual([{ invoiceId: '1', code: 'A/1' }, { invoiceId: '2', code: 'B/2' }]);
+    const q = planAdoption('5', 'A/1, B/2', [inv({ id: '1', inwardPoCode: 'A/1', inwardPoState: 'created' }), inv({ id: '2' })]);
+    expect(q.take).toEqual([{ invoiceId: '2', code: 'B/2' }]);
+  });
+
+  it('counts differ: nothing taken, the reason is the sync error', () => {
+    const p = planAdoption('5', 'A/1', [inv({ id: '1' }), inv({ id: '2' })]);
+    expect(p.take).toEqual([]);
+    expect(p.problem).toContain('1 inward PO code(s) (A/1) for 2 invoice(s) waiting for one (INV1, INV2)');
+  });
+
+  it('nothing to do: no typed code, only tool codes, nothing dispatched, a tool request in flight, the code cancelled before', () => {
+    expect(planAdoption('5', null, [inv({ id: '1' })]).take).toEqual([]);
+    expect(planAdoption('5', 'erp_it_20261117021-1', [inv({ id: '1' })]).take).toEqual([]);
+    expect(planAdoption('5', 'A/1', [inv({ id: '1', dispatchedAt: null })]).take).toEqual([]);
+    expect(planAdoption('5', 'A/1', [inv({ id: '1', packageStatus: 'CANCELLED' })]).take).toEqual([]);
+    expect(planAdoption('5', 'A/1', [inv({ id: '1' }), inv({ id: '2', inwardPoState: 'requested' })]).take).toEqual([]);
+    const again = planAdoption('5', 'A/1', [inv({ id: '1', inwardPoState: 'failed', inwardPoError: 'Inward PO A/1 cancelled in Uniware (status CANCELLED)' })]);
+    expect(again).toEqual({ take: [], logs: [], problem: null });
   });
 });

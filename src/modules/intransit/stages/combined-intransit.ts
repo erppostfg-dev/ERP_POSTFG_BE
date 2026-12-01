@@ -6,6 +6,7 @@ import { Context, fmtInt } from '../context';
 import { Cell, countTrue, fillna, Frame, keyOf, mapWith, normKey, not, pyStr, pyStrip, stripped, toNum } from '../frame';
 import { stripCols } from '../io';
 import { fillAll } from './common';
+import { EXCLUDED } from './shipments';
 
 /* Combined_InTransit_Units: every in-transit source in one fixed layout (combined_intransit.py, legacy stageH). */
 
@@ -55,6 +56,32 @@ const transferFeed = async (ctx: Context): Promise<TransferFeed | null> => {
   let rows = f.filter(src.map((x, i) => x === D2C_TRANSFERS_SOURCE && TRANSFER_CHANNELS.has(ch[i]) && fac[i] !== TEST_FACILITY));
   rows = rows.assign({ 'final Intransit units': toNum(rows.get('final Intransit units')), 'Final Planning Units': toNum(rows.get('Final Planning Units')) });
   return { rows: rows.select(TARGET_COLS), references, inwardCodes };
+};
+
+/*
+ * PEPIMS's word on our D2C transfers (user, 2026-12-01). The warehouses often inward a transfer through an inward PO
+ * made by hand in Uniware (typed in PEPIMS's "PO Number (Inward - CWH)"), whose GRN the transfer feed cannot see; the
+ * feed then kept received goods in transit (51 POs / 132k units on 1 Dec). So, per reference ID of the feed:
+ *   - PEPIMS's shipment says received or not to count (Final Status GRN Done, Partial GRN Done, Don't Consider,
+ *     GRN-Done(Delivered): the shipments stage's EXCLUDED, the same rule as every PEPIMS PO) -> the feed's rows of it are
+ *     left out;
+ *   - the inward PO codes PEPIMS has for it are inward POs of our transfers: their open Purchase_Order rows are not
+ *     counted again (the feed counts dispatched - received).
+ */
+interface PepimsWord { done: Map<string, string>; inwardCodes: Set<string> }
+const pepimsWord = (ctx: Context, references: Set<string>): PepimsWord => {
+  const full = ctx.get('df_full_shipment');
+  const out: PepimsWord = { done: new Map(), inwardCodes: new Set() };
+  if (full.empty || !full.has('PO Number')) return out;
+  const key = normKey(full.get('PO Number'));
+  const status = stripped(full.get('Final Status'));
+  const inward = full.has('PO Number (Inward - CWH)') ? stripped(full.get('PO Number (Inward - CWH)')) : key.map(() => '');
+  key.forEach((k, i) => {
+    if (!references.has(k)) return;
+    if (EXCLUDED.includes(status[i]) && !out.done.has(k)) out.done.set(k, status[i]);
+    for (const c of normKey(inward[i].split(','))) if (c) out.inwardCodes.add(c);
+  });
+  return out;
 };
 
 /** key -> the field values of the first row of each key. */
@@ -187,6 +214,19 @@ export const run = async (ctx: Context): Promise<void> => {
   const allowed = new Set(ALLOWED_CHANNELS.map((c) => c.toLowerCase()));
   combined = combined.filter(stripped(combined.get('Channel')).map((c) => allowed.has(c.toLowerCase())));
   ctx.log(`  dropped ${fmtInt(countTrue(not(keep)))} unbacked hold/manual rows; ${fmtInt(combined.length)} rows after channel filter`);
+  if (feed?.rows.length) {
+    // PEPIMS says received / not to count: the feed's rows of that reference are left out (pepimsWord)
+    const word = pepimsWord(ctx, feed.references);
+    for (const c of word.inwardCodes) feed.inwardCodes.add(c);
+    const refKey = normKey(feed.rows.get('PO Number'));
+    const gone = refKey.map((k) => word.done.has(k));
+    if (gone.some(Boolean)) {
+      const units = toNum(feed.rows.get('final Intransit units'));
+      const pos = [...new Set(refKey.filter((_, i) => gone[i]))];
+      ctx.log(`  left out ${fmtInt(countTrue(gone))} D2C transfer row(s), ${fmtInt(units.reduce((s, u, i) => s + (gone[i] ? u : 0), 0))} unit(s), of ${fmtInt(pos.length)} reference(s) PEPIMS shows as received / not counted (inward PO made by hand)`);
+      feed.rows = feed.rows.filter(not(gone));
+    }
+  }
   if (feed?.rows.length) {
     combined = Frame.concat([combined, feed.rows]);
     ctx.log(`  D2C transfers: ${fmtInt(feed.rows.length)} rows, ${fmtInt(toNum(feed.rows.get('final Intransit units')).reduce((a, b) => a + b, 0))} in-transit units (${D2C_TRANSFERS_FILE})`);
