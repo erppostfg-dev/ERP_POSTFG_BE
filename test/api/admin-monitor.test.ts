@@ -14,6 +14,7 @@ import { covers } from '../helpers/routes';
 covers([
   'GET /admin/monitor/access', 'GET /admin/monitor/overview', 'GET /admin/monitor/peak',
   'GET /admin/monitor/errors', 'GET /admin/monitor/errors/count', 'GET /admin/monitor/errors/request/:requestId', 'POST /client-errors',
+  'GET /admin/monitor/people', 'GET /admin/monitor/people/:userId',
 ]);
 
 const aws = vi.hoisted(() => ({
@@ -42,6 +43,23 @@ const beat = (t: string, rssMb: number, running: unknown[] = []) => ({
 /** Answers per query text, as CloudWatch would. */
 let devUserId = 0;
 const answer = (query: string): Record<string, string>[] => {
+  // People & Errors (2026-12-01)
+  if (query.includes('as requests,')) {
+    return [
+      { userId: String(devUserId), requests: '120', errors: '3', serverErrors: '1', browserErrors: '2', slow: '4', lastSeen: '2026-12-01 10:00:00.000' },
+      { userId: '999999', requests: '5', errors: '0', serverErrors: '0', browserErrors: '0', slow: '0', lastSeen: '2026-12-01 09:00:00.000' },
+    ];
+  }
+  if (query.includes('latest(errorCode) as code')) {
+    return [{ userId: String(devUserId), code: 'PO_NOT_VERIFIED', path: '/api/v1/po-review/12/uniware-csv', page: '/postfg/operations/po-review', error: 'Verify the PO first', at: '2026-12-01 09:59:00.000', requestId: 'req-abc1' }];
+  }
+  if (query.startsWith('filter userId =')) {
+    return [
+      { '@timestamp': '2026-12-01 09:59:00.000', code: 'API_CLIENT_ERROR', level: 'info', method: 'GET', path: '/api/v1/po-review/12/uniware-csv', page: '/postfg/operations/po-review', status: '409', ms: '12', errorCode: 'PO_NOT_VERIFIED', error: 'Verify the PO first', requestId: 'req-abc1' },
+      { '@timestamp': '2026-12-01 09:58:00.000', code: 'CLIENT_ERROR', level: 'warn', page: '/postfg/operations/po-review', status: '0', errorCode: 'NETWORK_ERROR', error: "Can't reach the server", kind: 'network' },
+      { '@timestamp': '2026-12-01 09:57:00.000', code: 'API_REQUEST', level: 'info', method: 'GET', path: '/api/v1/po-review', status: '200', ms: '80', requestId: 'req-ok1' },
+    ];
+  }
   if (query.includes('by errorCode, method, path')) {
     return [{ errorCode: 'PO_NOT_VERIFIED', method: 'GET', path: '/po-review/12/csv', n: '4', people: '2', first: '2026-11-26 09:00:00.000', last: '2026-11-26 09:30:00.000', error: 'Verify the PO first', requestId: 'req-abc1', status: '409', lastUser: String(devUserId), level: 'info' }];
   }
@@ -238,5 +256,44 @@ describe('POST /client-errors (a browser reports what the server never saw)', ()
     let last: { logged: boolean } | null = null;
     for (let i = 0; i < 21; i++) last = (await api().post(C).set('Cookie', dev.cookie).send(ok)).body.data;
     expect(last).toEqual({ logged: false });
+  });
+});
+
+describe('People & Errors (2026-12-01)', () => {
+  it('developers only; on a laptop it says so and reads nothing', async () => {
+    const admin = await loginAs('admin');
+    expect((await api().get(`${V}/people`).set('Cookie', admin.cookie)).body.error.code).toBe('DEVELOPER_ONLY');
+    expect((await api().get(`${V}/people/1`).set('Cookie', admin.cookie)).body.error.code).toBe('DEVELOPER_ONLY');
+    aws.instance = null;
+    expect((await api().get(`${V}/people`).set('Cookie', dev.cookie).expect(200)).body.data).toMatchObject({ onServer: false, people: { ok: false } });
+    expect(aws.insights).not.toHaveBeenCalled();
+  });
+
+  it('people: counts per person with name / email and their last error; window 30d allowed, a bad one refused', async () => {
+    const d = (await api().get(`${V}/people?window=30d`).set('Cookie', dev.cookie).expect(200)).body.data;
+    expect(d).toMatchObject({ onServer: true, window: '30d' });
+    expect(d.people.data[0]).toMatchObject({
+      userId: devUserId, email: dev.email, requests: 120, errors: 3, serverErrors: 1, browserErrors: 2, slow: 4,
+      lastError: { code: 'PO_NOT_VERIFIED', page: '/postfg/operations/po-review', requestId: 'req-abc1' },
+    });
+    expect(d.people.data[1]).toMatchObject({ userId: 999999, name: null, email: null, lastError: null });
+    // signed-out checks are not counted as errors people saw
+    expect(String(aws.insights.mock.calls[0][0])).toContain('errorCode != "UNAUTHENTICATED"');
+    expect((await api().get(`${V}/people?window=2y`).set('Cookie', dev.cookie)).status).toBe(400);
+  });
+
+  it('one person: the timeline newest first, errors marked; background polling left out unless asked; errors only', async () => {
+    const d = (await api().get(`${V}/people/${devUserId}?window=24h`).set('Cookie', dev.cookie).expect(200)).body.data;
+    expect(d).toMatchObject({ onServer: true, user: { id: devUserId, email: dev.email }, quiet: true, errorsOnly: false });
+    expect(d.lines.data.map((l: { kind: string; ok: boolean }) => [l.kind, l.ok])).toEqual([['request', false], ['browser', false], ['request', true]]);
+    expect(d.lines.data[0]).toMatchObject({ status: 409, errorCode: 'PO_NOT_VERIFIED', page: '/postfg/operations/po-review', requestId: 'req-abc1' });
+    const q = String(aws.insights.mock.calls.at(-1)?.[0]);
+    expect(q).toContain(`filter userId = ${devUserId}`);
+    expect(q).toContain('path like /');
+    await api().get(`${V}/people/${devUserId}?errorsOnly=true&quiet=false`).set('Cookie', dev.cookie).expect(200);
+    const q2 = String(aws.insights.mock.calls.at(-1)?.[0]);
+    expect(q2).not.toContain('path like /');
+    expect(q2).toContain('status >= 400');
+    expect((await api().get(`${V}/people/abc`).set('Cookie', dev.cookie)).status).toBe(400);
   });
 });

@@ -12,6 +12,8 @@
   "GET /admin/monitor/errors/request/:requestId",
   "GET /admin/monitor/overview",
   "GET /admin/monitor/peak",
+  "GET /admin/monitor/people",
+  "GET /admin/monitor/people/:userId",
   "GET /admin/po-intake",
   "GET /admin/roles",
   "GET /admin/roles/pages",

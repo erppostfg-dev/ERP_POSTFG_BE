@@ -1,7 +1,7 @@
 import { In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
-import { MONITOR, MONITOR_ERRORS } from '../../constants';
+import { MONITOR, MONITOR_ERRORS, MONITOR_PEOPLE } from '../../constants';
 import { User } from '../../entities';
 import { checkAccess, insights, onServer, type AccessCheck } from './aws';
 
@@ -302,4 +302,102 @@ export const monitorRequestLines = async (requestId: string): Promise<{ onServer
     };
   });
   return { onServer: true, requestId, lines };
+};
+
+// ---- People & Errors (2026-12-01; developers only): per person, from CloudWatch, nothing stored ----
+
+export interface PersonRow {
+  userId: number; name: string | null; email: string | null;
+  /** Requests (API lines), errors people saw (4xx / 5xx, not "signed out"), of them 5xx, browser errors, slow requests. */
+  requests: number; errors: number; serverErrors: number; browserErrors: number; slow: number;
+  lastSeen: string;
+  lastError: { at: string; code: string; path: string; page: string; error: string; requestId: string } | null;
+}
+export interface MonitorPeople { onServer: boolean; window: string; from: string; to: string; env: MonitorEnv; people: Part<PersonRow[]> }
+
+const REQ = list(MONITOR_PEOPLE.REQUEST_CODES);
+const SAW_ERROR = `(status >= 400 and code != "CLIENT_ERROR" and ${notCodes('errorCode', MONITOR_ERRORS.SKIP_ERROR_CODES)})`;
+
+const peopleRows = async (from: Date, to: Date): Promise<PersonRow[]> => {
+  const [stats, lasts] = await Promise.all([
+    insights(
+      `filter ispresent(userId) and (code in ${REQ} or code = "CLIENT_ERROR")`
+      + ` | stats sum(code != "CLIENT_ERROR") as requests, sum(${SAW_ERROR}) as errors, sum(code = "API_SERVER_ERROR") as serverErrors,`
+      + ' sum(code = "CLIENT_ERROR") as browserErrors, sum(code = "API_SLOW") as slow, max(@timestamp) as lastSeen by userId'
+      + ' | sort errors desc, browserErrors desc, requests desc',
+      from, to, MONITOR_PEOPLE.LIMIT,
+    ),
+    insights(
+      `filter ispresent(userId) and (${SAW_ERROR} or code = "CLIENT_ERROR")`
+      + ' | stats latest(errorCode) as code, latest(kind) as kind, latest(path) as path, latest(page) as page, latest(error) as error,'
+      + ' max(@timestamp) as at, latest(requestId) as requestId by userId',
+      from, to, MONITOR_PEOPLE.LIMIT,
+    ),
+  ]);
+  const lastBy = new Map(lasts.map((r) => [Number(r.userId), r]));
+  const ids = stats.map((r) => Number(r.userId)).filter((v) => Number.isInteger(v));
+  const users = ids.length && AppDataSource.isInitialized
+    ? await AppDataSource.getRepository(User).find({ select: { id: true, name: true, email: true }, where: { id: In(ids) } })
+    : [];
+  const byId = new Map(users.map((u) => [u.id, u]));
+  return stats.filter((r) => Number.isInteger(Number(r.userId))).map((r) => {
+    const id = Number(r.userId);
+    const l = lastBy.get(id);
+    return {
+      userId: id, name: byId.get(id)?.name ?? null, email: byId.get(id)?.email ?? null,
+      requests: Number(r.requests ?? 0), errors: Number(r.errors ?? 0), serverErrors: Number(r.serverErrors ?? 0),
+      browserErrors: Number(r.browserErrors ?? 0), slow: Number(r.slow ?? 0), lastSeen: at(r.lastSeen),
+      lastError: l ? { at: at(l.at), code: l.code || l.kind || '', path: l.path ?? '', page: l.page ?? '', error: l.error ?? '', requestId: l.requestId ?? '' } : null,
+    };
+  });
+};
+
+/** GET /admin/monitor/people?window=: every person active in the window, with their errors and last error. */
+export const monitorPeople = async (window?: string): Promise<MonitorPeople> => {
+  const w = windowOf(window);
+  const base = { window: w.key, from: w.from.toISOString(), to: w.to.toISOString(), env: envInfo() };
+  if (!(await onServer())) return { onServer: false, ...base, people: { ok: false, error: 'Not on the server: the Monitor reads CloudWatch only with the EC2 role.', data: null } };
+  return cached(`people:${w.key}`, async () => ({ onServer: true, ...base, people: await part(() => peopleRows(w.from, w.to)) }));
+};
+
+export interface TimelineLine {
+  t: string; code: string; level: string; kind: 'request' | 'browser' | 'other'; ok: boolean;
+  method: string; path: string; page: string; status: number | null; ms: number | null; errorCode: string; error: string; msg: string; requestId: string;
+}
+export interface MonitorPerson {
+  onServer: boolean; window: string; from: string; to: string;
+  user: { id: number; name: string | null; email: string | null } | null;
+  /** quiet = background polling left out unless it failed. */
+  quiet: boolean; errorsOnly: boolean; lines: Part<TimelineLine[]>;
+}
+
+/** GET /admin/monitor/people/:userId?window=&errorsOnly=&quiet=: one person's lines, newest first. */
+export const monitorPerson = async (userId: number, window?: string, opts: { errorsOnly?: boolean; quiet?: boolean } = {}): Promise<MonitorPerson> => {
+  const w = windowOf(window);
+  const errorsOnly = !!opts.errorsOnly;
+  const quiet = opts.quiet !== false;
+  const u = AppDataSource.isInitialized ? await AppDataSource.getRepository(User).findOne({ select: { id: true, name: true, email: true }, where: { id: userId } }) : null;
+  const base = { window: w.key, from: w.from.toISOString(), to: w.to.toISOString(), user: u ? { id: u.id, name: u.name, email: u.email } : null, quiet, errorsOnly };
+  if (!(await onServer())) return { onServer: false, ...base, lines: { ok: false, error: 'Not on the server: the Monitor reads CloudWatch only with the EC2 role.', data: null } };
+  const what = errorsOnly
+    ? `(${SAW_ERROR} or code = "CLIENT_ERROR" or level = "error")`
+    : `(code in ${REQ} or code = "CLIENT_ERROR" or level in ["warn", "error"])`;
+  const query = `filter userId = ${Math.trunc(userId)} and ${what}`
+    // background polling: hidden unless it failed (a failed one is exactly what someone may report)
+    + (quiet ? ` and not (code = "API_REQUEST" and path like ${MONITOR_PEOPLE.QUIET_PATHS.toString()})` : '')
+    + ' | fields @timestamp, code, level, method, path, page, status, ms, errorCode, error, msg, requestId, kind | sort @timestamp desc';
+  return cached(`person:${userId}:${w.key}:${errorsOnly}:${quiet}`, async () => ({
+    onServer: true, ...base,
+    lines: await part(async () => (await insights(query, w.from, w.to, MONITOR_PEOPLE.TIMELINE_LINES)).map((r): TimelineLine => {
+      const status = n(r.status);
+      const browser = r.code === 'CLIENT_ERROR';
+      const request = (MONITOR_PEOPLE.REQUEST_CODES as readonly string[]).includes(r.code ?? '');
+      return {
+        t: at(r['@timestamp']), code: r.code ?? '', level: r.level ?? '', kind: browser ? 'browser' : request ? 'request' : 'other',
+        ok: !browser && r.level !== 'error' && (status === null || status < 400),
+        method: r.method ?? '', path: r.path ?? '', page: r.page ?? '', status, ms: n(r.ms), errorCode: r.errorCode || r.kind || '',
+        error: r.error ?? '', msg: r.msg ?? '', requestId: r.requestId ?? '',
+      };
+    })),
+  }));
 };
