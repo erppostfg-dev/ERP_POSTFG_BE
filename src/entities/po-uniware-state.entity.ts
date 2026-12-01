@@ -22,7 +22,7 @@ export class PoUniwareState {
   @Column({ name: 'warehouse_step', type: 'varchar', length: 30, nullable: true })
   warehouseStep: string | null;
 
-  @Column({ name: 'fully_dispatched', type: 'tinyint', width: 1, default: 0 })
+  @Column({ name: 'fully_dispatched', type: 'tinyint', default: 0 })
   fullyDispatched: number;
 
   @Column({ name: 'qty_ordered', type: 'int', default: 0 })

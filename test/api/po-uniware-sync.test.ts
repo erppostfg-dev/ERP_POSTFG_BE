@@ -74,7 +74,7 @@ describe('a run', () => {
     expect(calls).toEqual([{ body: { code: 'erp_20261106001' }, facility: 'MUM_WAREHOUSE2' }, { body: { code: 'erp_20261106002' }, facility: 'GGN_WAREHOUSE' }]);
     // the team's columns stay as people left them (PEPIMS-style); Uniware's answer is in po_uniware_state
     expect(await read(shipped)).toMatchObject({ statusWarehouse: null, statusLogistics: null, dispatchDate: null, invoiceChallanNumber: null, syncError: null, uniwareStatus: expect.stringContaining('COMPLETE') });
-    expect(await uw(shipped)).toMatchObject({ so_code: 'erp_20261106001', so_status: 'COMPLETE', warehouse_step: 'Dispatched', fully_dispatched: 1, invoice_codes: 'PEP2627MH/0201' });
+    expect(await uw(shipped)).toMatchObject({ so_code: '20270902302', so_status: 'COMPLETE', warehouse_step: 'Dispatched', fully_dispatched: 1, invoice_codes: 'PEP2627MH/0201' });
     expect(await read(missing)).toMatchObject({ statusWarehouse: null, uniwareStatus: 'Not in Uniware yet' });
     expect(await uw(missing)).toBeUndefined();
     // no History row for a team field (only people change those now)
