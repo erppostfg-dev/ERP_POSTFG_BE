@@ -87,9 +87,27 @@ export const PO_OVERVIEW_QUERY = {
   DISPATCH_DATE_TO: 'dispatchDateTo',
   APPOINTMENT_DATE_FROM: 'appointmentDateFrom',
   APPOINTMENT_DATE_TO: 'appointmentDateTo',
+  /** What Uniware says (2026-12-01, po_uniware_state): Yes / No, and the Uniware step (UW_FILTER). */
+  UW_DIFFERS: 'uwDiffers',
+  UW_STEP: 'uwStep',
   PAGE: 'page',
   PAGE_SIZE: 'pageSize',
 } as const;
+
+/**
+ * PO Overview filters on what Uniware says (2026-12-01, user: "Uniware columns only by a filter / tab, PEPIMS structure
+ * unchanged"). uwDiffers: Yes = the team's value disagrees with Uniware (same rule as the uwDiffers column), No = it
+ * does not (or nothing read yet); both = no filter. uwStep: Uniware's warehouse step, or one of the extra states.
+ */
+export const UW_FILTER = {
+  YES: 'Yes',
+  NO: 'No',
+  STEPS: ['Picking', 'Packed', 'Label Pending', 'RTS', 'Dispatched'] as readonly string[],
+  NOT_STARTED: 'Not started in Uniware',
+  NOT_IN_UNIWARE: 'Not in Uniware',
+  NOT_READ: 'Not read yet',
+} as const;
+export const UW_STEP_OPTIONS: readonly string[] = [...UW_FILTER.STEPS, UW_FILTER.NOT_STARTED, UW_FILTER.NOT_IN_UNIWARE, UW_FILTER.NOT_READ];
 
 /** A multi-select value meaning "the field is empty" (PEPIMS's "Not Assigned"). */
 export const NOT_ASSIGNED = 'Not Assigned';

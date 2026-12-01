@@ -279,6 +279,20 @@ describe('Uniware read-only columns + the switch (2026-12-01)', () => {
     const list = (await api().get('/api/v1/po-overview/shipments').set('Cookie', admin.cookie).expect(200)).body.data as Record<string, unknown>[];
     const row = list.find((r) => String(r.uid) === String(uid));
     expect(row).toMatchObject({ statusWarehouse: 'Picking', uwWarehouseStep: 'Dispatched', uwInvoice: 'PEP2627MH/0201', uwDiffers: expect.stringContaining('Warehouse: Picking · Uniware: Dispatched') });
+
+    // filters (same rule as the column): differs Yes / No, Uniware step, never read; bad values refused
+    const same = await po('erp_20261201004', { statusWarehouse: 'Dispatched', dispatchDate: '2026-10-22', invoiceChallanNumber: 'PEP2627MH/0201' });
+    await runPoSyncPass({ uids: [String(same)], manual: true }, fake);
+    const unread = await po('erp_20261201005');
+    const ids = async (q: string) => ((await api().get(`/api/v1/po-overview/shipments?${q}`).set('Cookie', admin.cookie).expect(200)).body.data as { uid: unknown }[]).map((r) => String(r.uid)).sort();
+    expect(await ids('uwDiffers=Yes')).toEqual([String(uid)]);
+    expect(await ids('uwDiffers=No')).toEqual([String(same), String(unread)].sort());
+    expect(await ids('uwStep=Dispatched')).toEqual([String(uid), String(same)].sort());
+    expect(await ids('uwStep=Not%20read%20yet')).toEqual([String(unread)]);
+    expect((await api().get('/api/v1/po-overview/shipments?uwDiffers=maybe').set('Cookie', admin.cookie)).status).toBe(400);
+    const opts = (await api().get('/api/v1/po-overview/filter-options').set('Cookie', admin.cookie).expect(200)).body.data as { uwStep: string[]; uwDiffers: string[] };
+    expect(opts.uwDiffers).toEqual(['Yes', 'No']);
+    expect(opts.uwStep).toContain('Dispatched');
   });
 
   it('the switch: anyone on PO Overview sees it; only admin / developer change it; OFF refuses Sync now', async () => {

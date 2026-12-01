@@ -2,7 +2,10 @@ import { In, IsNull, Not, SelectQueryBuilder } from 'typeorm';
 import { cached } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
 import { AppDataSource } from '../../config/data-source';
-import { D2C_REQUEST_STATE, NOT_ASSIGNED, NOT_ASSIGNED_DATE, NotAssignedDate, PO_GROUPS, PoGroup, STATUS_STAGE, STATUS_WHEN_EMPTY, TABLES } from '../../constants';
+import {
+  D2C_REQUEST_STATE, NOT_ASSIGNED, NOT_ASSIGNED_DATE, NotAssignedDate, PO_GROUPS, PoGroup, STATUS_STAGE, STATUS_WHEN_EMPTY, TABLES,
+  UNIWARE_NOT_FOUND, UNIWARE_UPLOADED_MISSING, UNIWARE_WAREHOUSE_LADDER, UW_FILTER, UW_STEP_OPTIONS,
+} from '../../constants';
 import {
   DetailsChannel,
   DetailsPurchaseOrder,
@@ -52,6 +55,9 @@ export interface PoOverviewFilters {
   dispatchDateTo?: string;
   appointmentDateFrom?: string;
   appointmentDateTo?: string;
+  /** Uniware (2026-12-01): Yes / No (UW_FILTER) and steps (UW_STEP_OPTIONS); missing = all. */
+  uwDiffers?: string[];
+  uwStep?: string[];
 }
 
 export interface Paging {
@@ -85,6 +91,33 @@ export const VISIBLE_SQL = (a: string) =>
   `((${a}.transferCode IS NULL AND (${a}.importedFrom IS NOT NULL OR EXISTS (SELECT 1 FROM ${TABLES.PO_UPLOADS} hu WHERE hu.po_uid = ${a}.uid AND hu.uniware_uploaded_at IS NOT NULL)))
     OR (${a}.transferCode IS NOT NULL AND ${a}.soState = '${D2C_REQUEST_STATE.CREATED}'))`;
 
+/**
+ * "The team's value differs from Uniware" in SQL, on alias po (2026-12-01): the SAME rule as uwFields in
+ * po-overview.service.ts (Warehouse status on Uniware's ladder but another step; dispatch date / invoice empty while
+ * Uniware has one). Change both together.
+ */
+const UW_LADDER_SQL = UNIWARE_WAREHOUSE_LADDER.map((s) => `'${s.replace(/'/g, "''")}'`).join(', ');
+const UW_TEAM_SQL = `COALESCE(NULLIF(TRIM(po.statusWarehouse), ''), '${UNIWARE_WAREHOUSE_LADDER[0]}')`;
+const UW_DIFFERS_SQL = `EXISTS (SELECT 1 FROM ${TABLES.PO_UNIWARE_STATE} us WHERE us.po_uid = po.uid AND (
+    (us.warehouse_step IS NOT NULL AND ${UW_TEAM_SQL} IN (${UW_LADDER_SQL}) AND ${UW_TEAM_SQL} <> us.warehouse_step)
+    OR (us.dispatch_date IS NOT NULL AND po.dispatchDate IS NULL)
+    OR (us.invoice_codes IS NOT NULL AND COALESCE(TRIM(po.invoiceChallanNumber), '') = '')))`;
+
+/** The Uniware filters (2026-12-01): Yes / No on differs, and the Uniware step / state. */
+const applyUniwareFilters = <T extends object>(qb: SelectQueryBuilder<T>, f: PoOverviewFilters) => {
+  const d = f.uwDiffers ?? [];
+  if (d.includes(UW_FILTER.YES) !== d.includes(UW_FILTER.NO)) qb.andWhere(d.includes(UW_FILTER.YES) ? UW_DIFFERS_SQL : `NOT ${UW_DIFFERS_SQL}`);
+  const st = f.uwStep ?? [];
+  if (!st.length) return;
+  const parts: string[] = [];
+  const steps = st.filter((s) => UW_FILTER.STEPS.includes(s));
+  if (steps.length) parts.push(`EXISTS (SELECT 1 FROM ${TABLES.PO_UNIWARE_STATE} us WHERE us.po_uid = po.uid AND us.warehouse_step IN (:...uwSteps))`);
+  if (st.includes(UW_FILTER.NOT_STARTED)) parts.push(`EXISTS (SELECT 1 FROM ${TABLES.PO_UNIWARE_STATE} us WHERE us.po_uid = po.uid AND us.warehouse_step IS NULL)`);
+  if (st.includes(UW_FILTER.NOT_IN_UNIWARE)) parts.push('po.uniwareStatus IN (:...uwNotIn)');
+  if (st.includes(UW_FILTER.NOT_READ)) parts.push(`(po.uniwareStatus IS NULL AND NOT EXISTS (SELECT 1 FROM ${TABLES.PO_UNIWARE_STATE} us WHERE us.po_uid = po.uid))`);
+  qb.andWhere(`(${parts.join(' OR ')})`, { uwSteps: steps, uwNotIn: [UNIWARE_NOT_FOUND, UNIWARE_UPLOADED_MISSING] });
+};
+
 /** The shipment filters on alias `po` (and `d` for a line-level brand when `lineAlias` is given). */
 const applyFilters = async <T extends object>(qb: SelectQueryBuilder<T>, f: PoOverviewFilters, lineAlias?: string): Promise<void> => {
   // Channel POs: only when their sale order CSV was marked uploaded into Uniware (user, 2026-10-19); the rest wait on
@@ -102,6 +135,7 @@ const applyFilters = async <T extends object>(qb: SelectQueryBuilder<T>, f: PoOv
   whereIn(qb, 'po.statusPlanning', f.statusPlanning, 'stPlanning');
   whereIn(qb, 'po.statusWarehouse', f.statusWarehouse, 'stWarehouse');
   whereIn(qb, 'po.statusLogistics', f.statusLogistics, 'stLogistics');
+  applyUniwareFilters(qb, f);
   // Facility and transporter by their master rows (links), not by the free text.
   // a transfer is also its RECEIVING warehouse's (2026-11-30: they need to see what comes in)
   whereIn(qb, 'po.facilityId', f.facility, 'facility', (p) => `(po.facilityId IN (SELECT id FROM ${TABLES.MASTER_FACILITIES} WHERE code IN (${p}))
@@ -273,6 +307,9 @@ export interface FilterOptions {
   transporter: string[];
   /** The value that picks empty fields in any list filter. */
   notAssigned: string;
+  /** Uniware filters (2026-12-01). */
+  uwDiffers: string[];
+  uwStep: string[];
 }
 
 const distinct = async (sql: string): Promise<string[]> =>
@@ -295,6 +332,8 @@ export const filterOptions = async (): Promise<FilterOptions> => {
     brand,
     channel,
     poGroup: [...PO_GROUPS],
+    uwDiffers: [UW_FILTER.YES, UW_FILTER.NO],
+    uwStep: [...UW_STEP_OPTIONS],
     facility: facilities.map((x) => x.code),
     location,
     statusPlanning: ofStage(STATUS_STAGE.PLANNING),

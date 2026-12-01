@@ -15,6 +15,8 @@ import {
   PO_OVERVIEW_ROUTES,
   PO_REVIEW_REMARK_MAX,
   UPLOAD_ID_PATTERN,
+  UW_FILTER,
+  UW_STEP_OPTIONS,
 } from '../constants';
 import { poSyncStatus, readPoSyncSettings, setPoSyncEnabled, startPoSync } from '../modules/po-uniware-sync/sync.service';
 import { USER_ADMIN_ROLES } from '../constants/users';
@@ -103,6 +105,15 @@ const parseQuery = (req: Request): { filters: PoOverviewFilters; paging: Paging 
   if (poGroup.some((g) => !(PO_GROUPS as readonly string[]).includes(g))) {
     problems.push({ field: Q.PO_GROUP, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: errorMessage(ERROR_CODES.FIELD_NOT_ONE_OF, Q.PO_GROUP, PO_GROUPS.join(', ')) });
   }
+  // Uniware filters (2026-12-01): only the offered values
+  const uwDiffers = list(Q.UW_DIFFERS);
+  if (uwDiffers.some((v) => v !== UW_FILTER.YES && v !== UW_FILTER.NO)) {
+    problems.push({ field: Q.UW_DIFFERS, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: errorMessage(ERROR_CODES.FIELD_NOT_ONE_OF, Q.UW_DIFFERS, `${UW_FILTER.YES}, ${UW_FILTER.NO}`) });
+  }
+  const uwStep = list(Q.UW_STEP);
+  if (uwStep.some((v) => !UW_STEP_OPTIONS.includes(v))) {
+    problems.push({ field: Q.UW_STEP, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: errorMessage(ERROR_CODES.FIELD_NOT_ONE_OF, Q.UW_STEP, UW_STEP_OPTIONS.join(', ')) });
+  }
   const [poDateFrom, poDateTo] = dayRange(Q.PO_DATE_FROM, Q.PO_DATE_TO);
   const [workingDateFrom, workingDateTo] = dayRange(Q.WORKING_DATE_FROM, Q.WORKING_DATE_TO);
   const [dispatchDateFrom, dispatchDateTo] = dayRange(Q.DISPATCH_DATE_FROM, Q.DISPATCH_DATE_TO);
@@ -134,6 +145,8 @@ const parseQuery = (req: Request): { filters: PoOverviewFilters; paging: Paging 
       dispatchDateTo,
       appointmentDateFrom,
       appointmentDateTo,
+      uwDiffers,
+      uwStep,
     },
     paging,
   };
