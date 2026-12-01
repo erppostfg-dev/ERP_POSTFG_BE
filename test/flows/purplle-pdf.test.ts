@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHANNEL_MASTER_IDS, CHANNELS } from '../../src/constants';
+import { CHANNEL_MASTER_IDS, CHANNELS, ERROR_CODES } from '../../src/constants';
+import { detectChannel } from '../../src/modules/ocr/channel-detector';
 import { purplleHandler } from '../../src/modules/po-processing/channels/purplle/purplle.handler';
 import type { ProcessedPo } from '../../src/modules/po-processing/common/processed-po';
 import type { RawOcr } from '../../src/modules/po-processing/common/raw-reader';
@@ -164,6 +165,41 @@ describe('Purplle PO PDF -> processed.json (purplle-pdf.ts)', () => {
     ]);
     expect(v.issues).toEqual([]);
     expect((await validate(await process(SGST_PDF))).issues).toEqual([]);
+  });
+});
+
+describe('email intake (2026-12-01): the "MANASH PO" PDF emails are Purplle POs; the summary stays', () => {
+  const po = (r: ReturnType<typeof detectChannel>, subject: string) =>
+    ('config' in r ? subject.match(r.config.poNumber ?? /$^/)?.[1] : undefined);
+
+  it('a buyer\'s "MANASH PO <no> Dt dd/mm/yyyy" with its PO_<no>.PDF = Purplle, PO number from the subject', () => {
+    for (const from of ['amol.bhosale@purplle.com', 'mohsin.s@purplle.com', 'Jaya.Gupta@purplle.com']) {
+      const subject = 'MANASH PO 4300133672 Dt 13/11/2026';
+      const r = detectChannel({ from, subject, files: ['PO_4300133672.PDF'] });
+      expect('config' in r && r.config.channel).toBe(CHANNELS.PURPLLE);
+      expect(po(r, subject)).toBe('4300133672');
+    }
+  });
+
+  it('the daily summary is still Purplle (no PO number in its subject); its other mails and replies are not POs', () => {
+    const summary = detectChannel({ from: 'IT0002@purplle.com', subject: 'Purplle PEP TECHNOLOGIES PRIVATE  Dt 27/11/26', files: ['EXECL_ATTACHED.XLS'] });
+    expect('config' in summary && summary.config.channel).toBe(CHANNELS.PURPLLE);
+    expect(po(summary, 'Purplle PEP TECHNOLOGIES PRIVATE  Dt 27/11/26')).toBeUndefined();
+    for (const [from, subject] of [
+      ['IT0002@purplle.com', 'Purplle OPN PO Pep Technologies Pri Dt 30/11/26'],
+      ['IT0002@purplle.com', 'Purplle GRN PEP TECHNOLOGIES PRIVATE  Dt 30/11/26'],
+      ['IT0002@purplle.com', 'Purplle RTV DN for RTV PO 4600062598'],
+      ['amol.bhosale@purplle.com', 'Re: MANASH PO 4300133672 Dt 13/11/2026'],
+      ['amol.bhosale@purplle.com', 'Re: SAP PO ID 4300133672 Received [m caffeine]'],
+    ]) {
+      const r = detectChannel({ from, subject, files: ['x.pdf'] });
+      expect('code' in r && r.code, subject).toBe(ERROR_CODES.NOT_PO_SUBJECT);
+    }
+  });
+
+  it('a "MANASH PO" email without a PDF is not a PO (nothing to read)', () => {
+    const r = detectChannel({ from: 'amol.bhosale@purplle.com', subject: 'MANASH PO 4300133672 Dt 13/11/2026', files: ['image.png'] });
+    expect('code' in r && r.code).toBe(ERROR_CODES.NOT_PO_NO_FILES);
   });
 });
 

@@ -165,15 +165,20 @@ export const channelConfigs: ChannelConfig[] = [
     // (one row per PO line, 14 columns, trailing NUL bytes) -> sheet pipeline (the OCR's "purplle" entry takes a sheet or a PDF).
     // The same sender also sends "Purplle OPN PO … Dt …" (a list of OPEN POs, same EXECL_ATTACHED.XLS), "Purplle GRN … Dt …"
     // and "Purplle RTV DN for RTV PO …": none of them is a new PO.
-    // Purplle's PO PDF (2026-11-06, Manual Upload only, user): "PO_<number>.PDF", one PO each, mailed one per PO by its
-    // buyer ("MANASH PO <number> Dt dd/mm/yyyy") 4-8 h BEFORE the summary (~22:10 IST). Those mails stay out of the
-    // intake (the Gmail filter takes only the summary): a person uploads the PDFs when the summary is late. The OCR's
-    // "purplle" entry reads a PDF with its header_notes / line_notes; a summary PO already in POST_FG is left out.
+    // Purplle's PO PDF: "PO_<number>.PDF", one PO each, mailed one per PO by its buyer (any @purplle.com person;
+    // 30 days to 1 Dec: 79 of 79 from amol.bhosale / mohsin.s / jaya.gupta) with the subject "MANASH PO <number> Dt
+    // dd/mm/yyyy" (MANASH = Purplle's company), 4-6 h BEFORE the summary (~22:10 IST).
+    // 2026-12-01 (user): the PDF emails are the MAIN source (Gmail filter: from @purplle.com, subject "MANASH PO", has a
+    // PDF -> Po-Intake); the summary stays as the safety net: its POs already in POST_FG (from their PDF) are left out
+    // (skipKnownPos), a PO without its PDF is still made from the summary. A PDF email's PO number is in its subject, so
+    // a PO already in POST_FG is not read again (no OCR). Replies ("Re: SAP PO ...", "Re: MANASH PO ...") are not POs.
+    // The OCR's "purplle" entry reads a PDF with its header_notes / line_notes (as Manual Upload since 2026-11-06).
     channel: CHANNELS.PURPLLE,
     ocrChannel: OCR_CHANNELS[CHANNELS.PURPLLE],
-    senders: ['it0002@purplle.com'],
-    subject: /^Purplle (?!OPN PO\b|GRN\b|RTV\b).+ Dt \d{2}\/\d{2}\/\d{2}$/i,
-    // No PO number in the subject (one email = all POs of the day): the folder is <date>_<id>.
+    senders: ['it0002@purplle.com', '@purplle.com'],
+    subject: /^(?:Purplle (?!OPN PO\b|GRN\b|RTV\b).+ Dt \d{2}\/\d{2}\/\d{2}|MANASH PO \d{10} Dt \d{2}\/\d{2}\/\d{4})$/i,
+    // The PDF email: the PO number in the subject. The summary has none (one email = all POs of the day): <date>_<id>.
+    poNumber: /^MANASH PO (\d{10})\b/i,
     domains: ['purplle.com'],
     files: { pdf: /\.pdf$/i, sheet: /\.(xlsx?|csv|tsv|txt)$/i },
     either: true,
