@@ -1,4 +1,4 @@
-import { STOCK_FORMULAS, type StockFormulaParts } from '../../../constants';
+import { STOCK_FORMULAS, UNSYNCED_COLUMN, type StockFormulaParts } from '../../../constants';
 import { Context, fmtInt } from '../context';
 import {
   canonValues, Col, fillna, Frame, keyOf, mapWith, pyStr, roundHalfEven, stripped, stripText as s, sum, toNumber, toNumeric, unquoted,
@@ -129,7 +129,15 @@ const marketplaceSoh = async (ctx: Context, skuMap: Map<string, string>, drop: S
   return out;
 };
 
-const facilitySoh = (ctx: Context, ex: Frame): Part[] => {
+/** Stock Type of the unsynced (quarantined) rows: kept apart from SOH + in transit (df_unsynced_inventory). */
+export const UNSYNCED_STOCK_TYPE = 'Unsynced';
+
+/**
+ * Each counted facility's rows of the Inventory Snapshot: SOH by the facility's formula, or (unsynced) its Unsynced
+ * Inventory alone - the quarantined stock the total leaves out (user, 2026-12-02).
+ */
+const facilitySoh = (ctx: Context, ex: Frame, unsynced = false): Part[] => {
+  const uns = numCol(ex, UNSYNCED_COLUMN);
   const inv = numCol(ex, 'Inventory');
   const putw = numCol(ex, 'Putaway Pending');
   const opur = numCol(ex, 'Open Purchase');
@@ -153,18 +161,19 @@ const facilitySoh = (ctx: Context, ex: Frame): Part[] => {
       if (st) parts.set(f.toLowerCase(), STOCK_FORMULAS[st.formula].parts);
     }
     if (!parts.size) {
+      if (unsynced) continue;
       ctx.warn(`stock bucket ${group} has no units formula: ${facs.join(', ')} not counted`);
       continue;
     }
     const idx = facl.flatMap((f, i) => (parts.has(f) ? [i] : []));
     const seen = new Set(idx.map((i) => facl[i]));
-    for (const f of parts.keys()) if (!seen.has(f)) ctx.log(`  ${group}: no stock rows for ${facs.find((x) => x.toLowerCase() === f)} in the Inventory Snapshot`);
+    if (!unsynced) for (const f of parts.keys()) if (!seen.has(f)) ctx.log(`  ${group}: no stock rows for ${facs.find((x) => x.toLowerCase() === f)} in the Inventory Snapshot`);
     if (!idx.length) continue;
     const sub = ex.take(idx);
     const g = Frame.from({
       'Channel SKU Code': s(sub.get('Item SkuCode')), 'SKU Code': s(sub.get('Item SkuCode')), 'SKU Name': s(sub.get('Item Type Name')),
-      'Fulfilment Centre': sub.get('_fac'), 'Channel Name': group, 'Channel type': ctype, 'Stock Type': 'SOH',
-      'Final Units': idx.map((i) => unitsOf(parts.get(facl[i]) as StockFormulaParts, i)),
+      'Fulfilment Centre': sub.get('_fac'), 'Channel Name': group, 'Channel type': ctype, 'Stock Type': unsynced ? UNSYNCED_STOCK_TYPE : 'SOH',
+      'Final Units': idx.map((i) => (unsynced ? uns[i] : unitsOf(parts.get(facl[i]) as StockFormulaParts, i))),
     }, idx.length);
     out.push({ frame: g, skuMissing: none(g.length), facMissing: none(g.length) });
   }
@@ -258,6 +267,24 @@ export const run = async (ctx: Context): Promise<void> => {
   const cur = aggregate(soh);
   ctx.set('df_current_inventory', cur);
   ctx.log(`current inventory: ${fmtInt(cur.length)} rows, ${fmtInt(sum(cur.get('Final Units')))} units`);
+
+  // unsynced (quarantined) stock: the same facilities, names and locations, never in the totals (2026-12-02); only
+  // when the snapshot has the column (UNSYNCED_EXPORT_ID asked for, or a hand upload carrying it)
+  if (ex.has(UNSYNCED_COLUMN)) {
+    let un = Frame.concat(facilitySoh(ctx, ex, true).map((p) => p.frame));
+    if (un.length) {
+      un = un.set(ENTITY.COLUMN, s(un.get('Fulfilment Centre')).map(entityOfFacility));
+      un = un.set('Final Location', resolve(un.get('Channel Name'), un.get('Fulfilment Centre'))[0]);
+      un = aggregate(canonicalise(applyFcOverride(un)));
+      un = un.filter(un.get('Final Units').map((u) => u !== 0));
+    } else {
+      un = Frame.empty(OUT_COLS);
+    }
+    ctx.set('df_unsynced_inventory', un);
+    ctx.log(`unsynced inventory: ${fmtInt(un.length)} rows, ${fmtInt(sum(un.get('Final Units')))} units (not in the totals)`);
+  } else {
+    ctx.log(`unsynced inventory: the Inventory Snapshot has no ${UNSYNCED_COLUMN} column - no unsynced table`);
+  }
 
   // ---- in-transit side
   let combIt = ctx.get('df_combined_intransit');

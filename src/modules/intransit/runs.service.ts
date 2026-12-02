@@ -1000,7 +1000,8 @@ const execute = async (id: string): Promise<void> => {
         sheetRows: result.sheetRows,
         reportPath,
         result: {
-          comboCheck: result.comboCheck ?? null, inputsUsed, fetched, warnings, whSummary: result.whSummary ?? [], skuFills: result.skuFills?.length ?? 0,
+          comboCheck: result.comboCheck ?? null, inputsUsed, fetched, warnings, whSummary: result.whSummary ?? [],
+          ...(result.whSummaryUnsynced ? { whSummaryUnsynced: result.whSummaryUnsynced } : {}), skuFills: result.skuFills?.length ?? 0,
           ...(snap ? { inputs: snap.inputsUsed, template: snap.template, files } : {}),
         } as unknown as QueryDeepPartialEntity<IntransitRun>['result'],
       });

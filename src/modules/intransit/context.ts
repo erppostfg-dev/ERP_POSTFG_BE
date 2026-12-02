@@ -76,6 +76,8 @@ export class Context {
   readonly timings: Record<string, number> = {};
   /** The mail's WH table (stages/wh-summary.ts), kept with the run. */
   whSummary?: WhSummaryRow[];
+  /** The same table of the unsynced (quarantined) stock, when the snapshot carries it (2026-12-02). */
+  whSummaryUnsynced?: WhSummaryRow[];
   /** Things a person should see about this build (shown with the run, e.g. an optional input with no copy). */
   readonly warnings: string[] = [];
   lookups?: Lookups;

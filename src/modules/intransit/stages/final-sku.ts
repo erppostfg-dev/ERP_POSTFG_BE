@@ -212,6 +212,32 @@ const buildFinalSheet35 = (s35: Frame): Frame => {
   return Frame.fromRows([...pivotKey, ...ctCols, 'Total Final Units'], data).sortValues(['Total Final Units'], false);
 };
 
+/**
+ * The unsynced (quarantined) stock as Sheet35 rows (2026-12-02): through the same Final SKU / Split1 / Split2 / Sheet35
+ * steps as the stock; a blank MRP / COGS takes the stock's Sheet35 value of the same SKU (filled there from the product
+ * master / Uniware), so both WH tables price a SKU alike.
+ */
+const unsyncedSheet35 = async (ctx: Context, un: Frame, fmap: Map<string, string>, sp1: Frame, sp2: Frame, master: Frame, notConsider: Set<string>, s35: Frame): Promise<Frame> => {
+  const [withFinal] = addFinalSku(un, fmap, [], 'Channel SKU Code', 'SKU Code', 'Unsynced');
+  const u1 = buildSplit(withFinal.set('Final Units', units0(withFinal.get('Final Units'))), 'Final SKU Code', sp1, 'Split1 SKU', notConsider);
+  const u2 = buildSplit(u1, 'Split1 SKU', sp2, 'Split2 SKU', notConsider);
+  let out = await buildSheet35(ctx, u2, master, notConsider);
+  if (!out.length) return out;
+  const price = new Map<string, [Cell, Cell]>();
+  const key = lowerAll(stripped(s35.get('Split2 SKU')));
+  const [mrp, cogs] = ['MRP', 'COGS (With TAX)'].map((c) => (s35.has(c) ? s35.get(c) : []));
+  key.forEach((k, i) => {
+    if (!price.has(k) && String(mrp[i] ?? '').trim() !== '') price.set(k, [mrp[i], cogs[i] ?? '']);
+  });
+  const uk = lowerAll(stripped(out.get('Split2 SKU')));
+  for (const [c, j] of [['MRP', 0], ['COGS (With TAX)', 1]] as const) {
+    if (!out.has(c)) continue;
+    const blank = out.get(c).map((v) => String(v ?? '').trim() === '');
+    out = out.setWhere(blank, c, uk.map((k) => price.get(k)?.[j] ?? ''));
+  }
+  return out;
+};
+
 /** SKUs (Consider? = Yes) in src with no entry in the next reference file. */
 const buildGap = (src: Frame, skuCol: string, knownKeys: Set<Cell>, extraCols: string[] = []): Frame => {
   const k = lowerAll(stripped(src.get(skuCol)));
@@ -308,6 +334,11 @@ export const run = async (ctx: Context): Promise<void> => {
   ctx.set('df_sheet35', s35);
   ctx.set('df_final_sheet35', buildFinalSheet35(s35));
   ctx.log(`splits: Split1 ${fmtInt(split1.length)} | Split2 ${fmtInt(split2.length)} | Sheet35 ${fmtInt(s35.length)} rows`);
+  if (ctx.frames.has('df_unsynced_inventory')) {
+    const un = await unsyncedSheet35(ctx, ctx.get('df_unsynced_inventory'), fmap, sp1, sp2, master, notConsider, s35);
+    ctx.set('df_sheet35_unsynced', un);
+    ctx.log(`  unsynced: Sheet35 ${fmtInt(un.length)} rows`);
+  }
 
   const combGap = comb.set('Consider?', markConsider(comb, ['Final SKU Code', 'SKU Code'], notConsider));
   ctx.set('df_gap_split1', buildGap(combGap, 'Final SKU Code', new Set(sp1.get('_joinkey')), ['SKU Name']).rename({ 'Final SKU Code': 'SKU Code' }));
