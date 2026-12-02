@@ -477,12 +477,6 @@ export const BULK_ORDERS_TEAM = {
  *   - The (optional) Verify panel's "Send back" undoes a wrong one: that sale order cancelled (kept, Inactive), the order
  *     approved again.
  */
-/**
- * Bulk types whose sale order needs the Uniware customer code (user 2026-12-02: "only Institutional needs it; Marketing and
- * Head office don't"). The others may leave it empty: the Uniware CSV's Customer Code cell is then empty.
- */
-export const BULK_CUSTOMER_CODE_REQUIRED: readonly BulkOrderType[] = [BULK_ORDER_TYPE.INSTITUTIONAL];
-
 /** The <type> of a bulk order's sale order code (user 2026-12-02): erp_ins_ / erp_mkt_ / erp_oth_ (constants/sale-order.ts). */
 export const BULK_SALE_ORDER_TYPE: Record<BulkOrderType, SaleOrderType> = {
   [BULK_ORDER_TYPE.INSTITUTIONAL]: SALE_ORDER_TYPE.INSTITUTIONAL,
@@ -532,6 +526,11 @@ export const BULK_SALE = {
   WAREHOUSE_TYPES: ['MWH', 'D2C'] as readonly string[],
   /** process-options `group` of a warehouse. */
   GROUP: { MOTHER: 'mother', CHILD: 'child' },
+  /**
+   * 2026-12-02 (user): the warehouse decides the sale order. Mother = B2B: the Uniware customer code is required (Uniware
+   * takes the address from that customer); child = no customer code needed (Create in Uniware sends the order's address).
+   */
+  CODE_FOR_MOTHER: 'Required for a mother warehouse (B2B sale order): type the Uniware customer code of this address',
 } as const;
 
 /** Institutional requester details (portal; user 2026-11-12: "name and all details are from the requester only"). */
@@ -625,4 +624,6 @@ export const BULK_BODY = {
   FACILITY: 'facilityCode',
   UNIWARE_CHANNEL: 'uniwareChannel',
   CUSTOMER_CODE: 'customerCode',
+  /** 2026-12-02: true = save this customer code for the address although it already has another one. */
+  REPLACE_CODE: 'replaceCode',
 } as const;

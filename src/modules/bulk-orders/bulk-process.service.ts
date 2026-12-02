@@ -6,7 +6,6 @@ import {
   BULK_EVENT,
   BULK_ORDER_STATUS,
   BULK_ORDERS,
-  BULK_CUSTOMER_CODE_REQUIRED,
   BULK_SALE,
   BULK_SALE_ORDER_TYPE,
   BULK_DOCS,
@@ -130,6 +129,19 @@ const SHIP_FROM_WHERE = { isActive: true, intransitType: In([...BULK_SALE.WAREHO
 const groupOf = (f: Pick<MasterFacility, 'intransitType' | 'parentFacilityId'>) =>
   f.intransitType === BULK_SALE.MOTHER_TYPE && f.parentFacilityId === null ? BULK_SALE.GROUP.MOTHER : BULK_SALE.GROUP.CHILD;
 
+/** Is this warehouse a mother (B2B sale order: customer code, no address)? Create in Uniware asks it per bulk PO. */
+export const isMotherWarehouse = async (code: string): Promise<boolean> => {
+  const f = await AppDataSource.getRepository(MasterFacility).findOne({ select: { id: true, intransitType: true, parentFacilityId: true }, where: { code } });
+  return !!f && groupOf(f) === BULK_SALE.GROUP.MOTHER;
+};
+
+/** The order's saved address rows (same type + delivery address), newest first. */
+const bookRowsFor = (o: Pick<BulkOrder, 'orderType' | 'pincode' | 'addressLine'>) =>
+  AppDataSource.getRepository(BulkCustomer).find({
+    select: { id: true, customerCode: true, usedCount: true },
+    where: { orderType: o.orderType, addressKey: addressKey(o.pincode, o.addressLine) }, order: { updatedAt: 'DESC' }, take: 20,
+  });
+
 /**
  * What the Process panel needs: the warehouses, each with its `group` (mother / child: the panel shows them in two
  * groups, user 2026-11-25) and parentCode (its mother's code when it has one), + matching saved customers + the
@@ -248,25 +260,25 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
   const c = new Checker();
   const facilityCode = c.text(body[F.FACILITY], F.FACILITY, BULK_SALE.CODE_MAX);
   const uniwareChannel = c.text(body[F.UNIWARE_CHANNEL], F.UNIWARE_CHANNEL, BULK_SALE.CODE_MAX);
-  // the Uniware customer code: only Institutional needs it (BULK_CUSTOMER_CODE_REQUIRED, 2026-12-02); else may be empty
   const customerCode = c.text(body[F.CUSTOMER_CODE], F.CUSTOMER_CODE, BULK_SALE.CODE_MAX, false) || null;
-  // the order's type decides the customer code, reported with the other fields in one answer (unknown id = 404 below)
-  const peek = isId(id) ? await AppDataSource.getRepository(BulkOrder).findOne({ where: { id }, select: { id: true, orderType: true } }) : null;
-  if (!customerCode && peek && BULK_CUSTOMER_CODE_REQUIRED.includes(peek.orderType as BulkOrderType)) {
-    c.add(F.CUSTOMER_CODE, errorMessage(ERROR_CODES.FIELD_REQUIRED, F.CUSTOMER_CODE));
-  }
+  const replaceCode = body[F.REPLACE_CODE] === true;
+  // a mother or child warehouse (MWH / D2C, 2026-11-25), exactly as the facility master spells it (case matters)
+  const facility = facilityCode
+    ? await AppDataSource.getRepository(MasterFacility).findOne({ select: { id: true, code: true, intransitType: true, parentFacilityId: true }, where: { code: facilityCode, ...SHIP_FROM_WHERE } })
+    : null;
+  if (facilityCode && !facility) c.add(F.FACILITY, `${facilityCode} is not an active mother or child warehouse in the facility master (bulk orders ship from MWH / D2C warehouses)`);
+  // 2026-12-02 (user): the warehouse decides the sale order: mother = B2B, customer code required; child = not needed
+  if (facility && !customerCode && groupOf(facility) === BULK_SALE.GROUP.MOTHER) c.add(F.CUSTOMER_CODE, BULK_SALE.CODE_FOR_MOTHER);
   c.fail();
   const first = await loadOrder(id);
   if (!BULK_SALE.TYPES.includes(first.orderType as BulkOrderType)) throw appError(ERROR_CODES.BULK_PROCESS_TYPE_LATER, first.orderType);
   if (!BULK_PROCESSABLE_STATUSES.includes(first.status)) throw appError(ERROR_CODES.BULK_ORDER_NOT_APPROVED, first.poNumber, first.status);
-  // the warehouse exactly as the facility master spells it (case matters: main vs child warehouse)
-  // a mother or child warehouse (MWH / D2C, 2026-11-25), exactly as the facility master spells it
-  const facility = await AppDataSource.getRepository(MasterFacility).findOne({ select: { id: true, code: true }, where: { code: facilityCode, ...SHIP_FROM_WHERE } });
-  if (!facility) {
-    c.add(F.FACILITY, `${facilityCode} is not an active mother or child warehouse in the facility master (bulk orders ship from MWH / D2C warehouses)`);
-    c.fail();
-  }
   const type = first.orderType as BulkOrderType;
+  // one Uniware customer code per saved address (user 2026-12-02: "no duplicate customer codes"): another code only when
+  // the person confirms (replaceCode); the newest saved row with a code is the address's code
+  const book = BULK_SALE.CUSTOMER_BOOK_TYPES.includes(type) ? await bookRowsFor(first) : [];
+  const savedCode = book.find((b) => !!b.customerCode)?.customerCode ?? null;
+  if (customerCode && savedCode && !replaceCode && savedCode.toLowerCase() !== customerCode.toLowerCase()) throw appError(ERROR_CODES.BULK_CUSTOMER_CODE_DIFFERS, savedCode);
   const approvedLines = await AppDataSource.getRepository(BulkOrderLine).find({ where: { orderId: String(first.id) }, order: { lineNo: 'ASC' } });
   const lines = atFixedPrice(type, approvedLines);
   const repriced = lines.filter((l, k) => l.unitPrice !== approvedLines[k].unitPrice || l.discountPct !== approvedLines[k].discountPct);
@@ -305,19 +317,20 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
     await details.save(rows.details.map((d) => details.create({ ...d, shipmentOrderId: master.uid })));
     await m.getRepository(ShipmentLog).insert({ shipmentUid: poUid, userId: actor.id, action: SHIPMENT_LOG_ACTION.CREATED, source: SHIPMENT_LOG_SOURCE.REVIEW, remark: code });
 
-    // customer book = address book (both types, 2026-11-13): the same type + delivery address + channel + code -> one
-    // more use (shown again if it was hidden); else a new row. Nothing is overwritten: a new code for an address = a new row.
+    // address book (2026-12-02, user: "store every address; new customer code = store it, otherwise auto fill"): EVERY
+    // processed order's delivery address is kept, ONE row per type + address: the same address = that row (one more use,
+    // shown again if hidden), its code kept when none is typed, replaced only after the person confirmed (checked above);
+    // a new address = a new row, with or without a code.
     const name = o.institutionName ?? o.receiverName;
     let customerId: string | null = null;
-    // no customer code (Marketing / Head office may leave it empty) = nothing to remember for that address
-    if (BULK_SALE.CUSTOMER_BOOK_TYPES.includes(type) && customerCode) {
+    if (BULK_SALE.CUSTOMER_BOOK_TYPES.includes(type)) {
       const customers = m.getRepository(BulkCustomer);
       const key = addressKey(o.pincode, o.addressLine);
-      // MySQL compares channel / code without case, as Uniware codes are typed
-      const same = await customers.findOne({ select: { id: true, usedCount: true }, where: { orderType: type, addressKey: key, uniwareChannel, customerCode } });
+      // MySQL compares codes without case, as Uniware codes are typed
+      const same = (customerCode && book.find((b) => b.customerCode?.toLowerCase() === customerCode.toLowerCase())) || book[0];
       const cust = {
         orderType: type, name, gstin: o.gstin, addressLine: o.billingAddressLine ?? o.addressLine, city: o.billingCity ?? o.city, state: o.billingState ?? o.state,
-        pincode: o.billingPincode ?? o.pincode, phone: o.receiverPhone, email: o.contactEmail, uniwareChannel, customerCode,
+        pincode: o.billingPincode ?? o.pincode, phone: o.receiverPhone, email: o.contactEmail, uniwareChannel, customerCode: customerCode ?? same?.customerCode ?? null,
         receiverName: o.receiverName, shipAddressLine: o.addressLine, shipCity: o.city, shipState: o.state, shipPincode: o.pincode, addressKey: key,
         lastOrderId: String(o.id), updatedBy: actor.id, updatedAt: now, hiddenAt: null, hiddenBy: null,
       };

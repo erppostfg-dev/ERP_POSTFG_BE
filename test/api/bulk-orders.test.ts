@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BulkCustomerAddresses1795300000000 } from '../../src/migrations/1795300000000-BulkCustomerAddresses';
 import { BulkOrderFields1795800000000 } from '../../src/migrations/1795800000000-BulkOrderFields';
 import { BulkTypeChannels1797900000000 } from '../../src/migrations/1797900000000-BulkTypeChannels';
+import { BulkCustomerCodeOptional1798000000000 } from '../../src/migrations/1798000000000-BulkCustomerCodeOptional';
 import { loadBulkSkus } from '../../src/modules/bulk-orders/bulk-skus-load';
 import { BulkOrderBrand1795900000000 } from '../../src/migrations/1795900000000-BulkOrderBrand';
 import { BulkOrderReceivers1796200000000 } from '../../src/migrations/1796200000000-BulkOrderReceivers';
@@ -596,7 +597,9 @@ describe('bulk orders step 3b: Institutional requester details + our team create
     await processIt(viewer, i.id).expect(403);
     await api().get(`${T}/${i.id}/process-options`).set('Cookie', viewer.cookie).expect(403);
     for (const portal of [inst, approver]) await processIt(portal, i.id).expect(403);
-    expect(fields(await processIt(opsExec, i.id, {}).expect(400)).sort()).toEqual(['customerCode', 'facilityCode', 'uniwareChannel']);
+    expect(fields(await processIt(opsExec, i.id, {}).expect(400)).sort()).toEqual(['facilityCode', 'uniwareChannel']);
+    // 2026-12-02: a mother warehouse = B2B: the customer code is required
+    expect(fields(await processIt(opsExec, i.id, { ...SALE, customerCode: '' }).expect(400))).toEqual(['customerCode']);
     expect(fields(await processIt(opsExec, i.id, { ...SALE, facilityCode: 'OLD_WH' }).expect(400))).toEqual(['facilityCode']);
     expect(fields(await processIt(opsExec, i.id, { ...SALE, facilityCode: 'mum_warehouse2' }).expect(400))).toEqual(['facilityCode']); // case = another warehouse
     const opts = (await api().get(`${T}/${i.id}/process-options`).set('Cookie', opsExec.cookie).expect(200)).body.data;
@@ -669,18 +672,39 @@ describe('bulk orders step 3b: Institutional requester details + our team create
     expect((await optsOf(m.id)).customers).toEqual([]);
   });
 
-  it('nothing is overwritten: same address + same code = one more use; a NEW code for the address = a new row, newest first', async () => {
+  it('one customer code per address (2026-12-02): same code = one more use; another code = 409 until confirmed, then the same row', async () => {
     await processIt(opsExec, (await approvedInst()).id).expect(200);
     await processIt(opsExec, (await approvedInst({ receiverName: 'Asha' })).id).expect(200); // same address + code
     expect(await rows('SELECT used_count, customer_code FROM bulk_customers')).toEqual([{ used_count: 2, customer_code: 'CUST_SUNRISE_01' }]);
-    await processIt(opsExec, (await approvedInst()).id, { ...SALE, customerCode: 'CUST_SUNRISE_02' }).expect(200);
-    expect(await rows('SELECT used_count, customer_code FROM bulk_customers ORDER BY id')).toEqual([
-      { used_count: 2, customer_code: 'CUST_SUNRISE_01' }, { used_count: 1, customer_code: 'CUST_SUNRISE_02' }]);
+    // another code for the same address: refused (nothing made) until the person confirms
+    const other = await approvedInst();
+    const refused = await processIt(opsExec, other.id, { ...SALE, customerCode: 'CUST_SUNRISE_02' }).expect(409);
+    expect(refused.body.error.code).toBe('BULK_CUSTOMER_CODE_DIFFERS');
+    expect(refused.body.error.message).toContain('CUST_SUNRISE_01');
+    expect((await asTeam(other.id)).status).toBe('approved');
+    await processIt(opsExec, other.id, { ...SALE, customerCode: 'CUST_SUNRISE_02', replaceCode: true }).expect(200);
+    // still ONE row for the address, now with the new code
+    expect(await rows('SELECT used_count, customer_code FROM bulk_customers')).toEqual([{ used_count: 3, customer_code: 'CUST_SUNRISE_02' }]);
     const next = await approvedInst();
-    expect((await optsOf(next.id)).customers.map((x) => [x.customerCode, x.matchedBy])).toEqual([['CUST_SUNRISE_02', 'address'], ['CUST_SUNRISE_01', 'address']]);
+    expect((await optsOf(next.id)).customers.map((x) => [x.customerCode, x.matchedBy])).toEqual([['CUST_SUNRISE_02', 'address']]);
     const [ord] = await rows<{ customer_id: string }>('SELECT customer_id FROM bulk_orders WHERE customer_code = ? ORDER BY id DESC LIMIT 1', ['CUST_SUNRISE_02']);
     const [row] = await rows<{ id: string }>('SELECT id FROM bulk_customers WHERE customer_code = ?', ['CUST_SUNRISE_02']);
     expect(String(ord.customer_id)).toBe(String(row.id));
+  });
+
+  it('every address is saved (2026-12-02): a child warehouse order without a code is kept; the code typed later fills it; left empty = kept', async () => {
+    await insert('master_facilities', { code: 'HYP_CHILD', name: 'D2C child', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'D2C', source: 'manual', uniware_export: 0 });
+    // child warehouse: no customer code needed, the address is still saved (no code yet)
+    await processIt(opsExec, (await approvedInst()).id, { ...SALE, facilityCode: 'HYP_CHILD', customerCode: '' }).expect(200);
+    expect(await rows('SELECT used_count, customer_code FROM bulk_customers')).toEqual([{ used_count: 1, customer_code: null }]);
+    const next = await approvedInst();
+    expect((await optsOf(next.id)).customers.map((x) => [x.customerCode, x.matchedBy])).toEqual([[null, 'address']]);
+    // a mother warehouse order types the code: the same row gets it (no 409: the address had none)
+    await processIt(opsExec, next.id).expect(200);
+    expect(await rows('SELECT used_count, customer_code FROM bulk_customers')).toEqual([{ used_count: 2, customer_code: 'CUST_SUNRISE_01' }]);
+    // a child order without a code later keeps the saved code
+    await processIt(opsExec, (await approvedInst()).id, { ...SALE, facilityCode: 'HYP_CHILD', customerCode: '' }).expect(200);
+    expect(await rows('SELECT used_count, customer_code FROM bulk_customers')).toEqual([{ used_count: 3, customer_code: 'CUST_SUNRISE_01' }]);
   });
 
   it("Don't suggest again: editors only, hidden (never deleted), shown again when that code is typed for the address again", async () => {
@@ -1952,25 +1976,43 @@ describe('bulk orders 2026-12-02: codes, customer code, units filter, Head offic
     await insert('master_facilities', { code: WH, name: 'Bhiwandi', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'MWH', source: 'manual', uniware_export: 0 });
   });
 
-  it('Marketing / Head office: no customer code needed (CSV cell empty, nothing in the address book); codes erp_mkt_ / erp_oth_', async () => {
+  it('child warehouse: no customer code needed (CSV cell empty, the address saved without a code); codes erp_mkt_ / erp_oth_', async () => {
+    await insert('master_facilities', { code: 'HYP_CHILD', name: 'D2C child', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'D2C', source: 'manual', uniware_export: 0 });
     const m = await approved(mkt, {});
-    const done = (await processIt(m.id, { facilityCode: WH, uniwareChannel: 'Marketing' }).expect(200)).body.data;
+    const done = (await processIt(m.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing' }).expect(200)).body.data;
     expect(done.saleOrder).toMatchObject({ uniwareChannel: 'Marketing', customerCode: null });
     expect(done.saleOrder.code).toMatch(/^erp_mkt_\d{11}$/);
-    expect(csvOf(m.poNumber)).toContain(',0.01,FALSE,10,,MUM_WAREHOUSE2,');
-    expect(await count('bulk_customers')).toBe(0);
+    expect(csvOf(m.poNumber)).toContain(',0.01,FALSE,10,,HYP_CHILD,');
+    expect(await rows('SELECT order_type, customer_code FROM bulk_customers')).toEqual([{ order_type: 'marketing', customer_code: null }]);
 
     const h = await approved(mkt, { type: 'head_office', lines: [{ pepCode: 'SKU_A', qty: 5 }] });
-    const ho = (await processIt(h.id, { facilityCode: WH, uniwareChannel: 'Marketing', customerCode: '' }).expect(200)).body.data;
+    const ho = (await processIt(h.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing', customerCode: '' }).expect(200)).body.data;
     expect(ho.saleOrder.code).toMatch(/^erp_oth_\d{11}$/);
     // one shared daily counter: the second code of the day carries the next serial
     expect(Number(ho.saleOrder.code.slice(-3))).toBe(Number(done.saleOrder.code.slice(-3)) + 1);
   });
 
-  it('Institutional still needs the customer code (400 customerCode, nothing made)', async () => {
+  it('a mother warehouse needs the customer code for every type (B2B: 400 customerCode, nothing made)', async () => {
     const i = await approved(inst, { type: 'institutional' });
     expect(fields(await processIt(i.id, { facilityCode: WH, uniwareChannel: 'INSTITUTIONAL_B2B' }).expect(400))).toEqual(['customerCode']);
+    const m = await approved(mkt, {});
+    expect(fields(await processIt(m.id, { facilityCode: WH, uniwareChannel: 'Marketing', customerCode: '' }).expect(400))).toEqual(['customerCode']);
     expect(await count('master_purchase_orders')).toBe(0);
+  });
+
+  it('migration BulkCustomerCodeOptional: down() fills empty codes with \'\' (old NOT NULL), up() lets them be empty again', async () => {
+    await insert('master_facilities', { code: 'HYP_CHILD', name: 'D2C child', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'D2C', source: 'manual', uniware_export: 0 });
+    await processIt((await approved(mkt, {})).id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing' }).expect(200);
+    const qr = (await db()).createQueryRunner();
+    try {
+      await new BulkCustomerCodeOptional1798000000000().down(qr);
+      expect(await rows('SELECT customer_code FROM bulk_customers')).toEqual([{ customer_code: '' }]);
+      await new BulkCustomerCodeOptional1798000000000().up(qr);
+    } finally {
+      await qr.release();
+    }
+    await rows('UPDATE bulk_customers SET customer_code = NULL');
+    expect(await rows('SELECT customer_code FROM bulk_customers')).toEqual([{ customer_code: null }]);
   });
 
   it('team list: total units from / to; bad values refused', async () => {
