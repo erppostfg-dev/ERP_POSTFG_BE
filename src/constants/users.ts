@@ -13,7 +13,14 @@ import { ACCESS_LEVEL, AccessLevel } from './db';
 /** Only these roles may add / change users and roles (user: "admin and dev can add the users"). */
 export const USER_ADMIN_ROLES: readonly RoleKey[] = [ROLES.ADMIN, ROLES.DEVELOPER];
 
-/** Built-in roles: full access, cannot be edited from the screen (so nobody locks everyone out). */
+/**
+ * Roles with Editor on EVERY page, new ones included, whatever their rows say (2026-12-02, user: "a new tab: hidden
+ * to everyone, only the developer gets the access"). Their page access cannot be changed in the Roles tab (locked).
+ * Admin is NOT here: it keeps its saved rows and a new page starts Hidden for it too; an admin / developer gives it.
+ */
+export const FULL_ACCESS_ROLES: readonly RoleKey[] = [ROLES.DEVELOPER];
+
+/** Built-in roles (never deleted / renamed). Only FULL_ACCESS_ROLES are locked in the Roles tab since 2026-12-02. */
 export const SYSTEM_ROLES: readonly RoleKey[] = [ROLES.DEVELOPER, ROLES.ADMIN];
 
 /** Pages a custom role can NOT be given from the screen (managing users stays with admin / developer). */

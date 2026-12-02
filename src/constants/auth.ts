@@ -20,13 +20,23 @@ export const ROLE_LABELS: Record<RoleKey, string> = {
 export const ROLE_KEYS = Object.values(ROLES) as RoleKey[];
 
 export interface PageEntry {
-  /** Stored in page_permissions.page_slug; a page without its own grant inherits its parent's. */
+  /**
+   * Stored in page_permissions.page_slug. A page without its own grant for a role = NONE (hidden) for that role
+   * (2026-12-02, user: "a new tab: hidden to everyone, only the developer gets it"); it no longer borrows its section's.
+   */
   slug: string;
+  /** The ONE name of the page: the POST_FG sidebar and Users & Roles > Roles both show it (GET /auth/me pages). */
   label: string;
   section: string;
 }
 
-/** Every permission page = one sidebar item (the UI of 2026-10-09), its section the parent. */
+/**
+ * Every permission page = one sidebar item (the UI of 2026-10-09), its section the parent, IN SIDEBAR ORDER.
+ * The single list of page names (2026-12-02, user: "if I change the names tomorrow I need them in Roles too"): the
+ * sidebar takes its names from here (GET /auth/me pages), so a rename is one line here. A NEW page: add one line here
+ * (under its section) -> it shows in Users & Roles > Roles by itself, Hidden for every role, Developer always Editor
+ * (FULL_ACCESS_ROLES); no migration. A sidebar page missing here is hidden for everyone (and Roles warns developers).
+ */
 export const PAGES: readonly PageEntry[] = [
   { slug: '/masters', label: 'Masters', section: 'Masters' },
   // Title Case like every other page name (2026-10-16). Channel Master keeps its old slug, so grants stay valid.
@@ -39,19 +49,20 @@ export const PAGES: readonly PageEntry[] = [
   { slug: '/masters/transfer-routes', label: 'Transfer Routes', section: 'Masters' },
   { slug: '/operations', label: 'B2B/B2C Operations', section: 'B2B/B2C Operations' },
   // Renamed 2026-12-01 (user): 'PO Overview (PEP IMS)', 'Open PO Working'; slugs unchanged, so every grant stays valid.
-  { slug: '/operations/po-overview', label: 'PO Overview (PEP IMS)', section: 'B2B/B2C Operations' },
+  // Sidebar order (2026-10-26): PO Processing & Review first, then PO Overview.
   { slug: '/operations/po-review', label: 'PO Processing & Review', section: 'B2B/B2C Operations' },
+  { slug: '/operations/po-overview', label: 'PO Overview (PEP IMS)', section: 'B2B/B2C Operations' },
   { slug: '/operations/po-working', label: 'Open PO Working', section: 'B2B/B2C Operations' },
-  // Amazon inbound plans + shipments (2026-10-19). No grant rows: roles inherit /operations (admin / developer editor).
-  { slug: '/operations/amazon-inbound', label: 'Amazon Inbound', section: 'B2B/B2C Operations' },
   // SKUs Short is a tab of Open PO Working since 2026-12-01 (user): no page of its own, it follows PO Working's access.
   // D2C internal transfers (2026-11-03): warehouse-to-warehouse transfers through Uniware (SO -> invoice -> inward PO).
   { slug: '/operations/d2c-transfers', label: 'D2C Internal Transfers', section: 'B2B/B2C Operations' },
+  // Channel Pulls (2026-10-30; was 'Amazon Inbound', 2026-10-19): channels pulled by API / robot. Old slug kept (grants).
+  { slug: '/operations/amazon-inbound', label: 'Channel Pulls', section: 'B2B/B2C Operations' },
   { slug: '/operations/analytics', label: 'Analytics', section: 'B2B/B2C Operations' },
   { slug: '/planning', label: 'Demand Planning', section: 'Demand Planning' },
   { slug: '/planning/inventory', label: 'Inventory Calculation', section: 'Demand Planning' },
-  { slug: '/planning/drr-aging', label: 'DRR & Aging', section: 'Demand Planning' },
   { slug: '/planning/intransit-stock', label: 'In-transit Stock', section: 'Demand Planning' },
+  { slug: '/planning/drr-aging', label: 'DRR & Aging', section: 'Demand Planning' },
   { slug: '/planning/analytics', label: 'Analytics', section: 'Demand Planning' },
   { slug: '/approvals', label: 'Approvals', section: 'General' },
   { slug: '/admin', label: 'Users & Roles', section: 'General' },
@@ -142,10 +153,11 @@ export const PAGE = {
   BULK_ORDERS: '/bulk-orders',
 } as const;
 
-/** Grants the seed writes: both roles editor on every top-level page (children inherit). */
+/** Grants the seed writes: both roles editor on every page (2026-12-02: each page its own row, nothing inherits). */
 export const DEFAULT_ROLE_GRANTS: Record<RoleKey, { pageSlug: string; access: AccessLevel }[]> = {
-  [ROLES.DEVELOPER]: [PAGE.MASTERS, PAGE.OPERATIONS, PAGE.PLANNING, PAGE.APPROVALS, PAGE.ADMIN, PAGE.BULK_ORDERS].map((pageSlug) => ({ pageSlug, access: ACCESS_LEVEL.EDITOR })),
-  [ROLES.ADMIN]: [PAGE.MASTERS, PAGE.OPERATIONS, PAGE.PLANNING, PAGE.APPROVALS, PAGE.ADMIN, PAGE.BULK_ORDERS].map((pageSlug) => ({ pageSlug, access: ACCESS_LEVEL.EDITOR })),
+  // Every page of its own (2026-12-02): a page never borrows its section's grant any more.
+  [ROLES.DEVELOPER]: PAGES.map((p) => ({ pageSlug: p.slug, access: ACCESS_LEVEL.EDITOR })),
+  [ROLES.ADMIN]: PAGES.map((p) => ({ pageSlug: p.slug, access: ACCESS_LEVEL.EDITOR })),
 };
 
 /** Login settings that are not secrets. */

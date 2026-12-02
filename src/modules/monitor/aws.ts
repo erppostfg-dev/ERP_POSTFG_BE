@@ -5,6 +5,7 @@ import {
 import { fromInstanceMetadata } from '@smithy/credential-provider-imds';
 import { env } from '../../config/env';
 import { MONITOR, MONITOR_ACCESS } from '../../constants';
+import { rowOf } from './query-names';
 
 /*
  * CloudWatch for Admin > Monitor (2026-11-05). Only the EC2's OWN role is used (fromInstanceMetadata): never the AWS
@@ -32,7 +33,7 @@ export const onServer = (): Promise<string | null> => (instance ??= (async () =>
   }
 })());
 
-/** One Logs Insights query over [from, to] on our log group; the rows as field -> value (no "@ptr"). */
+/** One Logs Insights query over [from, to] on our log group; the rows as field -> value (no "@ptr", see rowOf). */
 export const insights = async (query: string, from: Date, to: Date, limit?: number): Promise<Record<string, string>[]> => {
   const started = await logsClient().send(new StartQueryCommand({
     logGroupName: env.monitor.logGroup, queryString: query, startTime: Math.floor(from.getTime() / 1000), endTime: Math.ceil(to.getTime() / 1000), limit,
@@ -43,7 +44,7 @@ export const insights = async (query: string, from: Date, to: Date, limit?: numb
   for (;;) {
     const res = await logsClient().send(new GetQueryResultsCommand({ queryId: id }));
     if (res.status === 'Complete') {
-      return (res.results ?? []).map((row) => Object.fromEntries(row.filter((f) => f.field && f.field !== '@ptr').map((f) => [f.field!, f.value ?? ''])));
+      return (res.results ?? []).map(rowOf);
     }
     if (res.status === 'Failed' || res.status === 'Cancelled' || res.status === 'Timeout') throw new Error(`CloudWatch query ${String(res.status).toLowerCase()}`);
     if (Date.now() > until) {

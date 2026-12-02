@@ -14,8 +14,14 @@ export const PO_INTAKE = {
   BODY: { ENABLED: 'enabled', DAILY_LIMIT: 'dailyLimit', PROCESS_FROM: 'processFrom' },
   /** channel_intake_settings row holding the universal "process from" last applied to every channel. */
   UNIVERSAL_KEY: '*',
-  /** An email whose body says this is a revised PO is never skipped as a duplicate before OCR. */
+  /**
+   * A revised PO is never skipped as a duplicate before OCR. Its SUBJECT says so; the BODY counts only for the channels
+   * of REVISED_BODY_CHANNELS (2026-12-02: Purplle's every PO email carries the fixed small print 'Revisions in Product
+   * Shelf Life', so 15 re-labelled emails of POs already in POST_FG were read again; Blinkit's 'This Purchase Order has
+   * been REVISED' is in the body).
+   */
   REVISED_HINT: /revis/i,
+  REVISED_BODY_CHANNELS: [CHANNELS.BLINKIT] as readonly string[],
   /** Highest limit per day that can be set (null = no limit). */
   MAX_DAILY_LIMIT: 10_000,
   /** How often held POs are looked at again (a new day frees the limit). */

@@ -3,6 +3,12 @@
  * EC2's OWN role (instance metadata), never with AWS keys from .env: on a laptop it says "not on the server".
  */
 export const MONITOR = {
+  /**
+   * Result names of `latest(field)` in our Logs Insights queries start with this (2026-12-02): CloudWatch refuses a
+   * result named like a log field ("Cycle found in operation dependency graph", e.g. latest(error) as error), which
+   * emptied the Errors + People & Errors cards on dev and prod. insights() drops the prefix, so code reads row.error.
+   */
+  RESULT_PREFIX: 'r_',
   /** Windows the page offers, in seconds. */
   // 30d (2026-12-01): the prod log group keeps 30 days (People & Errors looks back that far)
   WINDOWS: { '1h': 3600, '24h': 86_400, '7d': 604_800, '30d': 2_592_000 } as Record<string, number>,
