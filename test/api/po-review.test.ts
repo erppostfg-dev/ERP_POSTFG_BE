@@ -134,7 +134,7 @@ describe('submit -> approve / reject', () => {
 
     const ok = await api().post(`${V}/approvals/po-reviews/${s.id}/approve`).set('Cookie', admin.cookie).send({ remark: 'ok' }).expect(200);
     expect(ok.body.data).toMatchObject({ status: 'completed' });
-    expect(ok.body.data.saleOrderCode).toMatch(/^erp_\d{11}$/);
+    expect(ok.body.data.saleOrderCode).toMatch(/^erp_b2b_\d{11}$/);
     expect(await statusOf(bad)).toBe('completed');
     expect(await count('po_issues', 'upload_id = ? AND status = ?', [bad.id, 'open'])).toBe(0);
     expect([...s3Objects().keys()].some((k) => k.endsWith('.csv') && k.includes('IRA90000002'))).toBe(true);

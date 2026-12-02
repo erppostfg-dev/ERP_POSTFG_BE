@@ -140,7 +140,7 @@ describe('Manual Upload: the whole Octavos flow', () => {
     const [u] = await rows<{ status: string; po_number: string }>('SELECT status, po_number FROM po_uploads WHERE email_message_id = ?', [`manual-upload:${id}`]);
     expect(u).toMatchObject({ status: 'completed', po_number: 'OK/000367/2026-27' });
     const [po] = await rows<{ orderNo1: string }>("SELECT orderNo1 FROM master_purchase_orders WHERE poNumber = 'OK/000367/2026-27'");
-    expect(po.orderNo1).toMatch(/^erp_\d{11}$/);
+    expect(po.orderNo1).toMatch(/^erp_b2b_\d{11}$/);
     const csvKey = [...s3Objects().keys()].find((k) => k.endsWith('.csv') && k.includes('OK-000367-2026-27_final_'));
     expect(csvKey).toBeTruthy();
     expect(csvKey).not.toContain('OK/000367');

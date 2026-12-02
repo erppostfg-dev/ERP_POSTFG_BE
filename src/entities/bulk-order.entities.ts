@@ -113,6 +113,13 @@ export class BulkOrder {
   @Column({ name: 'purpose', type: 'varchar', length: 200, nullable: true })
   purpose: string | null;
 
+  /** 2026-12-02: Marketing / Head office: department code (bulk_uniware_channels) + use; NULL on older orders / none chosen. */
+  @Column({ name: 'department_code', type: 'varchar', length: 10, nullable: true })
+  departmentCode: string | null;
+
+  @Column({ name: 'channel_use', type: 'varchar', length: 20, nullable: true })
+  channelUse: string | null;
+
   /** Totals of the lines (kept so lists need no line query). */
   @Column({ name: 'line_count', type: 'int' })
   lineCount: number;
@@ -774,4 +781,36 @@ export class BulkTypeSetting {
 
   @Column({ name: 'updated_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
   updatedAt: Date;
+}
+
+/**
+ * Department + use + brand -> Uniware channel (2026-12-02, Downloads/table.tsv; constants/bulk-orders.ts BULK_CHANNEL_USE).
+ * brand = the PEP SKU master's brand_name as an order carries it (compared without case).
+ */
+@Entity({ name: TABLES.BULK_UNIWARE_CHANNELS })
+@Index('uq_bulk_uniware_channel', ['departmentCode', 'channelUse', 'brand'], { unique: true })
+export class BulkUniwareChannel {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  @Column({ name: 'department_code', type: 'varchar', length: 10 })
+  departmentCode: string;
+
+  @Column({ name: 'department_name', type: 'varchar', length: 100 })
+  departmentName: string;
+
+  @Column({ name: 'channel_use', type: 'varchar', length: 20 })
+  channelUse: string;
+
+  @Column({ name: 'brand', type: 'varchar', length: 100 })
+  brand: string;
+
+  @Column({ name: 'uniware_channel', type: 'varchar', length: 100 })
+  uniwareChannel: string;
+
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
 }

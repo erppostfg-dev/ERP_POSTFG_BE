@@ -6,7 +6,9 @@ import {
   BULK_EVENT,
   BULK_ORDER_STATUS,
   BULK_ORDERS,
+  BULK_CUSTOMER_CODE_REQUIRED,
   BULK_SALE,
+  BULK_SALE_ORDER_TYPE,
   BULK_DOCS,
   BulkOrderType,
   ERROR_CODES,
@@ -39,7 +41,7 @@ import { csvOf, poRows, takeSerial } from '../po-pipeline/po-save.service';
 import { ProcessedPo } from '../po-processing/common/processed-po';
 import { bumpReview } from '../po-review/po-review.live';
 import { punchCodeOf, todayIst, ValidatedLine, ValidationResult } from '../po-validation/validate-po';
-import { addEvent, Checker, isId, teamBulkOrder } from './bulk-orders.service';
+import { addEvent, Checker, departmentChannel, isId, teamBulkOrder } from './bulk-orders.service';
 
 /*
  * Bulk Orders step 3b (2026-11-12, user; constants/bulk-orders.ts BULK_SALE): our team (PO review EDITOR) turns an
@@ -130,7 +132,8 @@ const groupOf = (f: Pick<MasterFacility, 'intransitType' | 'parentFacilityId'>) 
 
 /**
  * What the Process panel needs: the warehouses, each with its `group` (mother / child: the panel shows them in two
- * groups, user 2026-11-25) and parentCode (its mother's code when it has one), + matching saved customers.
+ * groups, user 2026-11-25) and parentCode (its mother's code when it has one), + matching saved customers + the
+ * department's Uniware channel (2026-12-02).
  */
 export const bulkProcessOptions = async (id: string) => {
   const o = await loadOrder(id);
@@ -141,6 +144,8 @@ export const bulkProcessOptions = async (id: string) => {
   return {
     facilities: facilities.map((f) => ({ code: f.code, name: f.name, group: groupOf(f), parentCode: (f.parentFacilityId !== null && codeOf.get(f.parentFacilityId)) || null })),
     customers: await matchesFor(o),
+    // 2026-12-02: the Uniware channel of the order's department + use + brand (bulk_uniware_channels), null = none
+    departmentChannel: await departmentChannel(o),
   };
 };
 
@@ -161,7 +166,7 @@ type ReceiverRow = Pick<BulkOrderReceiver, 'receiverNo' | 'receiverName' | 'rece
  * (user 2026-11-24: "one sale order, it can have several shipments; do it as we do"): ONE sale order for the whole order,
  * every receiver listed with its address + SKUs so COPT makes the shipments.
  */
-const orderJson = (o: BulkOrder, lines: BulkOrderLine[], code: string, f: { facilityCode: string; uniwareChannel: string; customerCode: string }, receivers: ReceiverRow[] = []) => ({
+const orderJson = (o: BulkOrder, lines: BulkOrderLine[], code: string, f: { facilityCode: string; uniwareChannel: string; customerCode: string | null }, receivers: ReceiverRow[] = []) => ({
   poNumber: o.poNumber, orderId: String(o.id), type: o.orderType, saleOrderCode: code,
   institution: { name: o.institutionName, gstin: o.gstin, email: o.contactEmail, billingAddress: addressText(o.billingAddressLine, o.billingCity, o.billingState, o.billingPincode) },
   orderedBy: o.orderedBy, receiver: { name: o.receiverName, phone: o.receiverPhone },
@@ -215,14 +220,14 @@ const processedJson = (o: BulkOrder, lines: BulkOrderLine[], orderUrl: string, p
 
 /** The approved lines as a validated PO (so poRows / csvOf build the rows and CSV exactly as for every channel). */
 const asValidated = (
-  o: BulkOrder, lines: BulkOrderLine[], skus: Map<string, MasterSku>, f: { facilityCode: string; facilityId: number; uniwareChannel: string; customerCode: string },
+  o: BulkOrder, lines: BulkOrderLine[], skus: Map<string, MasterSku>, f: { facilityCode: string; facilityId: number; uniwareChannel: string; customerCode: string | null },
 ): ValidationResult => ({
   channel: BULK_SALE.CHANNEL_NAME[o.orderType as BulkOrderType] as ValidationResult['channel'],
   channelDisplayName: BULK_SALE.CHANNEL[o.orderType as BulkOrderType],
   poNumber: o.poNumber,
   status: VALIDATION_STATUS.VALID,
   issues: [],
-  location: { locationId: '', locationCode: '', customerCode: f.customerCode, facilityCode: f.facilityCode, facilityId: f.facilityId, uniwareChannel: f.uniwareChannel, matchedBy: 'reviewer' },
+  location: { locationId: '', locationCode: '', customerCode: f.customerCode ?? '', facilityCode: f.facilityCode, facilityId: f.facilityId, uniwareChannel: f.uniwareChannel, matchedBy: 'reviewer' },
   lines: lines.map((l): ValidatedLine => {
     const sku = skus.get(l.pepCode.toUpperCase());
     return {
@@ -243,7 +248,13 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
   const c = new Checker();
   const facilityCode = c.text(body[F.FACILITY], F.FACILITY, BULK_SALE.CODE_MAX);
   const uniwareChannel = c.text(body[F.UNIWARE_CHANNEL], F.UNIWARE_CHANNEL, BULK_SALE.CODE_MAX);
-  const customerCode = c.text(body[F.CUSTOMER_CODE], F.CUSTOMER_CODE, BULK_SALE.CODE_MAX);
+  // the Uniware customer code: only Institutional needs it (BULK_CUSTOMER_CODE_REQUIRED, 2026-12-02); else may be empty
+  const customerCode = c.text(body[F.CUSTOMER_CODE], F.CUSTOMER_CODE, BULK_SALE.CODE_MAX, false) || null;
+  // the order's type decides the customer code, reported with the other fields in one answer (unknown id = 404 below)
+  const peek = isId(id) ? await AppDataSource.getRepository(BulkOrder).findOne({ where: { id }, select: { id: true, orderType: true } }) : null;
+  if (!customerCode && peek && BULK_CUSTOMER_CODE_REQUIRED.includes(peek.orderType as BulkOrderType)) {
+    c.add(F.CUSTOMER_CODE, errorMessage(ERROR_CODES.FIELD_REQUIRED, F.CUSTOMER_CODE));
+  }
   c.fail();
   const first = await loadOrder(id);
   if (!BULK_SALE.TYPES.includes(first.orderType as BulkOrderType)) throw appError(ERROR_CODES.BULK_PROCESS_TYPE_LATER, first.orderType);
@@ -283,7 +294,7 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
     const poDate = todayIst(o.createdAt);
     const f = { facilityCode: facility!.code, facilityId: facility!.id, uniwareChannel, customerCode };
 
-    code = saleOrderCode(today, await takeSerial(m, today));
+    code = saleOrderCode(BULK_SALE_ORDER_TYPE[type], today, await takeSerial(m, today));
     const v = asValidated(sale, lines, skus, f);
     const rows = poRows(v, { today, now, poDate, expiryDate: null, document: processedUrl });
     const masterRepo = m.getRepository(MasterPurchaseOrder);
@@ -298,7 +309,8 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
     // more use (shown again if it was hidden); else a new row. Nothing is overwritten: a new code for an address = a new row.
     const name = o.institutionName ?? o.receiverName;
     let customerId: string | null = null;
-    if (BULK_SALE.CUSTOMER_BOOK_TYPES.includes(type)) {
+    // no customer code (Marketing / Head office may leave it empty) = nothing to remember for that address
+    if (BULK_SALE.CUSTOMER_BOOK_TYPES.includes(type) && customerCode) {
       const customers = m.getRepository(BulkCustomer);
       const key = addressKey(o.pincode, o.addressLine);
       // MySQL compares channel / code without case, as Uniware codes are typed

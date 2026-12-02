@@ -5,6 +5,8 @@ import {
   ACCESS_LEVEL,
   AccessLevel,
   BULK_BODY as F,
+  BULK_CHANNEL_USE,
+  BULK_CHANNEL_USES,
   BULK_HEAD_OFFICE,
   BULK_DELIVERY_MODES,
   BULK_EVENT,
@@ -37,7 +39,7 @@ import {
   IST_OFFSET_MS,
   TABLES,
 } from '../../constants';
-import { AppState, BulkBuyerOrgUser, BulkInstitutionCustomer, BulkLocation, BulkOrder, BulkOrderDocument, BulkOrderEvent, BulkOrderLine, BulkOrderReceiver, BulkTypeSetting, MasterSku, User } from '../../entities';
+import { AppState, BulkBuyerOrgUser, BulkInstitutionCustomer, BulkLocation, BulkOrder, BulkOrderDocument, BulkOrderEvent, BulkOrderLine, BulkOrderReceiver, BulkTypeSetting, BulkUniwareChannel, MasterSku, User } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { LOG_SOURCE } from '../../constants/logging';
@@ -244,7 +246,8 @@ export const searchBulkSkus = async (q: unknown, brand?: unknown): Promise<BulkS
   if (text.length < BULK_ORDERS.SKU_QUERY_MIN || !want) return [];
   // 2026-11-30 (PM: "SKU code search is not working"): a code was found only from its first letters (Mcaf370, not "370" /
   // "WB_N1"). Now: any part of the code, spaces / _ / - ignored (mcaf 370 = Mcaf370); every word of a name (coffee scrub);
-  // an EAN from its start. Rank: code starts with it, then code has it, then the rest.
+  // (an EAN from its start until 2026-12-02: user "SKU search is SKU code and name only, remove EAN").
+  // Rank: code starts with it, then code has it, then the name.
   const flat = (v: string | null | undefined) => (v ?? '').toLowerCase().replace(/[\s_-]+/g, '');
   const typed = flat(text);
   const words = text.split(/\s+/).filter(Boolean);
@@ -254,7 +257,7 @@ export const searchBulkSkus = async (q: unknown, brand?: unknown): Promise<BulkS
     const code = flat(s.pepCode);
     const name = (s.productName ?? '').toLowerCase();
     const rank = code.startsWith(typed) ? 0 : code.includes(typed) ? 1
-      : words.every((w) => name.includes(w)) || (typed.length >= 4 && flat(s.eanCode).startsWith(typed)) ? 2 : -1;
+      : words.every((w) => name.includes(w)) ? 2 : -1;
     if (rank >= 0) hits.push({ s, rank });
   }
   hits.sort((a, b) => a.rank - b.rank || a.s.pepCode.localeCompare(b.s.pepCode));
@@ -431,6 +434,9 @@ interface OrderIn {
   priority: string;
   fastTrackRemarks: string | null;
   purpose: string | null;
+  /** 2026-12-02: Marketing / Head office: department code + use (checked against bulk_uniware_channels by withDepartment). */
+  departmentCode: string | null;
+  channelUse: string | null;
   /** v2 1f. */
   brand: string;
   mode: string | null;
@@ -460,6 +466,9 @@ const parseOrder = (body: Record<string, unknown>, fixedType?: BulkOrderType, mo
   const fastTrackRemarks = fastTrack ? c.text(body[F.FAST_TRACK_REMARKS], F.FAST_TRACK_REMARKS, BULK_ORDERS.FAST_TRACK_REMARKS_MAX) || null : null;
   // purpose: Marketing orders only (user), optional
   const purpose = type === BULK_ORDER_TYPE.MARKETING ? c.text(body[F.PURPOSE], F.PURPOSE, BULK_ORDERS.PURPOSE_MAX, false) || null : null;
+  // 2026-12-02: department + use (Marketing / Head office only; optional): pick the Uniware channel for our team
+  const departmentCode = isMarketingLike(type) ? (c.text(body[F.DEPARTMENT], F.DEPARTMENT, BULK_ORDERS.DEPARTMENT_MAX, false) || '').toUpperCase() || null : null;
+  const channelUse = departmentCode ? c.oneOf(body[F.CHANNEL_USE] ?? BULK_CHANNEL_USE.MARKETING, F.CHANNEL_USE, BULK_CHANNEL_USES) : null;
   // delivery mode: Marketing (and Head office, which works like it) only (the design shows it only there)
   const mode = isMarketingLike(type) ? c.oneOf(body[F.MODE], F.MODE, BULK_DELIVERY_MODES) : null;
   const note = c.text(body[F.NOTE], F.NOTE, BULK_ORDERS.NOTE_MAX, false) || null;
@@ -473,7 +482,7 @@ const parseOrder = (body: Record<string, unknown>, fixedType?: BulkOrderType, mo
   const institution = type === BULK_ORDER_TYPE.INSTITUTIONAL && customerId === null ? checkInstitution(c, body) : null;
   more?.(c);
   c.fail();
-  return { type: type!, orderedBy, neededBy, priority: priority!, fastTrackRemarks, purpose, mode, note, receivers, institution, brand, customerId: customerId || null };
+  return { type: type!, orderedBy, neededBy, priority: priority!, fastTrackRemarks, purpose, departmentCode, channelUse, mode, note, receivers, institution, brand, customerId: customerId || null };
 };
 
 /** v2 piece 5a: the order's institution from its customer (active), else 400 customerId. Returns the order (same object). */
@@ -632,6 +641,41 @@ export const readHeadOffices = async (): Promise<HeadOffice[]> => {
  * the head office address it picked (body headOfficeId; the only one when there is one): whatever address / saved
  * location came in is replaced by it; one receiver. A draft may be saved without (it is checked on Submit).
  */
+/** The active department rows (department + use + brand -> Uniware channel), 2026-12-02. Small table: read whole. */
+const departmentRows = () => AppDataSource.getRepository(BulkUniwareChannel).find({ where: { isActive: true }, order: { id: 'ASC' } });
+
+/** 400 unless the order's department + use is in bulk_uniware_channels (any brand). No department = nothing to check. */
+const withDepartment = async (o: OrderIn, lenient = false): Promise<OrderIn> => {
+  if (!o.departmentCode) return o;
+  const rows = await departmentRows();
+  const c = new Checker(lenient);
+  if (!rows.some((r) => r.departmentCode.toUpperCase() === o.departmentCode)) c.add(F.DEPARTMENT, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, F.DEPARTMENT, `one of ${[...new Set(rows.map((r) => r.departmentCode))].join(', ')}`));
+  else if (!rows.some((r) => r.departmentCode.toUpperCase() === o.departmentCode && r.channelUse === o.channelUse)) {
+    c.add(F.CHANNEL_USE, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, F.CHANNEL_USE, `one of ${rows.filter((r) => r.departmentCode.toUpperCase() === o.departmentCode).map((r) => r.channelUse).filter((u, i, a) => a.indexOf(u) === i).join(', ')} for ${o.departmentCode}`));
+  }
+  c.fail();
+  return o;
+};
+
+/** Departments + their uses for the order form (2026-12-02; any signed-in bulk person). */
+export const listBulkDepartments = async (actor: BulkActor) => {
+  await needAnyBulk(actor);
+  const out = new Map<string, { code: string; name: string; uses: string[] }>();
+  for (const r of await departmentRows()) {
+    const d = out.get(r.departmentCode) ?? { code: r.departmentCode, name: r.departmentName, uses: [] };
+    if (!d.uses.includes(r.channelUse)) d.uses.push(r.channelUse);
+    out.set(r.departmentCode, d);
+  }
+  return [...out.values()];
+};
+
+/** The Uniware channel for an order's department + use + brand (2026-12-02), or null (no department / no row for its brand). */
+export const departmentChannel = async (o: Pick<BulkOrder, 'departmentCode' | 'channelUse' | 'brand'>): Promise<string | null> => {
+  if (!o.departmentCode || !o.channelUse) return null;
+  const want = brandKey(o.brand);
+  return (await departmentRows()).find((r) => r.departmentCode.toUpperCase() === o.departmentCode!.toUpperCase() && r.channelUse === o.channelUse && brandKey(r.brand) === want)?.uniwareChannel ?? null;
+};
+
 const lockHeadOffice = async (o: OrderIn, body: Record<string, unknown>, draft = false): Promise<OrderIn> => {
   if (o.type !== BULK_ORDER_TYPE.HEAD_OFFICE) return o;
   const c = new Checker();
@@ -653,7 +697,7 @@ const lockHeadOffice = async (o: OrderIn, body: Record<string, unknown>, draft =
  */
 export const createBulkOrder = async (actor: BulkActor, body: Record<string, unknown>) => {
   if (body[F.DRAFT] === true) return createDraft(actor, body);
-  const o = await lockHeadOffice(await withCustomer(parseOrder(body), await buyerOrgOf(actor.id)), body);
+  const o = await withDepartment(await lockHeadOffice(await withCustomer(parseOrder(body), await buyerOrgOf(actor.id)), body));
   needType(await bulkRights(actor), o.type, ACCESS_LEVEL.EDITOR);
   const priced = await priceLines(o.type, o.receivers, o.brand);
   const setting = await settingOf(o.type);
@@ -666,7 +710,7 @@ export const createBulkOrder = async (actor: BulkActor, body: Record<string, unk
     const res = await m.getRepository(BulkOrder).insert({
       poNumber, orderType: o.type, status: approval.needed ? BULK_ORDER_STATUS.PENDING_APPROVAL : BULK_ORDER_STATUS.SUBMITTED, orderedBy: o.orderedBy,
       ...cols, neededBy: o.neededBy, deliveryMode: o.mode, priority: o.priority, note: o.note,
-      fastTrackRemarks: o.fastTrackRemarks, purpose: o.purpose, brand: o.brand,
+      fastTrackRemarks: o.fastTrackRemarks, purpose: o.purpose, departmentCode: o.departmentCode, channelUse: o.channelUse, brand: o.brand,
       ...institutionCols(o.institution, places[0], o.customerId), buyerOrgId: o.orgId ?? null, ...totalsOf(priced), createdBy: actor.id, paymentStatus: paymentCheck ? BULK_PAYMENT_STATUS.UNBILLED : null,
     });
     const orderId = String(res.identifiers[0].id);
@@ -780,7 +824,7 @@ export const updateBulkOrder = async (actor: BulkActor, id: string, body: Record
   if (body[F.DRAFT] === true) throw appError(ERROR_CODES.BULK_ORDER_NOT_EDITABLE, id, now?.status ?? 'gone');
   // v2 1e: every edit says why (kept with the change); checked with the rest of the body (all problems in one 400)
   let remark = '';
-  const o = await lockHeadOffice(await withCustomer(parseOrder(body, t, (c) => { remark = c.text(body[F.EDIT_REMARK], F.EDIT_REMARK, BULK_ORDERS.EDIT_REMARK_MAX); }), await buyerOrgOf(actor.id)), body);
+  const o = await withDepartment(await lockHeadOffice(await withCustomer(parseOrder(body, t, (c) => { remark = c.text(body[F.EDIT_REMARK], F.EDIT_REMARK, BULK_ORDERS.EDIT_REMARK_MAX); }), await buyerOrgOf(actor.id)), body));
   const priced = await priceLines(t, o.receivers, o.brand);
   const approval = approvalNeed(await settingOf(t), t, totalsOf(priced).totalUnits, o.mode);
   let moved = false;
@@ -793,7 +837,7 @@ export const updateBulkOrder = async (actor: BulkActor, id: string, body: Record
     const { places, cols } = await placeAll(m, o, actor.id);
     const next = {
       orderedBy: o.orderedBy, ...cols, neededBy: o.neededBy,
-      fastTrackRemarks: o.fastTrackRemarks, purpose: o.purpose, brand: o.brand,
+      fastTrackRemarks: o.fastTrackRemarks, purpose: o.purpose, departmentCode: o.departmentCode, channelUse: o.channelUse, brand: o.brand,
       deliveryMode: o.mode, priority: o.priority, note: o.note, ...institutionCols(o.institution, places[0], o.customerId), buyerOrgId: o.orgId ?? null,
     };
     const fields = (Object.keys(next) as (keyof typeof next)[]).filter((k) => String(cur[k] ?? '') !== String(next[k] ?? ''));
@@ -983,7 +1027,7 @@ export const remindBulkOrder = async (actor: BulkActor, id: string) => {
 /** The order columns of a parsed order (a draft's may be empty: NOT NULL text columns take ''). */
 const orderCols = (o: OrderIn) => ({
   orderedBy: o.orderedBy, neededBy: o.neededBy, deliveryMode: o.mode,
-  priority: o.priority, note: o.note, fastTrackRemarks: o.fastTrackRemarks, purpose: o.purpose, brand: o.brand || null,
+  priority: o.priority, note: o.note, fastTrackRemarks: o.fastTrackRemarks, purpose: o.purpose, departmentCode: o.departmentCode, channelUse: o.channelUse, brand: o.brand || null,
 });
 
 /** A new draft: only the type is needed (and editor on it); what is filled is checked as usual. */
@@ -992,7 +1036,7 @@ const createDraft = async (actor: BulkActor, body: Record<string, unknown>) => {
   const type = typeParam(tc, body[F.TYPE]);
   tc.fail();
   needType(await bulkRights(actor), type!, ACCESS_LEVEL.EDITOR);
-  const o = await lockHeadOffice(await withCustomer(parseOrder(body, type!, undefined, true), await buyerOrgOf(actor.id)), body, true);
+  const o = await withDepartment(await lockHeadOffice(await withCustomer(parseOrder(body, type!, undefined, true), await buyerOrgOf(actor.id)), body, true), true);
   const priced = await priceLines(o.type, o.receivers, o.brand || undefined);
   const id = await AppDataSource.transaction(async (m) => {
     const { places, cols } = await placeAll(m, o, actor.id);
@@ -1013,7 +1057,7 @@ const createDraft = async (actor: BulkActor, body: Record<string, unknown>) => {
 
 /** A draft saved again: everything replaced, no history row (nothing was sent yet). */
 const saveDraft = async (actor: BulkActor, id: string, type: BulkOrderType, body: Record<string, unknown>) => {
-  const o = await lockHeadOffice(await withCustomer(parseOrder(body, type, undefined, true), await buyerOrgOf(actor.id)), body, true);
+  const o = await withDepartment(await lockHeadOffice(await withCustomer(parseOrder(body, type, undefined, true), await buyerOrgOf(actor.id)), body, true), true);
   const priced = await priceLines(type, o.receivers, o.brand || undefined);
   await AppDataSource.transaction(async (m) => {
     await lockEditable(m, id, actor.id);
@@ -1028,7 +1072,7 @@ const saveDraft = async (actor: BulkActor, id: string, type: BulkOrderType, body
 
 /** Submit a draft: every check of a new order, the approval rules, its real PO number, the payment check of today. */
 const submitDraft = async (actor: BulkActor, id: string, type: BulkOrderType, body: Record<string, unknown>) => {
-  const o = await lockHeadOffice(await withCustomer(parseOrder(body, type), await buyerOrgOf(actor.id)), body);
+  const o = await withDepartment(await lockHeadOffice(await withCustomer(parseOrder(body, type), await buyerOrgOf(actor.id)), body));
   const priced = await priceLines(type, o.receivers, o.brand);
   const setting = await settingOf(type);
   const approval = approvalNeed(setting, type, totalsOf(priced).totalUnits, o.mode);
@@ -1216,6 +1260,8 @@ const orderOut = (o: BulkOrder, names: Map<number, string>, editCount = 0, verif
   orderedBy: o.orderedBy, receiverName: o.receiverName, receiverPhone: o.receiverPhone,
   location: { id: o.locationId ? String(o.locationId) : null, label: o.locationLabel, address: { line: o.addressLine, city: o.city, state: o.state, pincode: o.pincode } },
   neededBy: o.neededBy, mode: o.deliveryMode, priority: o.priority, note: o.note, fastTrackRemarks: o.fastTrackRemarks, purpose: o.purpose, brand: o.brand,
+  // 2026-12-02: Marketing / Head office department + use (null when not chosen)
+  department: o.departmentCode, channelUse: o.channelUse,
   // Institutional requester details (null on Marketing orders)
   institution: o.institutionName ? {
     // v2 piece 5a: the saved customer it was placed for (null = typed by hand) + whether finance verified its GSTIN
@@ -1255,7 +1301,7 @@ export const userNames = async (ids: number[]): Promise<Map<number, string>> => 
 };
 
 /** 2026-11-25: type / status / payment may each be several (comma separated: the team's Filters panel). */
-interface ListQuery { types: BulkOrderType[]; statuses: string[]; payments: string[]; page: number; size: number; search: string; archived: boolean; waitingDays: number | null }
+interface ListQuery { types: BulkOrderType[]; statuses: string[]; payments: string[]; page: number; size: number; search: string; archived: boolean; waitingDays: number | null; unitsMin: number | null; unitsMax: number | null }
 
 /** Checks a list query (type, status, q, page, pageSize); 400 with every wrong one. */
 const parseListQuery = (q: Record<string, unknown>): ListQuery => {
@@ -1280,8 +1326,22 @@ const parseListQuery = (q: Record<string, unknown>): ListQuery => {
   const w = q[F.WAITING_DAYS];
   const waitingDays = w === undefined || w === '' ? null : Number(w);
   if (waitingDays !== null && !(Number.isInteger(waitingDays) && waitingDays >= 1 && waitingDays <= BULK_ORDERS.WAITING_DAYS_MAX)) c.add(F.WAITING_DAYS, errorMessage(ERROR_CODES.FIELD_NOT_INT_RANGE, F.WAITING_DAYS, 1, BULK_ORDERS.WAITING_DAYS_MAX));
+  // 2026-12-02 (user): the order's total units from / to (either may be left out)
+  const units = (field: string): number | null => {
+    const v = q[field];
+    if (v === undefined || v === '') return null;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > BULK_ORDERS.UNITS_FILTER_MAX) {
+      c.add(field, errorMessage(ERROR_CODES.FIELD_NOT_INT_RANGE, field, 0, BULK_ORDERS.UNITS_FILTER_MAX));
+      return null;
+    }
+    return n;
+  };
+  const unitsMin = units(F.UNITS_MIN);
+  const unitsMax = units(F.UNITS_MAX);
+  if (unitsMin !== null && unitsMax !== null && unitsMin > unitsMax) c.add(F.UNITS_MAX, `${F.UNITS_MAX} must be at least ${F.UNITS_MIN}`);
   c.fail();
-  return { types, statuses, payments, page, size, search, archived, waitingDays };
+  return { types, statuses, payments, page, size, search, archived, waitingDays, unitsMin, unitsMax };
 };
 
 /** One page of orders of these types (newest first) + the total: 1 count + 1 page query, no lines. */
@@ -1309,6 +1369,8 @@ const pageOfOrders = async (types: BulkOrderType[], l: ListQuery, me: number | n
   if (l.waitingDays !== null) {
     qb.andWhere('o.status IN (:...waitReady) AND COALESCE(o.decidedAt, o.createdAt) < :waitCut', { waitReady: [...BULK_PROCESSABLE_STATUSES], waitCut: new Date(Date.now() - l.waitingDays * 86_400_000) });
   }
+  if (l.unitsMin !== null) qb.andWhere('o.totalUnits >= :unitsMin', { unitsMin: l.unitsMin });
+  if (l.unitsMax !== null) qb.andWhere('o.totalUnits <= :unitsMax', { unitsMax: l.unitsMax });
   if (l.search) {
     const like = `%${l.search.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
     // v2 piece 2: any receiver's name / city too

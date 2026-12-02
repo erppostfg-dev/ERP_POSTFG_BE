@@ -113,7 +113,7 @@ const emailStoredNow = async (folder: string): Promise<boolean> => {
       const config = 'config' in detectedFirst ? detectedFirst.config : null;
       const poNumber = config?.poNumber ? meta.subject?.match(config.poNumber)?.[1] : undefined;
       const body = await fs.readFile(path.join(folder, FILES.BODY_TEXT), 'utf8').catch(() => '');
-      const revised = PO_INTAKE.REVISED_HINT.test(`${meta.subject ?? ''} ${body}`);
+      const revised = PO_INTAKE.REVISED_HINT.test(meta.subject ?? '') || (PO_INTAKE.REVISED_BODY_CHANNELS.includes(heldChannel) && PO_INTAKE.REVISED_HINT.test(body));
       const have = poNumber && !revised ? await alreadyHavePo(heldChannel, poNumber) : null;
       if (have) {
         allowed = false;

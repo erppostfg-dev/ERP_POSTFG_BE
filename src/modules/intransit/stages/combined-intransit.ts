@@ -1,6 +1,6 @@
 import fs from 'fs';
 import {
-  D2C_CHANNELS, D2C_CODE, D2C_TRANSFERS_FILE, D2C_TRANSFERS_SOURCE, facilityToGroup, TEST_FACILITY,
+  D2C_CHANNELS, isOwnD2cCode, D2C_TRANSFERS_FILE, D2C_TRANSFERS_SOURCE, facilityToGroup, TEST_FACILITY,
 } from '../../../constants';
 import { Context, fmtInt } from '../context';
 import { Cell, countTrue, fillna, Frame, keyOf, mapWith, normKey, not, pyStr, pyStrip, stripped, toNum } from '../frame';
@@ -147,8 +147,7 @@ const purchaseOrders = async (ctx: Context, inwardCodes: Set<string> = new Set()
   po = po.filter(stripped(po.get('Purchase Order Status')).map((s) => s.toUpperCase() === 'CREATED'));
   po = po.filter(stripped(po.get('Facility')).map((s) => s.toUpperCase() !== TEST_FACILITY));
   // inward POs of our D2C transfers: counted by the transfer feed (dispatched - received per invoice), never here
-  const soPrefix = D2C_CODE.SO_PREFIX.toLowerCase();
-  const ours = normKey(po.get('PO Code')).map((c) => inwardCodes.has(c) || c.startsWith(soPrefix));
+  const ours = normKey(po.get('PO Code')).map((c) => inwardCodes.has(c) || isOwnD2cCode(c));
   if (ours.some(Boolean)) {
     ctx.log(`  left out ${fmtInt(countTrue(ours))} open purchase order row(s) of our D2C transfers' inward POs (counted by ${D2C_TRANSFERS_FILE})`);
     po = po.filter(not(ours));

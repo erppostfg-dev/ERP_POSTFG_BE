@@ -139,7 +139,7 @@ describe('users', () => {
 describe('roles', () => {
   it('lists the fixed roles with their page access and the pages', async () => {
     const res = await api().get(`${V}/roles`).set('Cookie', admin.cookie).expect(200);
-    expect(res.body.data.map((r: { key: string }) => r.key).sort()).toEqual(['admin', 'bulk-approver', 'bulk-finance', 'bulk-institutional', 'bulk-marketing', 'demand-planner', 'developer', 'operations-executive', 'operations-manager', 'viewer', 'warehouse-executive', 'warehouse-manager']);
+    expect(res.body.data.map((r: { key: string }) => r.key).sort()).toEqual(['admin', 'bulk-approver', 'bulk-finance', 'bulk-head-office', 'bulk-institutional', 'bulk-marketing', 'demand-planner', 'developer', 'operations-executive', 'operations-manager', 'viewer', 'warehouse-executive', 'warehouse-manager']);
     const pages = await api().get(`${V}/roles/pages`).set('Cookie', admin.cookie).expect(200);
     expect(JSON.stringify(pages.body.data)).toContain('/masters/pep-skus');
   });
@@ -151,8 +151,10 @@ describe('roles', () => {
     expect((await api().get('/api/v1/masters/pep-skus').set('Cookie', exec.cookie)).status).toBe(403);
   });
 
-  it('admin / developer cannot be changed; unknown role or access value refused', async () => {
-    expect((await api().patch(`${V}/roles/admin`).set('Cookie', admin.cookie).send({ grants: { '/admin': 'none' } })).body.error.code).toBe('ROLE_IS_SYSTEM');
+  it('developer cannot be changed, admin only on the listed pages (never /admin); unknown role or access value refused', async () => {
+    // 2026-12-02: only the developer is locked (Editor everywhere); Admin is editable so a new page can reach it
+    expect((await api().patch(`${V}/roles/developer`).set('Cookie', admin.cookie).send({ grants: {} })).body.error.code).toBe('ROLE_IS_SYSTEM');
+    expect((await api().patch(`${V}/roles/admin`).set('Cookie', admin.cookie).send({ grants: { '/admin': 'none' } })).body.error.code).toBe('ROLE_PAGE_NOT_ALLOWED');
     expect((await api().patch(`${V}/roles/nope`).set('Cookie', admin.cookie).send({ grants: {} })).body.error.code).toBe('ROLE_NOT_FOUND');
     expect((await api().patch(`${V}/roles/viewer`).set('Cookie', admin.cookie).send({ grants: { '/masters': 'owner' } })).status).toBe(400);
   });

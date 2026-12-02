@@ -1,5 +1,5 @@
 import {
-  D2C_BALANCE_CLOSED_REASON, D2C_CODE, D2C_PACKAGE_STATUS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_SO_ITEM_DONE, D2C_SYNC, D2cStage, round2, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE,
+  D2C_BALANCE_CLOSED_REASON, isOwnD2cCode, D2C_PACKAGE_STATUS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_SO_ITEM_DONE, D2C_SYNC, D2cStage, round2, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE,
 } from '../../constants';
 import type { DetailsPurchaseOrder, MasterPurchaseOrder, PoInvoice, PoInvoiceGrn, PoInvoiceSkuQty } from '../../entities';
 import { HttpError, sleep } from '../intransit/sources/http';
@@ -380,7 +380,7 @@ export const joinInwardCodes = (invoices: Pick<PoInvoice, 'id' | 'inwardPoState'
  * is left as it is.
  */
 export const inwardCodesAreOurs = (value: string | null | undefined): boolean =>
-  !value || value.split(',').map((x) => x.trim()).filter(Boolean).every((x) => x.toLowerCase().startsWith(D2C_CODE.SO_PREFIX.toLowerCase()));
+  !value || value.split(',').map((x) => x.trim()).filter(Boolean).every((x) => isOwnD2cCode(x));
 
 /*
  * Inward POs made by hand in Uniware (user, 2026-12-01): the warehouses often make the inward PO of a transfer
@@ -403,7 +403,7 @@ export interface AdoptPlan {
 
 /** The codes typed in poNumberInwardCWH that are not the tool's own (<SO code>-<n>), in the order typed. */
 export const typedInwardCodes = (value: string | null | undefined): string[] =>
-  [...new Set((value ?? '').split(',').map((x) => x.trim()).filter((x) => x && !x.toLowerCase().startsWith(D2C_CODE.SO_PREFIX.toLowerCase())))];
+  [...new Set((value ?? '').split(',').map((x) => x.trim()).filter((x) => x && !isOwnD2cCode(x)))];
 
 export const planAdoption = (uid: string, typed: string | null | undefined, invoices: AdoptInvoice[]): AdoptPlan => {
   const none: AdoptPlan = { take: [], logs: [], problem: null };

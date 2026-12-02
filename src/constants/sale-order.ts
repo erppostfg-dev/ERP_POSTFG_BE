@@ -5,9 +5,10 @@
 import { PO_ACTIVE_STATUS } from './db';
 
 /**
- * Sale order code: erp_<yyyymmdd><serial>, e.g. erp_20261019001 (user, 2026-10-19: prefix erp_ instead of sf_; the
- * codes made before were renamed by migration SaleOrderPrefixErp + the sale-orders:prefix script for the CSVs).
- * The serial comes from sale_order_code_counter: one row per date; a new date starts at 1, the same date adds 1.
+ * Sale order code: erp_<type>_<yyyymmdd><serial>, small letters, e.g. erp_b2b_20261202001 (PM / user 2026-12-02; before:
+ * erp_<yyyymmdd><serial>, and before 2026-10-19 sf_; codes already made stay as they are).
+ * The serial comes from sale_order_code_counter: one row per date, SHARED by every type (user 2026-12-02): a new date
+ * starts at 1, each code of that day adds 1, so a code stays unique even if its type part were wrong.
  */
 export const SALE_ORDER_CODE = {
   PREFIX: 'erp_',
@@ -16,8 +17,28 @@ export const SALE_ORDER_CODE = {
   SERIAL_DIGITS: 3,
 } as const;
 
-export const saleOrderCode = (date: string, serial: number): string =>
-  `${SALE_ORDER_CODE.PREFIX}${date.replace(/-/g, '')}${String(serial).padStart(SALE_ORDER_CODE.SERIAL_DIGITS, '0')}`;
+/**
+ * The <type> part of a sale order code (user 2026-12-02): channel POs by the channel's type in the Channel master
+ * (master_channels.channel_type B2C -> b2c, anything else / empty -> b2b), bulk orders by their order type, internal
+ * (D2C) transfers int (D2C_CODE.SO_PREFIX).
+ */
+export const SALE_ORDER_TYPE = {
+  B2B: 'b2b',
+  B2C: 'b2c',
+  INSTITUTIONAL: 'ins',
+  MARKETING: 'mkt',
+  HEAD_OFFICE: 'oth',
+  INTERNAL_TRANSFER: 'int',
+} as const;
+export type SaleOrderType = (typeof SALE_ORDER_TYPE)[keyof typeof SALE_ORDER_TYPE];
+
+/** master_channels.channel_type that makes a b2c code (compared trimmed, any case); everything else = b2b. */
+export const B2C_CHANNEL_TYPE = 'b2c';
+export const saleTypeOfChannel = (channelType: string | null | undefined): SaleOrderType =>
+  (channelType ?? '').trim().toLowerCase() === B2C_CHANNEL_TYPE ? SALE_ORDER_TYPE.B2C : SALE_ORDER_TYPE.B2B;
+
+export const saleOrderCode = (type: SaleOrderType, date: string, serial: number): string =>
+  `${SALE_ORDER_CODE.PREFIX}${type}_${date.replace(/-/g, '')}${String(serial).padStart(SALE_ORDER_CODE.SERIAL_DIGITS, '0')}`;
 
 /** master_purchase_orders status values of a new PO, as PEPIMS writes them (mcaff_inv, checked 2026-10-08). */
 export const NEW_PO_STATUS = {

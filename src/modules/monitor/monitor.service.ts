@@ -4,6 +4,7 @@ import { env } from '../../config/env';
 import { MONITOR, MONITOR_ERRORS, MONITOR_PEOPLE } from '../../constants';
 import { User } from '../../entities';
 import { checkAccess, insights, onServer, type AccessCheck } from './aws';
+import { latestAs } from './query-names';
 
 /*
  * Admin > Monitor (2026-11-05, developers only): POST_FG's own health over time (from the PROCESS_HEARTBEAT line every
@@ -194,24 +195,24 @@ const group = (r: Record<string, string>, what: string, where: string): RawGroup
 
 const serverErrors = async (from: Date, to: Date) => (await insights(
   `filter code in ${list(MONITOR_ERRORS.API_CODES)} and ${notCodes('errorCode', MONITOR_ERRORS.SKIP_ERROR_CODES)}`
-  + ' | stats count() as n, min(@timestamp) as first, max(@timestamp) as last, count_distinct(userId) as people, latest(error) as error,'
-  + ' latest(requestId) as requestId, latest(status) as status, latest(userId) as lastUser, latest(level) as level by errorCode, method, path'
+  + ` | stats count() as n, min(@timestamp) as first, max(@timestamp) as last, count_distinct(userId) as people, ${latestAs('error')},`
+  + ` ${latestAs('requestId')}, ${latestAs('status')}, ${latestAs('userId', 'lastUser')}, ${latestAs('level')} by errorCode, method, path`
   + ' | sort last desc',
   from, to, MONITOR_ERRORS.LIMIT,
 )).map((r) => group(r, r.errorCode ?? '', `${r.method ?? ''} ${r.path ?? ''}`.trim()));
 
 const backgroundErrors = async (from: Date, to: Date) => (await insights(
   `filter level in ["warn", "error"] and ${notCodes('code', MONITOR_ERRORS.NOT_FAILURES)}`
-  + ' | stats count() as n, min(@timestamp) as first, max(@timestamp) as last, latest(msg) as msg, latest(reason) as reason, latest(fix) as fix,'
-  + ' latest(error) as error, latest(jobId) as jobId, latest(requestId) as requestId, latest(level) as level by code, source'
+  + ` | stats count() as n, min(@timestamp) as first, max(@timestamp) as last, ${latestAs('msg')}, ${latestAs('reason')}, ${latestAs('fix')},`
+  + ` ${latestAs('error')}, ${latestAs('jobId')}, ${latestAs('requestId')}, ${latestAs('level')} by code, source`
   + ' | sort last desc',
   from, to, MONITOR_ERRORS.LIMIT,
 )).map((r) => ({ ...group(r, r.code ?? '', r.source ?? ''), error: r.error || r.msg || '' }));
 
 const browserErrors = async (from: Date, to: Date) => (await insights(
   'filter code = "CLIENT_ERROR"'
-  + ' | stats count() as n, min(@timestamp) as first, max(@timestamp) as last, count_distinct(userId) as people, latest(error) as error,'
-  + ' latest(status) as status, latest(userId) as lastUser, latest(level) as level by kind, errorCode, page'
+  + ` | stats count() as n, min(@timestamp) as first, max(@timestamp) as last, count_distinct(userId) as people, ${latestAs('error')},`
+  + ` ${latestAs('status')}, ${latestAs('userId', 'lastUser')}, ${latestAs('level')} by kind, errorCode, page`
   + ' | sort last desc',
   from, to, MONITOR_ERRORS.LIMIT,
 )).map((r) => group(r, [r.kind, r.errorCode].filter(Boolean).join(' · '), r.page ?? ''));
@@ -329,8 +330,8 @@ const peopleRows = async (from: Date, to: Date): Promise<PersonRow[]> => {
     ),
     insights(
       `filter ispresent(userId) and (${SAW_ERROR} or code = "CLIENT_ERROR")`
-      + ' | stats latest(errorCode) as code, latest(kind) as kind, latest(path) as path, latest(page) as page, latest(error) as error,'
-      + ' max(@timestamp) as at, latest(requestId) as requestId by userId',
+      + ` | stats ${latestAs('errorCode', 'code')}, ${latestAs('kind')}, ${latestAs('path')}, ${latestAs('page')}, ${latestAs('error')},`
+      + ` max(@timestamp) as at, ${latestAs('requestId')} by userId`,
       from, to, MONITOR_PEOPLE.LIMIT,
     ),
   ]);

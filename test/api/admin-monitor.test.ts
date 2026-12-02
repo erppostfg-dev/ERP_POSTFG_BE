@@ -32,6 +32,17 @@ vi.mock('../../src/modules/monitor/aws', () => ({
   checkAccess: aws.checkAccess,
 }));
 
+/**
+ * CloudWatch refuses a result named like a log field (2026-12-02: "Cycle found in operation dependency graph" emptied
+ * the Errors and People cards): a latest() result is always r_<name>, never `x(f) as f`.
+ */
+const expectNoFieldNamedResults = (queries: string[]) => {
+  for (const q of queries) {
+    expect(q).not.toMatch(/latest\(\s*[\w@]+\s*\)\s+as\s+(?!r_)\w+/);
+    for (const m of q.matchAll(/\w+\(\s*([\w@]+)\s*\)\s+as\s+(\w+)/g)) expect(m[2]).not.toBe(m[1]);
+  }
+};
+
 const V = '/api/v1/admin/monitor';
 let dev: TestLogin;
 
@@ -50,7 +61,7 @@ const answer = (query: string): Record<string, string>[] => {
       { userId: '999999', requests: '5', errors: '0', serverErrors: '0', browserErrors: '0', slow: '0', lastSeen: '2026-12-01 09:00:00.000' },
     ];
   }
-  if (query.includes('latest(errorCode) as code')) {
+  if (query.includes('latest(errorCode) as r_code')) {
     return [{ userId: String(devUserId), code: 'PO_NOT_VERIFIED', path: '/api/v1/po-review/12/uniware-csv', page: '/postfg/operations/po-review', error: 'Verify the PO first', at: '2026-12-01 09:59:00.000', requestId: 'req-abc1' }];
   }
   if (query.startsWith('filter userId =')) {
@@ -186,6 +197,7 @@ describe('Admin > Monitor', () => {
     const queries = aws.insights.mock.calls.map((c) => String(c[0]));
     expect(queries.find((q) => q.includes('by errorCode, method, path'))).toContain('errorCode != "UNAUTHENTICATED"');
     expect(queries.find((q) => q.includes('by code, source'))).toContain('code != "API_SLOW"');
+    expectNoFieldNamedResults(queries);
   });
 
   it('errors on a laptop: says so, reads nothing', async () => {
@@ -279,6 +291,7 @@ describe('People & Errors (2026-12-01)', () => {
     expect(d.people.data[1]).toMatchObject({ userId: 999999, name: null, email: null, lastError: null });
     // signed-out checks are not counted as errors people saw
     expect(String(aws.insights.mock.calls[0][0])).toContain('errorCode != "UNAUTHENTICATED"');
+    expectNoFieldNamedResults(aws.insights.mock.calls.map((c) => String(c[0])));
     expect((await api().get(`${V}/people?window=2y`).set('Cookie', dev.cookie)).status).toBe(400);
   });
 

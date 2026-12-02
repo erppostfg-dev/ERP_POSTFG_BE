@@ -226,6 +226,26 @@ describe('the email webhook', () => {
     expect((await uploadsOf('IRA91000410')).map((u) => u.status).sort()).toEqual(['queued', 'queued']);
   });
 
+  // 2026-12-02 (prod): Purplle's every PO email carries the small print "Revisions in Product Shelf Life"; the body's
+  // "revis" let 15 re-labelled emails of POs already in POST_FG through to OCR. Now the body counts only for Blinkit.
+  it('Purplle: a "MANASH PO" email of a PO already in POST_FG is not taken, though its body says "Revisions"', async () => {
+    await setChannel('purplle', { enabled: true, processFrom: '2026-10-25T00:00:00.000Z' }).expect(200);
+    // Purplle SOR = master id 18 on prod (CHANNEL_MASTER_IDS)
+    const name = 'Purplle SOR';
+    await insert('master_channels', { id: 18, slug: 'purplle-sor', display_name: name, db_aliases: [name, 'purplle'], has_processor: 1, is_active: 1 });
+    await insert('po_uploads', { source: 'email', channel: name, po_number: '4300136601', status: 'completed', ocr_status: 'success', email_message_id: '<old-purplle@purplle.com>' });
+    const mail = (subject: string, id: string) => api().post(`${V}/po-intake/email`).set('X-Webhook-Secret', SECRET)
+      .field('from', 'amol.bhosale@purplle.com').field('subject', subject).field('messageId', id).field('provider', 'gmail-pubsub')
+      .field('receivedAt', '2026-11-27T11:44:15.000Z').field('label', 'Po-Intake')
+      .field('bodyText', 'Terms: 06. ... c. Variations in Product Grammage d. Revisions in Product Shelf Life 07. The Company reserves the right ...')
+      .attach('files', Buffer.from('%PDF fake'), 'PO_4300136601.PDF');
+    await mail('MANASH PO 4300136601 Dt 27/11/2026', '<relabelled-601@purplle.com>').expect(202);
+    expect(await rows('SELECT id FROM po_uploads WHERE email_message_id = ?', ['<relabelled-601@purplle.com>'])).toEqual([]);
+    // a NEW PO from the same kind of email is taken as usual
+    await mail('MANASH PO 4300136699 Dt 27/11/2026', '<new-699@purplle.com>').expect(202);
+    expect((await rows<{ status: string }>('SELECT status FROM po_uploads WHERE email_message_id = ?', ['<new-699@purplle.com>'])).map((r) => r.status)).toEqual(['queued']);
+  });
+
   it('daily limit: over today\'s limit the next PO is held', async () => {
     await setChannel('bigbasket', { enabled: true, dailyLimit: 1, processFrom: '2026-10-25T00:00:00.000Z' }).expect(200);
     await sendEmail({ po: 'IRA91000500' }).expect(202);

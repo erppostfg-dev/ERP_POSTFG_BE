@@ -13,7 +13,14 @@ import { ACCESS_LEVEL, AccessLevel } from './db';
 /** Only these roles may add / change users and roles (user: "admin and dev can add the users"). */
 export const USER_ADMIN_ROLES: readonly RoleKey[] = [ROLES.ADMIN, ROLES.DEVELOPER];
 
-/** Built-in roles: full access, cannot be edited from the screen (so nobody locks everyone out). */
+/**
+ * Roles with Editor on EVERY page, new ones included, whatever their rows say (2026-12-02, user: "a new tab: hidden
+ * to everyone, only the developer gets the access"). Their page access cannot be changed in the Roles tab (locked).
+ * Admin is NOT here: it keeps its saved rows and a new page starts Hidden for it too; an admin / developer gives it.
+ */
+export const FULL_ACCESS_ROLES: readonly RoleKey[] = [ROLES.DEVELOPER];
+
+/** Built-in roles (never deleted / renamed). Only FULL_ACCESS_ROLES are locked in the Roles tab since 2026-12-02. */
 export const SYSTEM_ROLES: readonly RoleKey[] = [ROLES.DEVELOPER, ROLES.ADMIN];
 
 /** Pages a custom role can NOT be given from the screen (managing users stays with admin / developer). */
@@ -82,13 +89,18 @@ export const ROLE_CATALOG: readonly RoleDef[] = [
     key: 'bulk-marketing', label: 'Bulk Orders: Marketing', description: 'Creates and sees Marketing bulk orders in the Bulk Orders portal only', isSystem: false,
     grants: { '/bulk-orders/marketing': E },
   },
+  // 2026-12-02 (user): Head office orders on their own (migration BulkHeadOfficePage)
+  {
+    key: 'bulk-head-office', label: 'Bulk Orders: Head Office', description: 'Creates and sees Head office bulk orders in the Bulk Orders portal only', isSystem: false,
+    grants: { '/bulk-orders/head-office': E },
+  },
   {
     key: 'bulk-institutional', label: 'Bulk Orders: Institutional', description: 'Creates and sees Institutional bulk orders in the Bulk Orders portal only', isSystem: false,
     grants: { '/bulk-orders/institutional': E },
   },
   {
     key: 'bulk-approver', label: 'Bulk Orders: Approver', description: 'Sees every bulk order and approves or rejects them in the Bulk Orders portal only', isSystem: false,
-    grants: { '/bulk-orders/approve': E, '/bulk-orders/marketing': V, '/bulk-orders/institutional': V },
+    grants: { '/bulk-orders/approve': E, '/bulk-orders/marketing': V, '/bulk-orders/head-office': V, '/bulk-orders/institutional': V },
   },
   // v2 piece 5b (2026-11-24, migration BulkFinance): + the special permission bulk-orders:verify-payment
   {
@@ -101,7 +113,7 @@ export const ROLE_CATALOG: readonly RoleDef[] = [
  * Roles that open ONLY the Bulk Orders portal (2026-11-24, gap B): a person whose roles are all of these is a portal-only
  * person: the welcome email links to the portal (BULK_PORTAL_URL) and a sign-in started on POST_FG lands on the portal.
  */
-export const BULK_ONLY_ROLES: readonly string[] = ['bulk-marketing', 'bulk-institutional', 'bulk-approver', 'bulk-finance'];
+export const BULK_ONLY_ROLES: readonly string[] = ['bulk-marketing', 'bulk-head-office', 'bulk-institutional', 'bulk-approver', 'bulk-finance'];
 export const isBulkOnly = (roles: readonly string[]): boolean => roles.length > 0 && roles.every((r) => BULK_ONLY_ROLES.includes(r));
 
 /** users.id / roles.key in a URL. */
