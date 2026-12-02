@@ -16,7 +16,7 @@ import { AppDataSource } from '../../config/data-source';
 import { appError } from '../../utils/AppError';
 import { checkDate, inputPathFor } from './input-store';
 import { DB_MASTER_FILES, mastersFromDb } from './masters-export';
-import { getReportFile, getRun, runFilePath } from './runs.service';
+import { getReportFile, getRun, reportDownloadName, runFilePath } from './runs.service';
 import { resolveStored } from './s3/inputs';
 import { dataOf, queuedOf } from './s3/queue';
 import { reportDirOf } from './s3/run-store';
@@ -137,8 +137,7 @@ export const reportBlob = async (id: string): Promise<StoredBlob> => {
   }
   const run = await findRunRow(id);
   if (run.status !== INTRANSIT_RUN_STATUS.SUCCEEDED || !run.reportPath?.startsWith('s3:')) throw appError(ERROR_CODES.INTRANSIT_RUN_NOT_DONE, id, run.status);
-  const day = (run.asOf ?? '').replace(/-/g, '');
-  return s3Blob(run.reportPath.slice(3), INTRANSIT_REPORT_NAME.replace('.xlsx', `${day ? `_${day}` : ''}_run${id}.xlsx`), expired(id));
+  return s3Blob(run.reportPath.slice(3), reportDownloadName(run), expired(id));
 };
 
 // ---- report sheets ---------------------------------------------------------------------------------------------
