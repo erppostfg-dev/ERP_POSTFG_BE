@@ -1,0 +1,91 @@
+/*
+ * Open PO Working (2026-12-02, step 1 = masters + settings; handoff PromptForClaude/Open_PO_Working/OPEN_PO_WORKING.md).
+ * Rules and masters live in POST_FG (never read from the planners' Excel; the Excel is loaded ONCE by npm run opw:load).
+ * Own NEW tables only (TABLES.OPW_*): nothing existing is changed by this feature.
+ */
+
+/** How a channel's POs take stock (allocation order B2B -> B2C -> D2C, design lib/working.ts). */
+export const OPW_PO_TYPES = ['B2B', 'B2C', 'D2C'] as const;
+export type OpwPoType = (typeof OPW_PO_TYPES)[number];
+
+/** Zones of India a warehouse sits in / a city is in; a lane = warehouse -> zone. */
+export const OPW_ZONES = ['North', 'South', 'East', 'West', 'Central', 'North-East'] as const;
+
+/** Transport modes, cheapest first (the engine picks the cheapest mode that meets the critical date). */
+export const OPW_MODES = ['PTL', 'FTL', 'Train', 'Air'] as const;
+
+/** The masters of Open PO Working (address :type, opw_change_logs.master). */
+export const OPW_MASTER = {
+  CHANNEL_RULE: 'channel-rules',
+  WAREHOUSE: 'warehouses',
+  LANE: 'lanes',
+  CITY_ZONE: 'city-zones',
+  SKU_PACK: 'sku-packs',
+  /** The settings (one app_state value): history only. */
+  SETTINGS: 'settings',
+} as const;
+export type OpwMaster = (typeof OPW_MASTER)[keyof typeof OPW_MASTER];
+
+export const OPW_LOG_ACTION = { CREATED: 'created', UPDATED: 'updated', ACTIVATED: 'activated', DEACTIVATED: 'deactivated' } as const;
+export const OPW_LOG_SOURCE = { SCREEN: 'screen', BULK: 'bulk_upload', EXCEL_LOAD: 'excel_load' } as const;
+
+/** Limits of the master fields. */
+export const OPW_LIMITS = {
+  PRIORITY: { min: 1, max: 9 },
+  TAT_DAYS: { min: 0, max: 60 },
+  TABLES: { min: 0, max: 500 },
+  UNITS_PER_TABLE: { min: 1, max: 100_000 },
+  CASE_PACK: { min: 1, max: 100_000 },
+  CITY_MAX: 100,
+  GROUP_MAX: 50,
+  REMARK_MAX: 1000,
+  /** Rows per bulk upload. */
+  BULK_ROWS: 5000,
+  /** History rows per answer. */
+  HISTORY_MAX: 500,
+} as const;
+
+/** app_state key of the settings. */
+export const OPW_SETTINGS_KEY = 'opw:settings';
+
+/** The settings and their defaults (design lib/working.ts; user 2 Dec). */
+export const OPW_DEFAULT_SETTINGS = {
+  /** B2B POs take only stock with at least this many months of shelf life left. */
+  b2bMinShelfMonths: 18,
+  /** B2C channels: replenish for this many days of their sales. */
+  b2cReplenishDays: 15,
+  /** Cost of recalling one unit (Rs), used in the loss of a "Recall" option. */
+  recallCostPerUnit: 6,
+  /** Days to move stock between our warehouses. */
+  transferDays: 2,
+  /** A load below this weight (kg) cannot go FTL. */
+  ftlMinKg: 400,
+  /** The engine's daily run (IST, HH:MM). */
+  dailyRunTime: '08:00',
+} as const;
+export type OpwSettings = { -readonly [K in keyof typeof OPW_DEFAULT_SETTINGS]: (typeof OPW_DEFAULT_SETTINGS)[K] extends string ? string : number };
+
+/** Range of each number setting. */
+export const OPW_SETTING_RANGE: Record<Exclude<keyof OpwSettings, 'dailyRunTime'>, { min: number; max: number; int?: boolean }> = {
+  b2bMinShelfMonths: { min: 0, max: 60, int: true },
+  b2cReplenishDays: { min: 0, max: 120, int: true },
+  recallCostPerUnit: { min: 0, max: 10_000 },
+  transferDays: { min: 0, max: 30, int: true },
+  ftlMinKg: { min: 0, max: 100_000 },
+};
+export const OPW_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Addresses under /po-working. */
+export const OPW_ROUTES = {
+  BASE: '/po-working',
+  SETTINGS: '/settings',
+  SETTINGS_HISTORY: '/settings/history',
+  LIST: '/masters/:type',
+  ADD: '/masters/:type',
+  EDIT: '/masters/:type/:id',
+  ACTIVE: '/masters/:type/:id/active',
+  HISTORY: '/masters/:type/:id/history',
+  BULK_CHECK: '/masters/:type/bulk/check',
+  BULK_APPLY: '/masters/:type/bulk/apply',
+  OPTIONS: '/options',
+} as const;
