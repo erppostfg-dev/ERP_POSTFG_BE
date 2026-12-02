@@ -68,3 +68,51 @@ export const QC_INPUT_CATALOG: readonly (readonly [string, readonly string[]])[]
 ];
 
 export const QC_REPORT_NAME = 'QC_InTransit_SOH_Report.xlsx';
+
+// ---- server (R1 step 2, 2026-12-02) ------------------------------------------------------------------------------
+
+/** The QC input files that are GRN files (kept as a merged history), and the SOH ones (a copy per day). */
+export const QC_GRN_FILES: readonly string[] = QC_CHANNELS.flatMap((c) => (c.grn ? [c.grn] : []));
+export const QC_SOH_FILES: readonly string[] = QC_CHANNELS.flatMap((c) => (c.soh ? [c.soh] : []));
+
+/**
+ * The GRN history (plan v2 "GRN history"): a new GRN file replaces the history rows of each group it holds (newest
+ * wins), other rows stay; rows older than QC_GRN_KEEP_DAYS (by the day they came in, column QC_GRN_RECEIVED_COLUMN) go.
+ *   Zepto     PO + GRN Code      (the portal gives at most a month at a time)
+ *   Blinkit   PO                 (one PO per mail; no GRN date in the file)
+ *   Instamart PO                 (the 30-day mail)
+ *   Nykaa     PO + GRN Number
+ *   Purplle   PO                 (PO-level sums)
+ *   BigBasket PO + GRN No        (one mail per GRN)
+ */
+export const QC_GRN_GROUP: Readonly<Record<string, readonly string[]>> = {
+  'Zepto_GRN.csv': ['PO Code', 'GRN Code'],
+  'Blinkit_GRN.csv': ['po_number'],
+  'Instamart_GRN.csv': ['POCODE'],
+  'Nykaa_GRN.csv': ['PO Number', 'GRN Number'],
+  'Purplle_GRN.csv': ['PO NUMBER'],
+  'BigBasket_GRN.csv': ['PO No', 'GRN No'],
+};
+export const QC_GRN_KEEP_DAYS = 95;
+export const QC_GRN_RECEIVED_COLUMN = 'Received On';
+/** A day's SOH copy is used for this many days after it (then the channel has no SOH). */
+export const QC_INPUT_DAYS = 30;
+
+/**
+ * GRN reports that come by mail to the intake mailbox (via the SupplyPO group, so searched by subject phrases; 2026-12-01).
+ * Each new mail is merged into its file's history, oldest first; a mail already merged is never read again.
+ */
+export const QC_GRN_MAILS: readonly { file: string; subject: readonly string[]; attachment: RegExp }[] = [
+  // "GRN REPORT | PEP TECHNOLOGIES PRIVATE LIMITED | Last 30 Days" (phrases: the whole subject never matches as one)
+  { file: 'Instamart_GRN.csv', subject: ['GRN REPORT', 'PEP TECHNOLOGIES', 'Last 30 Days'], attachment: /\.xlsx$/i },
+  { file: 'Blinkit_GRN.csv', subject: ['PAN India GRN'], attachment: /Consolidated-GRN-Report.*\.xlsx$/i },
+  { file: 'BigBasket_GRN.csv', subject: ['GRN Completed for'], attachment: /\.xlsx$/i },
+];
+/** How far back the mailbox is searched for GRN mails. */
+export const QC_GRN_MAIL_DAYS = 35;
+
+/** A QC build's steps (options.step), besides the D2C ones it shares (building, saving, done). */
+export const QC_STEP = {
+  READING_MAILS: 'reading GRN mails',
+  READING_PEPIMS: 'fetching pepims',
+} as const;
