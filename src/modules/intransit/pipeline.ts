@@ -63,6 +63,8 @@ export interface PipelineResult {
   warnings: string[];
   /** GMV / Units / COGS per warehouse row (the in-transit mail's table). */
   whSummary: WhSummaryRow[];
+  /** The same table of the unsynced (quarantined) stock; absent when the Inventory Snapshot has no such column. */
+  whSummaryUnsynced?: WhSummaryRow[];
   /** Sheet35 values filled from the product master / Uniware / 20% of MRP (saved to the master by the server). */
   skuFills: SkuFill[];
   /** New SKUs / codes not answered yet. */
@@ -127,6 +129,7 @@ const resultOf = (ctx: Context, reportPath: string | null): PipelineResult => {
     sheetRows: Object.fromEntries(SHEET_FRAMES.filter(([, frame]) => ctx.frames.has(frame)).map(([label, frame]) => [label, ctx.get(frame).length])),
     warnings: ctx.warnings,
     whSummary: ctx.whSummary ?? [],
+    ...(ctx.whSummaryUnsynced ? { whSummaryUnsynced: ctx.whSummaryUnsynced } : {}),
     skuFills: ctx.skuFills,
     newSkus: ctx.newSkus,
   };

@@ -5,7 +5,7 @@ import type { MailAttachment } from '../mail/mailer.service';
 import { runFileBlob } from './file-preview.service';
 import { mailFileName } from './mail-files';
 import { getRun } from './runs.service';
-import type { WhSummaryRow } from './stages/wh-summary';
+import { UNSYNCED_TABLE_TITLE, type WhSummaryRow } from './stages/wh-summary';
 
 /*
  * The in-transit mail (user, 2026-10-29: "we will set up mailing later"): the WH table of a build, as the email will
@@ -38,9 +38,12 @@ export const whTotal = (rows: WhSummaryRow[]): MailRow => rows.reduce<MailRow>(
   { wh: WH_TOTAL_LABEL, gmv: 0, units: 0, cogs: 0, cogsSplit: 0 },
 );
 
-export const whSummaryMail = (rows: WhSummaryRow[], asOf: string, runId: string): WhSummaryMail => {
-  const head = ['WHs', 'GMV', 'Units', 'COGS (With Tax)', 'COGS Split'];
-  const th = head.map((h) => `<th style="${CELL}background:${HEADER_BG};text-align:left;font-weight:normal;">${h}</th>`).join('');
+const MAIL_HEAD = ['WHs', 'GMV', 'Units', 'COGS (With Tax)', 'COGS Split'];
+const P_STYLE = 'font-family:Calibri,Arial,sans-serif;font-size:14px;';
+
+/** One WH table with its Total line, as HTML and as text lines. */
+const whTable = (rows: WhSummaryRow[]): { html: string; text: string[] } => {
+  const th = MAIL_HEAD.map((h) => `<th style="${CELL}background:${HEADER_BG};text-align:left;font-weight:normal;">${h}</th>`).join('');
   const total = whTotal(rows);
   const tr = (r: MailRow, extra = '') => `<tr>${[
     `<td style="${CELL}${extra}text-align:left;">${esc(r.wh)}</td>`,
@@ -50,18 +53,31 @@ export const whSummaryMail = (rows: WhSummaryRow[], asOf: string, runId: string)
     `<td style="${CELL}${extra}text-align:right;">${pct(r.cogsSplit)}</td>`,
   ].join('')}</tr>`;
   const body = rows.map((r) => tr(r)).join('') + tr(total, `background:${HEADER_BG};font-weight:bold;`);
-  const html = `<!doctype html><html><body style="margin:0;padding:16px;">`
-    + `<p style="font-family:Calibri,Arial,sans-serif;font-size:14px;">In-transit stock as of ${esc(asOf)} (stock on hand + in transit; report #${esc(runId)}):</p>`
-    + `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table>`
-    + `</body></html>`;
   const width = Math.max(...rows.map((r) => r.wh.length), WH_TOTAL_LABEL.length, 3);
   const line = (r: MailRow) => `${r.wh.padEnd(width)}  ${inr(r.gmv).padStart(16)}  ${inr(r.units).padStart(12)}  ${inr(r.cogs).padStart(16)}  ${pct(r.cogsSplit).padStart(10)}`;
+  return {
+    html: `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table>`,
+    text: [`${'WHs'.padEnd(width)}  ${'GMV'.padStart(16)}  ${'Units'.padStart(12)}  ${'COGS (With Tax)'.padStart(16)}  COGS Split`, ...rows.map(line), line(total)],
+  };
+};
+
+/**
+ * The mail: the WH table of the stock (on hand + in transit), and under it the same table of the unsynced (quarantined)
+ * stock the first leaves out, when the build has one (2026-12-02).
+ */
+export const whSummaryMail = (rows: WhSummaryRow[], asOf: string, runId: string, unsynced?: WhSummaryRow[]): WhSummaryMail => {
+  const main = whTable(rows);
+  const un = unsynced?.length ? whTable(unsynced) : null;
+  const html = `<!doctype html><html><body style="margin:0;padding:16px;">`
+    + `<p style="${P_STYLE}">In-transit stock as of ${esc(asOf)} (stock on hand + in transit; report #${esc(runId)}):</p>`
+    + main.html
+    + (un ? `<p style="${P_STYLE}margin-top:20px;">${esc(UNSYNCED_TABLE_TITLE)}:</p>${un.html}` : '')
+    + `</body></html>`;
   const text = [
     `In-transit stock as of ${asOf} (report #${runId})`,
     '',
-    `${'WHs'.padEnd(width)}  ${'GMV'.padStart(16)}  ${'Units'.padStart(12)}  ${'COGS (With Tax)'.padStart(16)}  COGS Split`,
-    ...rows.map(line),
-    line(total),
+    ...main.text,
+    ...(un ? ['', `${UNSYNCED_TABLE_TITLE}:`, '', ...un.text] : []),
   ].join('\n');
   return { subject: `In-transit stock - ${asOf}`, html, text };
 };
@@ -70,9 +86,9 @@ export const whSummaryMail = (rows: WhSummaryRow[], asOf: string, runId: string)
 export const runMail = async (id: string): Promise<WhSummaryMail> => {
   const run = await getRun(id);
   if (run.status !== INTRANSIT_RUN_STATUS.SUCCEEDED) throw appError(ERROR_CODES.INTRANSIT_RUN_NOT_DONE, id, run.status);
-  const rows = ((run.result ?? {}) as { whSummary?: WhSummaryRow[] }).whSummary;
+  const { whSummary: rows, whSummaryUnsynced } = (run.result ?? {}) as { whSummary?: WhSummaryRow[]; whSummaryUnsynced?: WhSummaryRow[] };
   if (!rows?.length) throw appError(ERROR_CODES.INTRANSIT_FILE_NOT_FOUND, `WH summary of run ${id} (built before 29-Oct: build again)`);
-  return whSummaryMail(rows, run.asOf ?? '', id);
+  return whSummaryMail(rows, run.asOf ?? '', id, whSummaryUnsynced);
 };
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

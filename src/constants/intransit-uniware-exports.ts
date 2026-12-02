@@ -38,6 +38,14 @@ export interface UniwareExport {
   onlyFacilities?: 'stock';
 }
 
+/**
+ * The Inventory Snapshot's "Unsynced Inventory" (quarantined stock, user 2026-12-02): left out of the total stock, shown
+ * as its own WH table under it. UNSYNCED_EXPORT_ID is Uniware's internal column id (export screen > F12 > Network >
+ * export/job/create > Payload); '' = not asked for, so the snapshot has no such column and the table is not shown.
+ */
+export const UNSYNCED_COLUMN = 'Unsynced Inventory';
+export const UNSYNCED_EXPORT_ID = '';
+
 export const UNIWARE_EXPORTS: Record<string, UniwareExport> = {
   // lookups (quantities + status per PO), b2b_orders (in-transit units), combined_intransit, final_sku
   b2b: {
@@ -118,11 +126,15 @@ export const UNIWARE_EXPORTS: Record<string, UniwareExport> = {
         'putawayPending', // Putaway Pending
         'pendingStockTransfer', // Stock In Transfer
         'openPurchase', // Open Purchase
+        ...(UNSYNCED_EXPORT_ID ? [UNSYNCED_EXPORT_ID] : []), // Unsynced Inventory (optional: not a required column)
       ],
       exportFilters: [],
     },
     date_column: null,
-    header: ['Facility', 'Item Type Name', 'Item SkuCode', 'Open Sale', 'Inventory', 'Putaway Pending', 'Stock In Transfer', 'Open Purchase'],
+    header: [
+      'Facility', 'Item Type Name', 'Item SkuCode', 'Open Sale', 'Inventory', 'Putaway Pending', 'Stock In Transfer', 'Open Purchase',
+      ...(UNSYNCED_EXPORT_ID ? [UNSYNCED_COLUMN] : []),
+    ],
     onlyFacilities: 'stock',
   },
   // Every shelf of the stock facilities, as exported (user, 2026-10-29): the workbook's Shelfwise_Inventory sheet.

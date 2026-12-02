@@ -82,14 +82,26 @@ export const whSummary = (s35: Frame): { rows: WhSummaryRow[]; unpricedUnits: nu
   return { rows, unpricedUnits: Math.round(unpricedUnits) };
 };
 
-/** The workbook's WH_Summary sheet. */
-export const whSummaryFrame = (rows: WhSummaryRow[]): Frame =>
-  Frame.fromRows([...WH_COLUMNS], rows.map((r) => [r.wh, r.gmv, r.units, r.cogs, `${(r.cogsSplit * 100).toFixed(1)}%`]));
+/** The title of the second WH table: the unsynced (quarantined) stock the first one leaves out (2026-12-02). */
+export const UNSYNCED_TABLE_TITLE = 'Unsynced inventory (quarantined, not in the total stock)';
+
+const sheetRow = (r: WhSummaryRow): Cell[] => [r.wh, r.gmv, r.units, r.cogs, `${(r.cogsSplit * 100).toFixed(1)}%`];
+
+/** The workbook's WH_Summary sheet; the unsynced table, when there is one, below it after a blank line, title and header. */
+export const whSummaryFrame = (rows: WhSummaryRow[], unsynced?: WhSummaryRow[]): Frame =>
+  Frame.fromRows([...WH_COLUMNS], [
+    ...rows.map(sheetRow),
+    ...(unsynced ? [['', '', '', '', ''], [UNSYNCED_TABLE_TITLE, '', '', '', ''], [...WH_COLUMNS], ...unsynced.map(sheetRow)] : []),
+  ]);
 
 export const run = async (ctx: Context): Promise<void> => {
   const { rows, unpricedUnits } = whSummary(ctx.get('df_sheet35'));
   ctx.whSummary = rows;
-  ctx.set('df_wh_summary', whSummaryFrame(rows));
   ctx.log(`  WH summary: ${rows.map((r) => `${r.wh} ${fmtInt(r.units)}`).join(' | ')}`);
   if (unpricedUnits) ctx.log(`  WH summary: ${fmtInt(unpricedUnits)} units have no MRP / COGS in the Sheet35 master (counted in Units only)`);
+  if (ctx.frames.has('df_sheet35_unsynced')) {
+    ctx.whSummaryUnsynced = whSummary(ctx.get('df_sheet35_unsynced')).rows;
+    ctx.log(`  WH summary, unsynced: ${ctx.whSummaryUnsynced.map((r) => `${r.wh} ${fmtInt(r.units)}`).join(' | ')}`);
+  }
+  ctx.set('df_wh_summary', whSummaryFrame(rows, ctx.whSummaryUnsynced));
 };

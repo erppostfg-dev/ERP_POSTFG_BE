@@ -4,7 +4,7 @@ import { INTRANSIT_STOCK_STATUSES, MAIL_FILES, MARKETPLACE_CHANNELS } from '../.
 import { Context, fmtInt } from './context';
 import { Cell, Frame, pyStr, pyStrip, toNumber } from './frame';
 import { reportBucket } from './stages/final-sku';
-import { whRowOf } from './stages/wh-summary';
+import { UNSYNCED_TABLE_TITLE, WH_COLUMNS, whRowOf } from './stages/wh-summary';
 import { ColKind, XCell, XSheet, xlsxBytes } from './xlsx-lite';
 
 /*
@@ -106,7 +106,13 @@ const whSheets = (ctx: Context, s35: Frame): XSheet[] => {
       name: 'WH Summary',
       title: `Stock on hand + in transit as of ${ctx.settings.asOf}`,
       columns: [{ header: 'WHs', width: 26 }, { header: 'GMV', kind: 'int', width: 16 }, { header: 'Units', kind: 'int' }, { header: 'COGS (With Tax)', kind: 'int', width: 16 }, { header: 'COGS Split', kind: 'pct' }],
-      rows: (ctx.whSummary ?? []).map((r) => [r.wh, r.gmv, r.units, r.cogs, r.cogsSplit]),
+      rows: [
+        ...(ctx.whSummary ?? []).map((r) => [r.wh, r.gmv, r.units, r.cogs, r.cogsSplit]),
+        // the unsynced (quarantined) stock's table under it, when the build has one (2026-12-02)
+        ...(ctx.whSummaryUnsynced
+          ? [[], [UNSYNCED_TABLE_TITLE], [...WH_COLUMNS], ...ctx.whSummaryUnsynced.map((r) => [r.wh, r.gmv, r.units, r.cogs, r.cogsSplit])]
+          : []),
+      ],
     },
     {
       name: 'Location Map',
