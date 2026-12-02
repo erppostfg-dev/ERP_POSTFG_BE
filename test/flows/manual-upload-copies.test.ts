@@ -109,7 +109,7 @@ describe('Manual Upload: the same PO again', () => {
     expect((await rows<{ status: string }>('SELECT status FROM po_uploads'))[0].status).toBe('completed');
     const done = await upload('PO-199751.pdf', '%PDF-1.4 one', true).expect(409);
     expect(done.body.error.code).toBe('MANUAL_ALREADY_BLOCKED');
-    expect(done.body.error.message).toMatch(/sale order \(erp_\d+\).*Re-punch/);
+    expect(done.body.error.message).toMatch(/sale order \(erp_[a-z0-9]+_\d+\).*Re-punch/);
 
     await resetDb();
     await seedMasters();

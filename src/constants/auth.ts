@@ -70,6 +70,8 @@ export const PAGES: readonly PageEntry[] = [
   // type = creates that type's orders, viewer = sees them; Approve = approves (step 2).
   { slug: '/bulk-orders', label: 'Bulk Orders', section: 'Bulk Orders' },
   { slug: '/bulk-orders/marketing', label: 'Marketing orders', section: 'Bulk Orders' },
+  // 2026-12-02 (user): Head office orders get their own page + role (were on the Marketing page)
+  { slug: '/bulk-orders/head-office', label: 'Head office orders', section: 'Bulk Orders' },
   { slug: '/bulk-orders/institutional', label: 'Institutional orders', section: 'Bulk Orders' },
   { slug: '/bulk-orders/approve', label: 'Approve bulk orders', section: 'Bulk Orders' },
 ];

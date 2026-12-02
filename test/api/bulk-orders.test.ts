@@ -21,6 +21,7 @@ import { covers } from '../helpers/routes';
  * and year (also under parallel creates), saved locations per type, validation, and nothing of the PO chain touched.
  */
 covers(['GET /bulk-orders/settings/head-office', 'PUT /bulk-orders/settings/head-office']);
+covers(['GET /bulk-orders/departments']);
 covers(['GET /bulk-orders/settings/orgs', 'POST /bulk-orders/settings/orgs', 'PUT /bulk-orders/settings/orgs/:orgId']);
 covers(['POST /bulk-orders/receivers/check', 'POST /bulk-orders/duplicate-check', 'GET /bulk-orders/:id/stock', 'GET /po-review/bulk-orders/:id/stock']);
 covers(['GET /bulk-orders/customers', 'POST /bulk-orders/customers', 'PUT /bulk-orders/customers/:customerId',
@@ -146,11 +147,12 @@ describe('bulk orders: access', () => {
 });
 
 describe('bulk orders: SKU search', () => {
-  it('active SKUs with an MRP by code start / name / EAN; short text = nothing', async () => {
+  it('active SKUs with an MRP by code / name only (no EAN since 2026-12-02); short text = nothing', async () => {
     const q = async (text: string) => (await api().get(`${V}/skus`).query({ q: text, brand: 'mCaffeine' }).set('Cookie', mkt.cookie).expect(200)).body.data as { pepCode: string; mrp: number }[];
     expect((await q('SKU')).map((s) => s.pepCode)).toEqual(['SKU_A', 'SKU_B']);
     expect(await q('face wash')).toEqual([{ pepCode: 'SKU_B', name: 'Coffee Face Wash 100ml', mrp: 349, ean: '8900000000028', brand: 'mCaffeine' }]);
-    expect((await q('8900000000011')).map((s) => s.pepCode)).toEqual(['SKU_A']);
+    // 2026-12-02 (user): SKU code and name only, an EAN finds nothing
+    expect(await q('8900000000011')).toEqual([]);
     // 2026-11-30: any part of the code, spaces / _ / - ignored; name words in any order; code-start hits first
     expect((await q('KU_B')).map((s) => s.pepCode)).toEqual(['SKU_B']);
     expect((await q('sku b')).map((s) => s.pepCode)).toEqual(['SKU_B']);
@@ -603,7 +605,7 @@ describe('bulk orders step 3b: Institutional requester details + our team create
       { code: 'HYP_AHMD', name: 'D2C', group: 'child', parentCode: null },
       { code: WH, name: 'Bhiwandi', group: 'mother', parentCode: null },
       { code: 'MUM_Warehouse2', name: 'Bhiwandi child', group: 'child', parentCode: WH },
-    ], customers: [] });
+    ], customers: [], departmentChannel: null });
     expect(fields(await processIt(opsExec, i.id, { ...SALE, facilityCode: 'DS_NCR_TEST' }).expect(400))).toEqual(['facilityCode']);
     expect(await count('master_purchase_orders')).toBe(0);
   });
@@ -613,7 +615,8 @@ describe('bulk orders step 3b: Institutional requester details + our team create
     const done = (await processIt(opsExec, i.id).expect(200)).body.data;
     expect(done).toMatchObject({ status: 'processing', payment: { status: 'unbilled' }, saleOrder: { ...SALE, by: { id: opsExec.userId } } });
     const code = done.saleOrder.code as string;
-    expect(code).toMatch(/^erp_\d{11}$/);
+    // 2026-12-02: erp_<type>_ (Institutional = ins), small letters
+    expect(code).toMatch(/^erp_ins_\d{11}$/);
     expect(done.events.map((e: { action: string }) => e.action)).toEqual(['created', 'approved', 'processed']);
 
     const [po] = await rows<{ uid: string; channel: string; facility: string; customerCode: string; orderNo1: string; poNumber: string; location: string | null }>(
@@ -1926,5 +1929,95 @@ describe('bulk orders v2: notifications + remind', () => {
     await create(mkt, order({ mode: 'Porter' })).expect(201);
     expect(mailbox.sent).toEqual([]); // every email off
     expect(await bell(approver)).toHaveLength(2);
+  });
+});
+
+/*
+ * 2026-12-02 (user / PM): sale order code erp_<type>_ (ins / mkt / oth), customer code only for Institutional, total-units
+ * filter, Head office on its own page + role, department + use -> Uniware channel (Downloads/table.tsv).
+ */
+describe('bulk orders 2026-12-02: codes, customer code, units filter, Head office role, departments', () => {
+  const T = '/api/v1/po-review/bulk-orders';
+  const WH = 'MUM_WAREHOUSE2';
+  const approve = (id: string) => api().post(`${V}/${id}/approve`).set('Cookie', approver.cookie).send({}).expect(200);
+  const processIt = (id: string, body: Record<string, unknown>) => api().post(`${T}/${id}/process`).set('Cookie', opsExec.cookie).send(body);
+  const approved = async (who: TestLogin, over: Record<string, unknown>) => {
+    const o = (await create(who, order(over)).expect(201)).body.data as { id: string; poNumber: string };
+    await approve(o.id);
+    return o;
+  };
+  const csvOf = (poNumber: string) => [...s3Objects(`bulk-orders/${poNumber}/sale-order-1/`).entries()].find(([k]) => k.endsWith('.csv'))![1];
+
+  beforeEach(async () => {
+    await insert('master_facilities', { code: WH, name: 'Bhiwandi', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'MWH', source: 'manual', uniware_export: 0 });
+  });
+
+  it('Marketing / Head office: no customer code needed (CSV cell empty, nothing in the address book); codes erp_mkt_ / erp_oth_', async () => {
+    const m = await approved(mkt, {});
+    const done = (await processIt(m.id, { facilityCode: WH, uniwareChannel: 'Marketing' }).expect(200)).body.data;
+    expect(done.saleOrder).toMatchObject({ uniwareChannel: 'Marketing', customerCode: null });
+    expect(done.saleOrder.code).toMatch(/^erp_mkt_\d{11}$/);
+    expect(csvOf(m.poNumber)).toContain(',0.01,FALSE,10,,MUM_WAREHOUSE2,');
+    expect(await count('bulk_customers')).toBe(0);
+
+    const h = await approved(mkt, { type: 'head_office', lines: [{ pepCode: 'SKU_A', qty: 5 }] });
+    const ho = (await processIt(h.id, { facilityCode: WH, uniwareChannel: 'Marketing', customerCode: '' }).expect(200)).body.data;
+    expect(ho.saleOrder.code).toMatch(/^erp_oth_\d{11}$/);
+    // one shared daily counter: the second code of the day carries the next serial
+    expect(Number(ho.saleOrder.code.slice(-3))).toBe(Number(done.saleOrder.code.slice(-3)) + 1);
+  });
+
+  it('Institutional still needs the customer code (400 customerCode, nothing made)', async () => {
+    const i = await approved(inst, { type: 'institutional' });
+    expect(fields(await processIt(i.id, { facilityCode: WH, uniwareChannel: 'INSTITUTIONAL_B2B' }).expect(400))).toEqual(['customerCode']);
+    expect(await count('master_purchase_orders')).toBe(0);
+  });
+
+  it('team list: total units from / to; bad values refused', async () => {
+    await create(mkt, order({ lines: [{ pepCode: 'SKU_A', qty: 5 }] })).expect(201);
+    await create(mkt, order({ lines: [{ pepCode: 'SKU_A', qty: 150 }] })).expect(201);
+    const units = async (q: string) => ((await api().get(`${T}?${q}`).set('Cookie', opsExec.cookie).expect(200)).body.data as { totalUnits: number }[]).map((o) => o.totalUnits).sort((a, b) => a - b);
+    expect(await units('unitsMin=100')).toEqual([150]);
+    expect(await units('unitsMax=100')).toEqual([5]);
+    expect(await units('unitsMin=5&unitsMax=150')).toEqual([5, 150]);
+    expect(fields(await api().get(`${T}?unitsMin=-1&unitsMax=x`).set('Cookie', opsExec.cookie).expect(400))).toEqual(['unitsMin', 'unitsMax']);
+    expect(fields(await api().get(`${T}?unitsMin=10&unitsMax=5`).set('Cookie', opsExec.cookie).expect(400))).toEqual(['unitsMax']);
+  });
+
+  it('Head office has its own page: role Bulk Orders: Head Office; the Marketing people kept it (migration), approvers see it', async () => {
+    const ho = await loginAs('bulk-head-office');
+    const access = async (who: TestLogin) => (await api().get('/api/v1/auth/me').set('Cookie', who.cookie).expect(200)).body.data.access as Record<string, string>;
+    expect(await access(ho)).toMatchObject({ '/bulk-orders/head-office': 'editor', '/bulk-orders/marketing': 'none' });
+    expect((await access(mkt))['/bulk-orders/head-office']).toBe('editor');
+    expect((await access(approver))['/bulk-orders/head-office']).toBe('viewer');
+    await create(ho, order({ type: 'head_office', lines: [{ pepCode: 'SKU_A', qty: 5 }] })).expect(201);
+    expect((await create(ho, order()).expect(403)).body.error.code).toBe('BULK_TYPE_NOT_ALLOWED');
+    // an admin takes Head office away from the Marketing role: Marketing people can no longer place one
+    const admin = await loginAs('admin');
+    await api().patch('/api/v1/admin/roles/bulk-marketing').set('Cookie', admin.cookie).send({ grants: { '/bulk-orders/marketing': 'editor' } }).expect(200);
+    const mkt2 = await loginAs('bulk-marketing');
+    expect((await create(mkt2, order({ type: 'head_office', lines: [{ pepCode: 'SKU_A', qty: 5 }] })).expect(403)).body.error.code).toBe('BULK_TYPE_NOT_ALLOWED');
+  });
+
+  it('departments: list with uses; order keeps department + use; unknown / wrong use refused; the panel gets the channel for the brand', async () => {
+    const list = (await api().get(`${V}/departments`).set('Cookie', mkt.cookie).expect(200)).body.data as { code: string; name: string; uses: string[] }[];
+    expect(list.map((d) => d.code)).toEqual(['OTH', 'SCM', 'CLS', 'ORM', 'MKT', 'D2C']);
+    expect(list.find((d) => d.code === 'CLS')).toEqual({ code: 'CLS', name: 'CLS Team', uses: ['marketing', 'compensation'] });
+    expect(list.find((d) => d.code === 'SCM')?.uses).toEqual(['marketing']);
+    await api().get(`${V}/departments`).set('Cookie', opsExec.cookie).expect(403);
+
+    expect(fields(await create(mkt, order({ department: 'XYZ' })).expect(400))).toEqual(['department']);
+    expect(fields(await create(mkt, order({ department: 'SCM', channelUse: 'compensation' })).expect(400))).toEqual(['channelUse']);
+    const o = (await create(mkt, order({ department: 'cls', channelUse: 'compensation' })).expect(201)).body.data;
+    expect(o).toMatchObject({ department: 'CLS', channelUse: 'compensation' });
+    // Institutional orders carry no department
+    expect((await create(inst, order({ type: 'institutional', department: 'CLS' })).expect(201)).body.data.department).toBeNull();
+
+    await approve(o.id);
+    expect((await api().get(`${T}/${o.id}/process-options`).set('Cookie', opsExec.cookie).expect(200)).body.data.departmentChannel).toBe('Compensation');
+    await rows("INSERT INTO master_skus (pep_code, brand_name, product_name, mrp, is_active, bulk_orderable, created_at, updated_at) VALUES ('HYP_A', 'HYPHEN', 'Hyphen serum', 500, 1, 1, NOW(), NOW())");
+    const h = (await create(mkt, order({ brand: 'HYPHEN', department: 'MKT', lines: [{ pepCode: 'HYP_A', qty: 2 }] })).expect(201)).body.data;
+    await approve(h.id);
+    expect((await api().get(`${T}/${h.id}/process-options`).set('Cookie', opsExec.cookie).expect(200)).body.data.departmentChannel).toBe('HYP_Marketing');
   });
 });

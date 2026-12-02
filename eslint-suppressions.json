@@ -172,11 +172,6 @@
       "count": 1
     }
   },
-  "src/modules/po-pipeline/po-save.service.ts": {
-    "@typescript-eslint/no-unnecessary-type-assertion": {
-      "count": 1
-    }
-  },
   "src/modules/po-pipeline/po-uploads.service.ts": {
     "@typescript-eslint/no-unnecessary-type-assertion": {
       "count": 1

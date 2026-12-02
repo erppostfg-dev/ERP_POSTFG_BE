@@ -89,14 +89,14 @@ describe('stock check (read only)', () => {
 });
 
 describe('create SO', () => {
-  it('created: payload, SO code erp_it_<date>001, stage sale_order, logs', async () => {
+  it('created: payload, SO code erp_int_<date>001, stage sale_order, logs', async () => {
     const t = await newDraft();
     const res = await api().post(`${P}/create-so`).set('Cookie', admin.cookie).send({ ids: [t.uid] }).expect(202);
     const job = await waitJob(res.body.data.id);
     expect(job.results[0]).toMatchObject({ uid: t.uid, outcome: 'created' });
     const h = await head(t.uid);
     expect(h).toMatchObject({ soState: 'created', transferStage: 'sale_order', statusWarehouse: 'Confirmed', soError: null });
-    expect(h.orderNo1).toMatch(/^erp_it_\d{8}001$/);
+    expect(h.orderNo1).toMatch(/^erp_int_\d{8}001$/);
     const sent = calls.find((c) => c.path.endsWith('/saleOrder/create'))!;
     expect(sent.facility).toBe('TEST_FACILITY');
     expect(sent.body).toMatchObject({ saleOrder: { channel: 'mCaff_Test', customerCode: 'Test_Channel', displayOrderCode: t.reference, saleOrderItems: [{ itemSku: m.pepCode, quantity: 10, sellingPrice: 74.85, totalPrice: 748.5, channelMrp: 499 }] } });
@@ -163,7 +163,7 @@ describe('cancel and close short with an SO', () => {
     answer = (c) => (c.path.endsWith('/cancel') ? { successful: true } : { successful: true, saleOrderDTO: { code: 'x', status: 'CREATED', saleOrderItems: [{ code: item, itemSku: m.pepCode, statusCode: 'CREATED' }] } });
     await api().post(`${P}/${t.uid}/cancel`).set('Cookie', admin.cookie).send({ reason: 'not needed' }).expect(200);
     expect(await head(t.uid)).toMatchObject({ transferStage: 'cancelled', statusPlanning: 'Cancelled' });
-    expect(calls.filter((c) => c.path.endsWith('/cancel')).at(-1)?.body).toEqual({ saleOrderCode: expect.stringMatching(/^erp_it_/), saleOrderItemCodes: [item], cancellationReason: 'not needed' });
+    expect(calls.filter((c) => c.path.endsWith('/cancel')).at(-1)?.body).toEqual({ saleOrderCode: expect.stringMatching(/^erp_int_/), saleOrderItemCodes: [item], cancellationReason: 'not needed' });
   });
 
   it('close short: open item cancelled, lines cut to what Uniware did not cancel, close_short', async () => {

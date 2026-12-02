@@ -110,7 +110,7 @@ describe('bulk approve', () => {
     await fixLocation(b);
     const res = await bulk('bulk-approve', { ids: [await subId(a), await subId(b)], remark: 'checked' }).expect(200);
     expect(res.body.data.map((r: { poNumber: string; result: string }) => [r.poNumber, r.result])).toEqual([['IRA92000031', 'approved'], ['IRA92000032', 'approved']]);
-    expect(res.body.data.every((r: { saleOrderCode: string }) => /^erp_\d{11}$/.test(r.saleOrderCode))).toBe(true);
+    expect(res.body.data.every((r: { saleOrderCode: string }) => /^erp_b2b_\d{11}$/.test(r.saleOrderCode))).toBe(true);
     expect([await statusOf(a), await statusOf(b)]).toEqual(['completed', 'completed']);
     expect(await count('master_purchase_orders')).toBe(2);
     expect(await rows('SELECT status, decision_remark FROM po_review_submissions ORDER BY id')).toEqual([

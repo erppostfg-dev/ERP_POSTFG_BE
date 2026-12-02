@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  D2C_DEFAULT_SETTINGS, d2cFinancialYear, d2cInwardPoCode, d2cReferenceId, d2cSaleOrderCode, d2cTransferCode, d2cTransferMonth,
+  D2C_DEFAULT_SETTINGS, isOwnD2cCode, d2cFinancialYear, d2cInwardPoCode, d2cReferenceId, d2cSaleOrderCode, d2cTransferCode, d2cTransferMonth,
 } from '../d2c-transfers';
 import { SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE } from '../db';
 
@@ -26,9 +26,10 @@ describe('d2c transfer codes', () => {
     expect(d2cReferenceId('GGN_WAREHOUSE', '2027-01-09', 'Regular', 1)).toBe('GGN_WAREHOUSE|09Jan2027|1');
   });
 
-  it('SO code is erp_it_<yyyymmdd><NNN> and the inward PO code is <SO code>-<n>', () => {
-    expect(d2cSaleOrderCode('2026-11-03', 1)).toBe('erp_it_20261103001');
-    expect(d2cSaleOrderCode('2026-11-03', 1234)).toBe('erp_it_202611031234');
+  it('SO code is erp_int_<yyyymmdd><NNN> (2026-12-02; erp_it_ before, still ours) and the inward PO code is <SO code>-<n>', () => {
+    expect(d2cSaleOrderCode('2026-11-03', 1)).toBe('erp_int_20261103001');
+    expect(d2cSaleOrderCode('2026-11-03', 1234)).toBe('erp_int_202611031234');
+    expect([isOwnD2cCode('erp_int_20261203001-1'), isOwnD2cCode('ERP_IT_20261103001-2'), isOwnD2cCode('erp_b2b_20261203001'), isOwnD2cCode('PO-77')]).toEqual([true, true, false, false]);
     expect(d2cInwardPoCode('erp_it_20261103001', 2)).toBe('erp_it_20261103001-2');
   });
 

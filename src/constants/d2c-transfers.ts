@@ -94,8 +94,13 @@ export const D2C_CODE = {
   TRANSFER_PREFIX: 'IT',
   /** Transfer code serial: at least 3 digits (grows to 4 past 999 in a month). */
   TRANSFER_SERIAL_DIGITS: 3,
-  /** Uniware SO code: erp_it_<yyyymmdd><serial> (user, 2026-11-03). */
-  SO_PREFIX: 'erp_it_',
+  /**
+   * Uniware SO code: erp_int_<yyyymmdd><serial> (user 2026-12-02: one rule for every sale order code, int = internal
+   * transfer; was erp_it_ from 2026-11-03). Own daily counter as before (app_state d2c:so-serial).
+   */
+  SO_PREFIX: 'erp_int_',
+  /** Every prefix the tool has ever made: codes made before 2026-12-02 (erp_it_...) stay ours (inward POs, sync, feed). */
+  OWN_SO_PREFIXES: ['erp_int_', 'erp_it_'],
   SO_SERIAL_DIGITS: 3,
 } as const;
 
@@ -131,7 +136,12 @@ export const d2cReferenceId = (facilityCode: string, poDate: string, type: strin
   return `${facilityCode}|${String(d).padStart(2, '0')}${MONTH_SHORT[mo - 1]}${y}|${D2C_REFERENCE_TAG[type] ?? ''}${serial}`;
 };
 
-/** Uniware SO code: erp_it_<yyyymmdd><NNN>, e.g. erp_it_20261103001. */
+/** Uniware SO code: erp_int_<yyyymmdd><NNN>, e.g. erp_int_20261203001. A code is the tool's own when it starts with any OWN_SO_PREFIXES. */
+export const isOwnD2cCode = (code: string): boolean => {
+  const c = code.trim().toLowerCase();
+  return D2C_CODE.OWN_SO_PREFIXES.some((p) => c.startsWith(p));
+};
+
 export const d2cSaleOrderCode = (date: string, serial: number): string =>
   `${D2C_CODE.SO_PREFIX}${date.replace(/-/g, '')}${String(serial).padStart(D2C_CODE.SO_SERIAL_DIGITS, '0')}`;
 

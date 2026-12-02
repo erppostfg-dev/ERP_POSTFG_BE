@@ -14,11 +14,14 @@ import {
   NO_BRAND,
   round2,
   saleOrderCode,
+  SaleOrderType,
+  saleTypeOfChannel,
+  SALE_ORDER_TYPE,
   UNIWARE_CSV,
   UPLOAD_STATUS,
   VALIDATION_STATUS,
 } from '../../constants';
-import { DetailsPurchaseOrder, MasterPurchaseOrder, PoUpload, SaleOrderCodeCounter, ShipmentLog } from '../../entities';
+import { DetailsPurchaseOrder, MasterChannel, MasterPurchaseOrder, PoUpload, SaleOrderCodeCounter, ShipmentLog } from '../../entities';
 import { flushChanges } from '../po-overview/po-overview.live';
 import { CACHE_NS } from '../../constants/cache';
 import { forgetCache } from '../cache/cache.service';
@@ -71,6 +74,16 @@ export const takeSerial = async (m: EntityManager, date: string): Promise<number
   }
   await repo.update({ counterDate: date }, { lastSerial: row.lastSerial + 1 });
   return row.lastSerial + 1;
+};
+
+/**
+ * The <type> of a channel PO's sale order code (2026-12-02): b2c when the channel's type in the Channel master is B2C,
+ * else b2b (also for a channel without a type, e.g. Scaleglobal). One indexed read (display_name is unique).
+ */
+export const saleTypeFor = async (m: EntityManager | DataSource, channel: string | null | undefined): Promise<SaleOrderType> => {
+  if (!channel) return SALE_ORDER_TYPE.B2B;
+  const row = await m.getRepository(MasterChannel).findOne({ where: { displayName: channel }, select: { id: true, channelType: true } });
+  return saleTypeOfChannel(row?.channelType);
 };
 
 /** The code a line is punched with (its _S code for combos, PUNCH_S); a result validated before 2026-10-30 has none. */
@@ -142,6 +155,7 @@ export const poRows = (
 export const planSave = async (db: DataSource, plan: EmailPlan, now = new Date()): Promise<SavePlan[]> => {
   const today = todayIst(now);
   let serial = await peekSerial(db, today);
+  const type = await saleTypeFor(db, plan.rows[0]?.validation.channelDisplayName);
   const out: SavePlan[] = [];
   for (const row of plan.rows) {
     const v = row.validation;
@@ -154,12 +168,12 @@ export const planSave = async (db: DataSource, plan: EmailPlan, now = new Date()
       : upload.poUid ? 'PO rows already saved (only the CSV is missing)'
       : '';
 
-    const ocr = (upload?.ocrResult ?? row.values.ocrResult ?? {}) as Record<string, unknown>;
+    const ocr = (upload?.ocrResult ?? row.values.ocrResult ?? {});
     // processed.json in S3 (decided 2026-10-08: `document` until the PM adds a column for it).
     const dates = await poDatesOf(plan, row);
     const { master, details } = poRows(v, { today, now, ...dates, document: (ocr.processed_json as string | undefined) ?? null });
     const csvRelPath = path.posix.join(path.posix.dirname(row.relPath), UNIWARE_CSV.FILE_NAME(v.poNumber, today));
-    out.push({ row, upload, skip, master, details, nextCode: saleOrderCode(today, skip ? 0 : serial), csvRelPath });
+    out.push({ row, upload, skip, master, details, nextCode: saleOrderCode(type, today, skip ? 0 : serial), csvRelPath });
     if (!skip) serial++;
   }
   return out;
@@ -230,7 +244,7 @@ export const applySave = async (db: DataSource, folder: string, plans: SavePlan[
       const csvFile = path.join(folder, p.csvRelPath);
       await db.transaction(async (m) => {
         const serial = await takeSerial(m, p.master.entryDate as string);
-        code = saleOrderCode(p.master.entryDate as string, serial);
+        code = saleOrderCode(await saleTypeFor(m, p.master.channel), p.master.entryDate as string, serial);
         // The sale order code also goes into orderNo1 (PEPIMS's "Order No 1"; user, 2026-10-14).
         const masterRow = await m.getRepository(MasterPurchaseOrder).save(m.getRepository(MasterPurchaseOrder).create({ ...p.master, orderNo1: code }));
         const details = m.getRepository(DetailsPurchaseOrder);

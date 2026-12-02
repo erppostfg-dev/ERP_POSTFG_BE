@@ -42,7 +42,7 @@ import { editRules, lockedChanges } from './review-edit-rules';
 import { AppError, appError } from '../../utils/AppError';
 import { readS3Json, siblingS3Url, writeS3Text } from '../email-intake/s3-mirror.service';
 import { ProcessedPo } from '../po-processing/common/processed-po';
-import { csvOf, poRows, takeSerial } from '../po-pipeline/po-save.service';
+import { csvOf, poRows, saleTypeFor, takeSerial } from '../po-pipeline/po-save.service';
 import { issueKey, originalValues } from '../po-pipeline/po-uploads.service';
 import { MasterDataReader, matchKey } from '../po-validation/master-data';
 import { todayIst, validatePo, ValidationResult } from '../po-validation/validate-po';
@@ -258,7 +258,7 @@ const savePo = async (
   let poUid = '';
   await AppDataSource.transaction(async (m) => {
     const locked = await lockUpload(m, uploadId, status);
-    code = saleOrderCode(today, await takeSerial(m, today));
+    code = saleOrderCode(await saleTypeFor(m, rows.master.channel), today, await takeSerial(m, today));
     const masterRepo = m.getRepository(MasterPurchaseOrder);
     // The sale order code also goes into orderNo1 (PEPIMS's "Order No 1"; user, 2026-10-14).
     const masterRow = await masterRepo.save(masterRepo.create({ ...rows.master, orderNo1: code }));

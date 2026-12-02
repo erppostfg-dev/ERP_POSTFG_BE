@@ -157,7 +157,7 @@ describe('the whole Manual Upload flow: upload -> S3 -> OCR "first_club" -> proc
     const [u] = await rows<{ status: string; po_number: string; channel: string }>("SELECT status, po_number, channel FROM po_uploads WHERE po_number = 'PO-199751-FRHHYDMDL01'");
     expect(u).toMatchObject({ status: 'completed', channel: 'FIRST CLUB' });
     const [po] = await rows<{ orderNo1: string }>("SELECT orderNo1 FROM master_purchase_orders WHERE poNumber = 'PO-199751-FRHHYDMDL01'");
-    expect(po.orderNo1).toMatch(/^erp_\d{11}$/);
+    expect(po.orderNo1).toMatch(/^erp_b2b_\d{11}$/);
     const keys = [...s3Objects().keys()];
     expect(keys.some((k) => k.includes('manual-upload') && k.endsWith('processed.json'))).toBe(true);
     const csv = [...s3Objects().entries()].find(([k]) => k.endsWith('.csv') && k.includes('PO-199751-FRHHYDMDL01'))?.[1] ?? '';

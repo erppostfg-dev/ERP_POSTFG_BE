@@ -17,6 +17,8 @@
  * payment, timeline, M1 (Uniware customer code).
  */
 
+import { SALE_ORDER_TYPE, SaleOrderType } from './sale-order';
+
 /** The kinds of bulk order (stored value). */
 export const BULK_ORDER_TYPE = {
   MARKETING: 'marketing',
@@ -47,14 +49,18 @@ export const BULK_PO_PREFIX: Record<BulkOrderType, string> = {
 export const BULK_PAGE = {
   ROOT: '/bulk-orders',
   MARKETING: '/bulk-orders/marketing',
+  HEAD_OFFICE: '/bulk-orders/head-office',
   INSTITUTIONAL: '/bulk-orders/institutional',
   APPROVE: '/bulk-orders/approve',
 } as const;
 
-/** The page that gives access to a type's orders (Head office = the Marketing page: the same people, user 2026-11-23). */
+/**
+ * The page that gives access to a type's orders. Head office: its own page since 2026-12-02 (user: role "Bulk Orders:
+ * Head Office"; was the Marketing page from 2026-11-23); migration BulkHeadOfficePage gave everyone Marketing's level on it.
+ */
 export const BULK_TYPE_PAGE: Record<BulkOrderType, string> = {
   [BULK_ORDER_TYPE.MARKETING]: BULK_PAGE.MARKETING,
-  [BULK_ORDER_TYPE.HEAD_OFFICE]: BULK_PAGE.MARKETING,
+  [BULK_ORDER_TYPE.HEAD_OFFICE]: BULK_PAGE.HEAD_OFFICE,
   [BULK_ORDER_TYPE.INSTITUTIONAL]: BULK_PAGE.INSTITUTIONAL,
 };
 
@@ -370,6 +376,8 @@ export const BULK_ORDERS = {
     DUPLICATE_CHECK: '/duplicate-check',
     /** 2026-11-24: stock of the order's SKUs at the mother warehouses (approvers). */
     STOCK: '/:id/stock',
+    /** 2026-12-02: departments + uses for the order form (any bulk person). Before '/:id'. */
+    DEPARTMENTS: '/departments',
   },
   /** Lines per order (per receiver on a several-receivers order). */
   LINES_MAX: 200,
@@ -388,6 +396,8 @@ export const BULK_ORDERS = {
   DUPLICATE_MAX: 5,
   /** 2026-11-24 (M5.6): our team's list filter waitingDays = ready orders waiting more than N days (1..WAITING_DAYS_MAX). */
   WAITING_DAYS_MAX: 365,
+  /** 2026-12-02: total-units filter bounds (unitsMin / unitsMax). */
+  UNITS_FILTER_MAX: 10_000_000,
   CUSTOMER_ADDRESSES_MAX: 50,
   /** Units per line. */
   QTY_MAX: 1_000_000,
@@ -427,6 +437,7 @@ export const BULK_ORDERS = {
   /** v2 1d: Fast-track remarks + Marketing purpose (= their columns). */
   FAST_TRACK_REMARKS_MAX: 500,
   PURPOSE_MAX: 200,
+  DEPARTMENT_MAX: 10,
   /** 10 digits after spaces / dashes and a +91 or leading 0 are removed. */
   PHONE_RE: /^\d{10}$/,
   PINCODE_RE: /^[1-9]\d{5}$/,
@@ -469,6 +480,32 @@ export const BULK_ORDERS_TEAM = {
  *   - The (optional) Verify panel's "Send back" undoes a wrong one: that sale order cancelled (kept, Inactive), the order
  *     approved again.
  */
+/**
+ * Bulk types whose sale order needs the Uniware customer code (user 2026-12-02: "only Institutional needs it; Marketing and
+ * Head office don't"). The others may leave it empty: the Uniware CSV's Customer Code cell is then empty.
+ */
+export const BULK_CUSTOMER_CODE_REQUIRED: readonly BulkOrderType[] = [BULK_ORDER_TYPE.INSTITUTIONAL];
+
+/** The <type> of a bulk order's sale order code (user 2026-12-02): erp_ins_ / erp_mkt_ / erp_oth_ (constants/sale-order.ts). */
+export const BULK_SALE_ORDER_TYPE: Record<BulkOrderType, SaleOrderType> = {
+  [BULK_ORDER_TYPE.INSTITUTIONAL]: SALE_ORDER_TYPE.INSTITUTIONAL,
+  [BULK_ORDER_TYPE.MARKETING]: SALE_ORDER_TYPE.MARKETING,
+  [BULK_ORDER_TYPE.HEAD_OFFICE]: SALE_ORDER_TYPE.HEAD_OFFICE,
+};
+
+/**
+ * Department + use -> Uniware channel (user 2026-12-02, Downloads/table.tsv; table bulk_uniware_channels, migration
+ * BulkDepartments). A Marketing / Head office order names its department (OTH, SCM, CLS, ORM, MKT, D2C) and its use;
+ * with the order's brand that picks the Uniware channel our team's Create sale order panel fills in (still editable).
+ * The department only picks the channel: it is NOT in the sale order code (user 2026-12-02).
+ */
+export const BULK_CHANNEL_USE = {
+  MARKETING: 'marketing',
+  COMPENSATION: 'compensation',
+} as const;
+export type BulkChannelUse = (typeof BULK_CHANNEL_USE)[keyof typeof BULK_CHANNEL_USE];
+export const BULK_CHANNEL_USES = Object.values(BULK_CHANNEL_USE) as BulkChannelUse[];
+
 export const BULK_SALE = {
   /** Order types our team can process now (Institutional 2026-11-12, Marketing 2026-11-13). */
   TYPES: [BULK_ORDER_TYPE.INSTITUTIONAL, BULK_ORDER_TYPE.MARKETING, BULK_ORDER_TYPE.HEAD_OFFICE] as BulkOrderType[],
@@ -543,6 +580,9 @@ export const BULK_BODY = {
   PINCODES: 'pincodes',
   EXCLUDE_ID: 'excludeId',
   WAITING_DAYS: 'waitingDays',
+  /** 2026-12-02: list filter on the order's total units, from / to (both optional, whole numbers). */
+  UNITS_MIN: 'unitsMin',
+  UNITS_MAX: 'unitsMax',
   /** 2026-11-24: buyer organisation { name, active?, emails? }. */
   NAME: 'name',
   EMAILS: 'emails',
@@ -568,6 +608,9 @@ export const BULK_BODY = {
   /** v2 1d. */
   FAST_TRACK_REMARKS: 'fastTrackRemarks',
   PURPOSE: 'purpose',
+  /** 2026-12-02: Marketing / Head office: the ordering department (code, e.g. CLS) and the use (marketing / compensation). */
+  DEPARTMENT: 'department',
+  CHANNEL_USE: 'channelUse',
   LINES: 'lines',
   LABEL: 'label',
   PEP_CODE: 'pepCode',
