@@ -221,6 +221,24 @@ export const grnHistory = async (name: string, until?: Date): Promise<GrnHistory
   return null;
 };
 
+const endOfIstDay = (day: string): Date => new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS - 330 * 60_000 - 1);
+
+/**
+ * The history a build / the page uses for `day`: today the newest; a past day the newest version saved by the end of
+ * that day, else (the history began later, 2026-12-02) the newest with only the rows received by that day - `cutTo`
+ * names the day to cut it to (rowsReceivedBy).
+ */
+export const grnHistoryOf = async (name: string, day: string, today: string): Promise<(GrnHistory & { cutTo: string | null }) | null> => {
+  if (day === today) {
+    const h = await grnHistory(name);
+    return h ? { ...h, cutTo: null } : null;
+  }
+  const asOf = await grnHistory(name, endOfIstDay(day));
+  if (asOf) return { ...asOf, cutTo: null };
+  const newest = await grnHistory(name);
+  return newest ? { ...newest, cutTo: day } : null;
+};
+
 /** The rows of a history version (header first). */
 export const historyRows = async (h: GrnHistory | null): Promise<string[][] | null> => {
   if (!h) return null;
