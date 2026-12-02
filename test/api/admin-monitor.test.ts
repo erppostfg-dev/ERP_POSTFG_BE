@@ -61,7 +61,7 @@ const answer = (query: string): Record<string, string>[] => {
       { userId: '999999', requests: '5', errors: '0', serverErrors: '0', browserErrors: '0', slow: '0', lastSeen: '2026-12-01 09:00:00.000' },
     ];
   }
-  if (query.includes('latest(errorCode) as code')) {
+  if (query.includes('latest(errorCode) as r_code')) {
     return [{ userId: String(devUserId), code: 'PO_NOT_VERIFIED', path: '/api/v1/po-review/12/uniware-csv', page: '/postfg/operations/po-review', error: 'Verify the PO first', at: '2026-12-01 09:59:00.000', requestId: 'req-abc1' }];
   }
   if (query.startsWith('filter userId =')) {
