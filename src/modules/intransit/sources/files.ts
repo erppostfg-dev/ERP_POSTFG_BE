@@ -60,7 +60,8 @@ export const readXlsxSheet = (raw: Uint8Array, sheet: string): string[][] | null
   const wbx = meta['xl/workbook.xml'];
   const rels = meta['xl/_rels/workbook.xml.rels'];
   if (!wbx || !rels) return null;
-  const rid = [...strFromU8(wbx).matchAll(/<sheet\b[^>]*\bname="([^"]*)"[^>]*\br:id="([^"]+)"/g)].find((m) => unesc(m[1]) === sheet)?.[2];
+  // the relationship id's prefix is usually r:, but any name works (BigBasket's GRN mails: relationships:id)
+  const rid = [...strFromU8(wbx).matchAll(/<sheet\b[^>]*\bname="([^"]*)"[^>]*\s[A-Za-z][\w.-]*:id="([^"]+)"/g)].find((m) => unesc(m[1]) === sheet)?.[2];
   const target = rid && new RegExp(`<Relationship\\b[^>]*\\bId="${rid}"[^>]*\\bTarget="([^"]+)"`).exec(strFromU8(rels))?.[1];
   if (!target) return null;
   const part = target.startsWith('/') ? target.slice(1) : `xl/${target}`;

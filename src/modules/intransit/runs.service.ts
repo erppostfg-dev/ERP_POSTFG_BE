@@ -3,7 +3,7 @@ import os from 'os';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
-import { In } from 'typeorm';
+import { In, Not } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
@@ -34,6 +34,7 @@ import {
   RUN_EXTRA_FILES,
   D2C_TRANSFERS_CONNECTOR,
   D2C_TRANSFERS_FILE,
+  QC_REPORT_NAME,
 } from '../../constants';
 import { IntransitRun } from '../../entities';
 import { appError } from '../../utils/AppError';
@@ -73,6 +74,9 @@ import { LOG_SOURCE } from '../../constants/logging';
 import { logError } from '../../utils/classify-error';
 import { logContext } from '../../utils/log-context';
 import { runJob } from '../../utils/log-call';
+import { buildQc } from './qc/build';
+import type { QcResult } from './qc/pipeline';
+import { publishQcReport, storeQcRunJson } from './qc/store';
 
 /*
  * In-transit Stock jobs (2026-10-15, user): report builds and connector fetches, recorded in intransit_runs.
@@ -90,8 +94,10 @@ import { runJob } from '../../utils/log-call';
 const DIR = (): string => path.resolve(env.intransit.dir);
 const runDir = (id: string): string => path.join(DIR(), INTRANSIT_FOLDERS.RUNS, id);
 const exportDir = (source: string, id: string): string => path.join(DIR(), INTRANSIT_FOLDERS.EXPORTS, source, id);
+/** A report build (D2C or QC), not a connector fetch. */
+const isBuild = (kind: string): boolean => kind === INTRANSIT_RUN_KIND.REPORT || kind === INTRANSIT_RUN_KIND.QC_REPORT;
 /** Where a run's own files are: its run folder (report) or its export folder (connector). */
-const filesDirOf = (run: IntransitRun): string => (run.kind === INTRANSIT_RUN_KIND.REPORT ? runDir(run.id) : exportDir(run.kind, run.id));
+const filesDirOf = (run: IntransitRun): string => (isBuild(run.kind) ? runDir(run.id) : exportDir(run.kind, run.id));
 const cacheDir = (): string => path.join(DIR(), INTRANSIT_FOLDERS.CACHE);
 const LOG_FLUSH_MS = 2000;
 /**
@@ -188,8 +194,13 @@ const findRun = async (id: string): Promise<IntransitRun> => {
   return run;
 };
 
+/**
+ * Newest first. The QC report's builds (kind qc_report, 2026-12-02) are listed only when asked for by kind: the D2C
+ * page's lists stay as they were.
+ */
 export const listRuns = async (kind?: string, limit = 50): Promise<RunView[]> => {
-  const where = kind && (Object.values(INTRANSIT_RUN_KIND) as string[]).includes(kind) ? { kind: kind as IntransitRunKind } : {};
+  const known = kind && (Object.values(INTRANSIT_RUN_KIND) as string[]).includes(kind);
+  const where = known ? { kind: kind as IntransitRunKind } : { kind: Not(INTRANSIT_RUN_KIND.QC_REPORT) };
   const rows = await repo().find({ where, relations: RELATIONS, order: { id: 'DESC' }, take: limit * 4 });
   return rows.filter(visibleRun).slice(0, limit).map((r) => view(r));
 };
@@ -215,8 +226,14 @@ export const getReportFile = async (id: string): Promise<[string, string]> => {
   const run = await findRun(id);
   const file = run.status === INTRANSIT_RUN_STATUS.SUCCEEDED ? reportFileOf(run) : null;
   if (!file) throw appError(ERROR_CODES.INTRANSIT_RUN_NOT_DONE, id, run.status);
+  return [file, reportDownloadName(run)];
+};
+
+/** The name a run's workbook downloads as: Intransit_Stock_Report_20261201_run308.xlsx (QC: QC_InTransit_SOH_Report_...). */
+export const reportDownloadName = (run: Pick<IntransitRun, 'id' | 'kind' | 'asOf'>): string => {
   const day = (run.asOf ?? '').replace(/-/g, '');
-  return [file, INTRANSIT_REPORT_NAME.replace('.xlsx', `${day ? `_${day}` : ''}_run${id}.xlsx`)];
+  const base = run.kind === INTRANSIT_RUN_KIND.QC_REPORT ? QC_REPORT_NAME : INTRANSIT_REPORT_NAME;
+  return base.replace('.xlsx', `${day ? `_${day}` : ''}_run${run.id}.xlsx`);
 };
 
 /**
@@ -483,10 +500,41 @@ export const startConnector = async (source: string, who: Requester, options: Co
   return getRun((await queueConnector(src, who, opts)).id);
 };
 
-/** Builds and fetches queued or running now. */
-export const activeRuns = async (): Promise<RunView[]> =>
+/** Builds and fetches queued or running now: the D2C page's (default), or the QC report's builds. */
+export const activeRuns = async (report: 'd2c' | 'qc' = 'd2c'): Promise<RunView[]> =>
   (await repo().find({ where: { status: In([INTRANSIT_RUN_STATUS.QUEUED, INTRANSIT_RUN_STATUS.RUNNING]) }, relations: RELATIONS, order: { id: 'ASC' } }))
-    .filter(visibleRun).map((r) => view(r));
+    .filter((r) => visibleRun(r) && (r.kind === INTRANSIT_RUN_KIND.QC_REPORT) === (report === 'qc')).map((r) => view(r));
+
+// ---- the QC / B2B report (2026-12-02) ---------------------------------------------------------------------------
+
+/** Queue a QC build for `asOf` (default today). Its own lane: it waits for no D2C fetch; one worker at a time still. */
+export const startQcReport = async (who: Requester, opts: { asOf?: unknown } = {}): Promise<RunView> => {
+  const day = checkDate(opts.asOf);
+  const run = await repo().save(repo().create({
+    kind: INTRANSIT_RUN_KIND.QC_REPORT,
+    status: INTRANSIT_RUN_STATUS.QUEUED,
+    asOf: day,
+    options: { byName: who.name, host: env.intransit.hostId, ...runScope(), step: 'queued', progress: null },
+    createdBy: who.id,
+  }));
+  enqueue(INTRANSIT_RUN_KIND.QC_REPORT, run.id);
+  return getRun(run.id);
+};
+
+/** The newest QC build of a day this machine sees (its own first), or null; `succeeded`: only a finished one. */
+export const latestQcRunOf = async (date: string, succeeded = false): Promise<RunView | null> => {
+  const rows = (await repo().find({
+    where: { kind: INTRANSIT_RUN_KIND.QC_REPORT, asOf: date, ...(succeeded ? { status: INTRANSIT_RUN_STATUS.SUCCEEDED } : {}) }, relations: RELATIONS, order: { id: 'DESC' },
+  })).filter(visibleRun);
+  const r = rows.find((x) => scopeOfRun(x) === ownScope()) ?? rows[0];
+  return r ? view(r) : null;
+};
+
+/** The newest QC build of each of `dates` (id + status), for the day ribbon. */
+export const qcRunsOfDays = async (dates: string[]): Promise<Map<string, { id: string; status: string }>> => {
+  const rows = dates.length ? await repo().find({ select: { id: true, asOf: true, status: true, options: true }, where: { kind: INTRANSIT_RUN_KIND.QC_REPORT, asOf: In(dates) }, order: { id: 'ASC' } }) : [];
+  return new Map(rows.filter(visibleRun).map((r) => [r.asOf as string, { id: r.id, status: r.status }]));
+};
 
 /** The newest report run of a day (any status) this machine sees - its own first - or null. */
 export const latestReportOf = async (date: string): Promise<RunView | null> => {
@@ -855,7 +903,7 @@ const execute = async (id: string): Promise<void> => {
     lines.push(line);
     dirty = true;
     forwards.get(id)?.(line);
-    if (run.kind === INTRANSIT_RUN_KIND.REPORT) setOption('progress', line.trim().slice(0, 300));
+    if (isBuild(run.kind)) setOption('progress', line.trim().slice(0, 300));
   };
   const setStep = async (step: string): Promise<void> => {
     setOption('step', step);
@@ -895,7 +943,7 @@ const execute = async (id: string): Promise<void> => {
   const stored = storageOn();
   const startedAt = new Date();
   // S3: a build's folder is named by its start (user, 2026-10-26: every build of a day kept, timestamped)
-  if (stored && run.kind === INTRANSIT_RUN_KIND.REPORT) options.folder = buildFolderName(startedAt, id);
+  if (stored && isBuild(run.kind)) options.folder = buildFolderName(startedAt, id);
   // only a run still queued starts (one stopped meanwhile stays stopped)
   const started = await repo().update({ id, status: INTRANSIT_RUN_STATUS.QUEUED }, { status: INTRANSIT_RUN_STATUS.RUNNING, startedAt, options: { ...options } as QueryDeepPartialEntity<IntransitRun>['options'] });
   if (!started.affected) {
@@ -922,7 +970,33 @@ const execute = async (id: string): Promise<void> => {
   /** The final status, written only while the run is still running (review, 2026-11-02). */
   const finish = (set: QueryDeepPartialEntity<IntransitRun>) => repo().update({ id, status: INTRANSIT_RUN_STATUS.RUNNING }, set);
   try {
-    if (run.kind === INTRANSIT_RUN_KIND.REPORT) {
+    if (run.kind === INTRANSIT_RUN_KIND.QC_REPORT) {
+      // the QC report (2026-12-02): its own inputs and folders (qc/build.ts, qc/store.ts); nothing of the D2C report's
+      // day is written
+      const dir = stored ? jobDir(id) : runDir(id);
+      const result = await buildQc({
+        run, dir, log: onLog, setStep, signal,
+        worker: async (settings) => (await runInWorker({ kind: 'qc-report', settings }, env.intransit.runTimeoutMs, onLog, signal)) as QcResult,
+      });
+      commit();
+      let reportPath = relReportPath(result.reportPath);
+      if (stored) {
+        await setStep(INTRANSIT_STEP.SAVING);
+        reportPath = `s3:${await storeOrKeep('the build', () => publishQcReport(run, result.reportPath as string))}`;
+        onLog('saved to S3');
+      }
+      setOption('step', INTRANSIT_STEP.DONE);
+      await flushAll();
+      await finish({
+        status: INTRANSIT_RUN_STATUS.SUCCEEDED,
+        finishedAt: new Date(),
+        timings: result.timings,
+        summary: result.channels as unknown as QueryDeepPartialEntity<IntransitRun>['summary'],
+        sheetRows: result.sheetRows,
+        reportPath,
+        result: { channels: result.channels, inputsUsed: result.inputsUsed, mails: result.mails, warnings: result.warnings } as unknown as QueryDeepPartialEntity<IntransitRun>['result'],
+      });
+    } else if (run.kind === INTRANSIT_RUN_KIND.REPORT) {
       // S3: the build works in a temporary folder (emptied at the end), its files then kept in S3
       const dir = stored ? jobDir(id) : runDir(id);
       const steps = (options.toFetch ?? []) as FetchStep[];
@@ -1000,7 +1074,8 @@ const execute = async (id: string): Promise<void> => {
         sheetRows: result.sheetRows,
         reportPath,
         result: {
-          comboCheck: result.comboCheck ?? null, inputsUsed, fetched, warnings, whSummary: result.whSummary ?? [], skuFills: result.skuFills?.length ?? 0,
+          comboCheck: result.comboCheck ?? null, inputsUsed, fetched, warnings, whSummary: result.whSummary ?? [],
+          ...(result.whSummaryUnsynced ? { whSummaryUnsynced: result.whSummaryUnsynced } : {}), skuFills: result.skuFills?.length ?? 0,
           ...(snap ? { inputs: snap.inputsUsed, template: snap.template, files } : {}),
         } as unknown as QueryDeepPartialEntity<IntransitRun>['result'],
       });
@@ -1063,7 +1138,7 @@ const execute = async (id: string): Promise<void> => {
   } finally {
     clearInterval(timer);
     controls.delete(id);
-    if (run.kind === INTRANSIT_RUN_KIND.REPORT) await fsp.rm(path.join(runDir(id), 'input'), { recursive: true, force: true }).catch(() => undefined);
+    if (isBuild(run.kind)) await fsp.rm(path.join(runDir(id), 'input'), { recursive: true, force: true }).catch(() => undefined);
     await closeRun(id).catch((err) => logError(LOG_SOURCE.APP, `[intransit] run ${id}: run.json not written`, err));
     // nothing of a job stays on the server (S3 store), unless its files could not be saved (nor queued)
     if (!keepJob) await fsp.rm(jobDir(id), { recursive: true, force: true }).catch(() => undefined);
@@ -1151,7 +1226,7 @@ const shipmentStatusForAmazon = async (run: IntransitRun, opts: ConnectorOptions
 const closeRun = async (id: string): Promise<void> => {
   const run = await repo().findOne({ where: { id }, relations: RELATIONS });
   if (!run) return;
-  if (storageOn()) await storeRunJson(run);
+  if (storageOn()) await (run.kind === INTRANSIT_RUN_KIND.QC_REPORT ? storeQcRunJson(run) : storeRunJson(run));
   else await writeRunRecord(run, filesDirOf(run));
 };
 

@@ -8,7 +8,8 @@ import { inputBlob, reportBlob, reportSheetBlob, runFileBlob, StoredBlob } from 
 import { sendTable } from '../modules/intransit/table-response';
 import { getDay, masterHistory, removeDaily, restoreVersion, saveInput } from '../modules/intransit/inputs.service';
 import { addToSplit1, ComboRows, finalSkuListings, mapVariants, split1Parents, VariantMap } from '../modules/intransit/split1.service';
-import { answerRunIssues, continueRun, deleteRun, getRun, getRunLog, latestInventory, listRuns, Requester, RunView, startConnector, startReport, stopRun } from '../modules/intransit/runs.service';
+import { answerRunIssues, continueRun, deleteRun, getRun, getRunLog, latestInventory, listRuns, Requester, RunView, startConnector, startQcReport, startReport, stopRun } from '../modules/intransit/runs.service';
+import { getQcDay, qcStock, saveQcUpload } from '../modules/intransit/qc/service';
 import { listPeriods } from '../modules/intransit/s3/periods';
 import { retryStorage, storageStatus } from '../modules/intransit/s3/status';
 import { storageOn } from '../modules/intransit/s3/scope';
@@ -109,6 +110,19 @@ import { createGunzip, createGzip } from 'zlib';
  *   POST   /intransit/facility-check/add     { code, group }: exported and counted in that bucket (live server only)
  *   POST   /intransit/facility-check/ignore  { code }: not stock, never prompted again
  *   POST   /intransit/facility-check/stop    { code }: a disabled one no longer exported nor counted
+ * The quick-commerce / B2B report (2026-12-02; its own inputs, run kind qc_report, S3 folders, workbook):
+ *   GET    /intransit/qc/day?date=          { data: { date, today, files [{ name, channel, kind soh | grn, state date |
+ *                                          earlier | history | missing, day, at, byName, source, rows, mail, required }],
+ *                                          days [{ date, run }], latestRun, running } }
+ *   POST   /intransit/qc/inputs/:name?date= editor; multipart `file` (CSV, or xlsx with the header in its first rows) for
+ *                                          a QC file (e.g. Blinkit_SOH.csv): checked, kept as the day's copy; a GRN file is
+ *                                          merged into its history. { data: { name, rows, historyRows } }; 404 unknown
+ *                                          name, 422 { details: { name, problems } }
+ *   POST   /intransit/qc/runs               editor; { asOf? } -> 202 the queued QC build (GRN mails read first for today)
+ *   GET    /intransit/qc/runs               the QC builds, newest first (GET /runs/:id, /runs/:id/log, /runs/:id/report,
+ *                                          /runs/:id/stop and DELETE /runs/:id work for them too)
+ *   GET    /intransit/qc/stock?day=         the channel table (SOH / in transit / GMV / COGS) of the newest finished QC
+ *                                          build on or before the day: { data: { requested, runId, asOf, builtAt, channels } }
  * Downloads (inputs/:name/download, runs/:id/files/:name/download, runs/:id/report, periods/download) take ?link=1:
  * when the file is in S3 the answer is { data: { url, name } }, a 5-minute S3 link the browser downloads from directly
  * (2026-10-29); otherwise the file itself as before. Sheet CSVs (runs/:id/sheets/:sheet/download) always stream: the
@@ -466,6 +480,54 @@ router.get(INTRANSIT_ROUTES.SNAPSHOT_FILE, ...reportReader, async (req, res, nex
       res.setHeader('Vary', 'Accept-Encoding');
       pipeline(body, createGzip(), res, (err) => err && !res.headersSent && next(err));
     } else pipeline(body, res, (err) => err && !res.headersSent && next(err));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- the QC / B2B report (2026-12-02) ----
+
+router.get(INTRANSIT_ROUTES.QC_DAY, ...viewer, async (req, res, next) => {
+  try {
+    res.json({ data: await getQcDay(req.query.date) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(INTRANSIT_ROUTES.QC_INPUT, ...editor, upload.single('file'), async (req, res, next) => {
+  try {
+    if (!req.file) throw appError(ERROR_CODES.UPLOAD_REJECTED, 'send the file in the "file" field');
+    res.json({ data: await saveQcUpload(req.params.name, new Uint8Array(req.file.buffer), req.query.date, who(req)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(INTRANSIT_ROUTES.QC_RUNS, ...editor, async (req, res, next) => {
+  try {
+    const { asOf } = (req.body ?? {}) as { asOf?: unknown };
+    if (asOf !== undefined && asOf !== '' && (typeof asOf !== 'string' || !DAY_RE.test(asOf) || Number.isNaN(Date.parse(asOf)))) {
+      throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'asOf', code: ERROR_CODES.FIELD_NOT_DAY, message: errorMessage(ERROR_CODES.FIELD_NOT_DAY, 'asOf') }]);
+    }
+    res.status(202).json({ data: await startQcReport(who(req), { asOf: (asOf as string) || undefined }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get(INTRANSIT_ROUTES.QC_RUNS, ...viewer, async (_req, res, next) => {
+  try {
+    const items = await listRuns('qc_report');
+    res.json({ data: items, meta: { total: items.length } });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get(INTRANSIT_ROUTES.QC_STOCK, ...reportReader, async (req, res, next) => {
+  try {
+    res.json({ data: await qcStock(req.query.day) });
   } catch (err) {
     next(err);
   }

@@ -237,6 +237,9 @@ export const env = {
     // A paused build (new SKUs / mapping issues to answer, a failed fetch to upload by hand) waits this long, then stops
     // (user, 2026-11-02).
     skuWaitMs: Number(process.env.INTRANSIT_SKU_WAIT_MS ?? 30 * 60 * 1000),
+    // QC / B2B report (2026-12-02): delivered more than this many days ago with no GRN = received (blank = 10, the
+    // user's choice; 0 = never)
+    qcDeliveredDays: /^\d+$/.test((process.env.QC_DELIVERED_DAYS ?? '').trim()) ? Number(process.env.QC_DELIVERED_DAYS) : null,
     // The upload page warns when the daily inputs were saved more than this many hours apart.
     inputSpreadWarnHours: Number(process.env.INTRANSIT_INPUT_SPREAD_WARN_HOURS ?? 6),
     amazon: {

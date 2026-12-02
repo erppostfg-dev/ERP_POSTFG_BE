@@ -50,6 +50,25 @@ const GRN_DONE_MAX_PENDING = 0.5;
  */
 const GRN_DELIVERED_CHANNELS = new Set(['flipkart', 'myntra', 'amazon']);
 
+/**
+ * What a report's shipments stage matches GRNs against and how it treats delivered POs with no GRN (the QC report,
+ * 2026-12-02: the same stage, its own GRN tables and channels). The D2C report: D2C_SHIPMENT_RULES.
+ */
+export interface ShipmentRules {
+  /** Read FK_GRN / Myntra_GRN / Amazon_GRN (the D2C marketplaces). */
+  marketplaceGrn: boolean;
+  /** More GRN tables (normalised PO key -> [status, units]), matched on PO Number after the D2C ones, in order. */
+  extraGrn: { name: string; table: Map<string, [string, string]> }[];
+  /** Channels (lower case) where a PO delivered > deliveredDays ago with no GRN counts as received. */
+  deliveredChannels: ReadonlySet<string>;
+  deliveredDays: number;
+}
+export const D2C_SHIPMENT_RULES: ShipmentRules = {
+  marketplaceGrn: true, extraGrn: [], deliveredChannels: GRN_DELIVERED_CHANNELS, deliveredDays: DELIVERY_STALE_DAYS,
+};
+/** Sources whose match means the PO has a purchase order of ours (Final Status PO Created). */
+const PO_SOURCES = new Set(['PO_Code', 'PO_Ref']);
+
 export const EXCLUDED = ['GRN Done', 'Partial GRN Done', "Don't Consider", 'GRN-Done(Delivered)'];
 export const STATUS_ORDER = [
   'GRN Done', 'Partial GRN Done', 'PO Created', 'RTS', 'Intransit', 'Working', 'Working Hold', "Don't Consider", 'Manual Check',
@@ -179,7 +198,7 @@ const checkEntryDateGap = (ctx: Context, ss: Frame, pof: Frame): void => {
   }
 };
 
-const finalStatus = (df: Frame, poCodeKeys: Map<string, unknown>, todayMs: number): string[] => {
+const finalStatus = (df: Frame, poCodeKeys: Map<string, unknown>, todayMs: number, rules: ShipmentRules): string[] => {
   const gu = df.get('GRN Units') as number[];
   const pnd = df.get('% GRN Pending') as number[];
   const poi = text(df, COL.ss_po_inward);
@@ -193,10 +212,10 @@ const finalStatus = (df: Frame, poCodeKeys: Map<string, unknown>, todayMs: numbe
   const source = df.get('GRN Lookup Source');
 
   return gu.map((_, i) => {
-    const foundInPo = source[i] === 'PO_Code' || source[i] === 'PO_Ref';
+    const foundInPo = PO_SOURCES.has(source[i] as string);
     const d = dd[i];
     const stale =
-      GRN_DELIVERED_CHANNELS.has(channel[i]) && pnd[i] >= FULLY_PENDING && d !== null && Math.floor((todayMs - d) / DAY_MS) > DELIVERY_STALE_DAYS;
+      rules.deliveredChannels.has(channel[i]) && pnd[i] >= FULLY_PENDING && d !== null && Math.floor((todayMs - d) / DAY_MS) > rules.deliveredDays;
     const inwardPo = poi[i] !== '' && poCodeKeys.has(poiKey[i]);
     const cancelled = CANCEL_KW.test(sp[i]) || CANCEL_KW.test(sw[i]) || CANCEL_KW.test(sl[i]);
     // first match wins
@@ -229,14 +248,16 @@ const summary = (df: Frame): Frame => {
   return Frame.fromRows(['Final Status', 'Shipments', 'Total Units', 'Updated Qty', 'Intransit?'], rows);
 };
 
-export const run = async (ctx: Context): Promise<void> => {
+export const run = (ctx: Context): Promise<void> => runShipments(ctx, D2C_SHIPMENT_RULES);
+
+export const runShipments = async (ctx: Context, rules: ShipmentRules): Promise<void> => {
   const ssAll = await load(ctx, FILES.shipment_status, 'shipment_status');
   const pofAll = await load(ctx, FILES.po_format, 'po_format');
   checkEntryDateGap(ctx, ssAll, pofAll);
   const ss = fromStartDate(ctx, ssAll, 'Shipment_Status');
-  const fk = await load(ctx, FILES.fk_grn, 'fk_grn');
-  const myn = await load(ctx, FILES.myntra_grn, 'myntra_grn');
-  let amz = await load(ctx, FILES.amazon_grn, 'amazon_grn');
+  const fk = rules.marketplaceGrn ? await load(ctx, FILES.fk_grn, 'fk_grn') : Frame.empty();
+  const myn = rules.marketplaceGrn ? await load(ctx, FILES.myntra_grn, 'myntra_grn') : Frame.empty();
+  let amz = rules.marketplaceGrn ? await load(ctx, FILES.amazon_grn, 'amazon_grn') : Frame.empty();
   const po = await load(ctx, FILES.purchase_order, 'purchase_order');
   let pof = fromStartDate(ctx, pofAll, 'PO_Format');
 
@@ -273,6 +294,7 @@ export const run = async (ctx: Context): Promise<void> => {
     [poNum, fkT, 'FK'],
     [poNum, mynT, 'Myntra'],
     [poNum, amzT, 'Amazon'],
+    ...rules.extraGrn.map((g): [string[], Map<string, [string, string]>, string] => [poNum, g.table, g.name]),
   ]);
   const gu = toNum(grn.units);
   const uq = toNum(df.get(COL.ss_updated_qty));
@@ -283,7 +305,7 @@ export const run = async (ctx: Context): Promise<void> => {
     '% GRN Pending': uq.map((q, i) => Math.min(1, Math.max(0, q > 0 ? (q - gu[i]) / q : 1.0))),
   });
   const [y, m, d] = ctx.settings.asOf.split('-').map(Number);
-  df = df.set('Final Status', finalStatus(df, poCode, Date.UTC(y, m - 1, d)));
+  df = df.set('Final Status', finalStatus(df, poCode, Date.UTC(y, m - 1, d), rules));
   const nEx = countTrue(isIn(df.get('Final Status'), EXCLUDED));
   ctx.log(`shipments: ${fmtInt(df.length)} | excluded ${fmtInt(nEx)} | in transit ${fmtInt(df.length - nEx)}`);
 

@@ -357,6 +357,8 @@ export const SHEET_FRAMES: readonly [string, string][] = [...BASE_SHEETS.map(([,
 export const INTRANSIT_RUN_KIND = {
   REPORT: 'report',
   ...INTRANSIT_SOURCE,
+  /** The quick-commerce / B2B report build (2026-12-02, constants/intransit-qc.ts; migration IntransitQcReport). */
+  QC_REPORT: 'qc_report',
 } as const;
 export type IntransitRunKind = (typeof INTRANSIT_RUN_KIND)[keyof typeof INTRANSIT_RUN_KIND];
 
@@ -443,6 +445,11 @@ export const INTRANSIT_ROUTES = {
   FACILITY_ADD: '/facility-check/add',
   FACILITY_STOP: '/facility-check/stop',
   FACILITY_IGNORE: '/facility-check/ignore',
+  /** The quick-commerce / B2B report (2026-12-02). */
+  QC_DAY: '/qc/day',
+  QC_INPUT: '/qc/inputs/:name',
+  QC_RUNS: '/qc/runs',
+  QC_STOCK: '/qc/stock',
 } as const;
 
 // ---- S3 storage (user, 2026-10-26; folders in modules/intransit/s3/layout.ts) ------------------------------------
