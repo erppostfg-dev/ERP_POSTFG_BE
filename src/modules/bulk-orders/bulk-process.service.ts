@@ -250,12 +250,13 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
   const uniwareChannel = c.text(body[F.UNIWARE_CHANNEL], F.UNIWARE_CHANNEL, BULK_SALE.CODE_MAX);
   // the Uniware customer code: only Institutional needs it (BULK_CUSTOMER_CODE_REQUIRED, 2026-12-02); else may be empty
   const customerCode = c.text(body[F.CUSTOMER_CODE], F.CUSTOMER_CODE, BULK_SALE.CODE_MAX, false) || null;
+  // the order's type decides the customer code, reported with the other fields in one answer (unknown id = 404 below)
+  const peek = isId(id) ? await AppDataSource.getRepository(BulkOrder).findOne({ where: { id }, select: { id: true, orderType: true } }) : null;
+  if (!customerCode && peek && BULK_CUSTOMER_CODE_REQUIRED.includes(peek.orderType as BulkOrderType)) {
+    c.add(F.CUSTOMER_CODE, errorMessage(ERROR_CODES.FIELD_REQUIRED, F.CUSTOMER_CODE));
+  }
   c.fail();
   const first = await loadOrder(id);
-  if (!customerCode && BULK_CUSTOMER_CODE_REQUIRED.includes(first.orderType as BulkOrderType)) {
-    c.add(F.CUSTOMER_CODE, errorMessage(ERROR_CODES.FIELD_REQUIRED, F.CUSTOMER_CODE));
-    c.fail();
-  }
   if (!BULK_SALE.TYPES.includes(first.orderType as BulkOrderType)) throw appError(ERROR_CODES.BULK_PROCESS_TYPE_LATER, first.orderType);
   if (!BULK_PROCESSABLE_STATUSES.includes(first.status)) throw appError(ERROR_CODES.BULK_ORDER_NOT_APPROVED, first.poNumber, first.status);
   // the warehouse exactly as the facility master spells it (case matters: main vs child warehouse)

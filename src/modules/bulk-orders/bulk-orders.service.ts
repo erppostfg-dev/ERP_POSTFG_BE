@@ -659,7 +659,7 @@ const withDepartment = async (o: OrderIn, lenient = false): Promise<OrderIn> => 
 
 /** Departments + their uses for the order form (2026-12-02; any signed-in bulk person). */
 export const listBulkDepartments = async (actor: BulkActor) => {
-  await bulkRights(actor);
+  await needAnyBulk(actor);
   const out = new Map<string, { code: string; name: string; uses: string[] }>();
   for (const r of await departmentRows()) {
     const d = out.get(r.departmentCode) ?? { code: r.departmentCode, name: r.departmentName, uses: [] };
