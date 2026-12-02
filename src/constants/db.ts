@@ -148,6 +148,16 @@ export const TABLES = {
    */
   PEPIMS_SYNC_LINKS: 'pepims_sync_links',
   PEPIMS_SYNC_LINE_LINKS: 'pepims_sync_line_links',
+  /**
+   * Open PO Working masters (2026-12-02; constants/po-working.ts). NEW tables only (user: never change an existing table
+   * for this feature; revert = drop them): they point at master_channels / master_facilities / master_skus by id.
+   */
+  OPW_CHANNEL_RULES: 'opw_channel_rules',
+  OPW_WAREHOUSES: 'opw_warehouses',
+  OPW_LANES: 'opw_lanes',
+  OPW_CITY_ZONES: 'opw_city_zones',
+  OPW_SKU_PACKS: 'opw_sku_packs',
+  OPW_CHANGE_LOGS: 'opw_change_logs',
 } as const;
 
 /** master_sku_components.stage: which split file a combo's parts come from (the report splits in two stages). */

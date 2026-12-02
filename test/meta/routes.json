@@ -135,6 +135,11 @@
   "GET /po-verify",
   "GET /po-verify/:uploadId",
   "GET /po-verify/settings",
+  "GET /po-working/masters/:type",
+  "GET /po-working/masters/:type/:id/history",
+  "GET /po-working/options",
+  "GET /po-working/settings",
+  "GET /po-working/settings/history",
   "GET /price-differences",
   "GET /price-differences/draft",
   "GET /price-differences/lines",
@@ -151,6 +156,7 @@
   "PATCH /masters/transfer-routes/:id",
   "PATCH /po-overview/shipments/:uid",
   "PATCH /po-verify/settings/:channel",
+  "PATCH /po-working/masters/:type/:id",
   "POST /admin/data-sync/dev-copy",
   "POST /admin/data-sync/pepims",
   "POST /admin/mail-lists/:key/recipients",
@@ -261,6 +267,10 @@
   "POST /po-verify/:uploadId/send-back",
   "POST /po-verify/:uploadId/verify",
   "POST /po-verify/verify",
+  "POST /po-working/masters/:type",
+  "POST /po-working/masters/:type/:id/active",
+  "POST /po-working/masters/:type/bulk/apply",
+  "POST /po-working/masters/:type/bulk/check",
   "POST /price-differences/sent",
   "PUT /admin/data-sync/nightly",
   "PUT /admin/mail-lists/:key",
@@ -273,5 +283,6 @@
   "PUT /bulk-orders/settings/notifications",
   "PUT /bulk-orders/settings/orgs/:orgId",
   "PUT /notices/settings",
-  "PUT /po-overview/uniware-sync/settings"
+  "PUT /po-overview/uniware-sync/settings",
+  "PUT /po-working/settings"
 ]

@@ -50,3 +50,4 @@ export * from './sale-order-code-counter.entity';
 export * from './shipment-log.entity';
 export * from './team-access.entities';
 export * from './auth.entities';
+export * from './po-working.entities';

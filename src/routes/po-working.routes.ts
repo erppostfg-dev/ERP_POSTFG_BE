@@ -1,0 +1,61 @@
+import { NextFunction, Request, Response, Router } from 'express';
+import { ACCESS_LEVEL, ERROR_CODES, OPW_ROUTES, PAGE } from '../constants';
+import { USER_ADMIN_ROLES } from '../constants/users';
+import { accessFrom, allows, loadAccess } from '../modules/auth/access.service';
+import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
+import {
+  addRow, bulkApply, bulkCheck, editRow, formOptions, listMaster, rowHistory, setRowActive,
+} from '../modules/po-working/opw-masters.service';
+import { getOpwSettings, saveOpwSettings, settingsHistory } from '../modules/po-working/opw-settings.service';
+import { appError } from '../utils/AppError';
+
+/*
+ * Open PO Working (2026-12-02, step 1 = masters + settings; modules/po-working). Under /po-working:
+ *   GET   /settings                       viewer of /operations/po-working -> { settings, labels, ranges }
+ *   PUT   /settings                       editor: { changes: { key: value }, remark? } -> { settings, changed }
+ *   GET   /settings/history               viewer -> OpwHistoryItem[]
+ *   GET   /options                        viewer -> dropdowns (PO types, zones, channels, facilities, groups) + cities with no zone
+ *   GET   /masters/:type                  viewer -> rows; :type = channel-rules | warehouses | lanes | city-zones | sku-packs
+ *   POST  /masters/:type                  editor: { <keys>, <fields>, remark? } -> 201 { id }
+ *   PATCH /masters/:type/:id              editor: { changes, original?, remark? } -> { changed } (409 MASTER_EDIT_CONFLICT)
+ *   POST  /masters/:type/:id/active       editor: { active, remark? } -> { changed }
+ *   GET   /masters/:type/:id/history      viewer -> OpwHistoryItem[]
+ *   POST  /masters/:type/bulk/check       editor: { rows: [{ <file keys>, <fields> }], remark? } -> { rows, counts } (nothing saved)
+ *   POST  /masters/:type/bulk/apply       editor: same -> { rows, counts }; any row problem -> 422 MASTER_BULK_HAS_ERRORS, nothing saved
+ * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
+ * 400 VALIDATION_FAILED [{ field, code, message }] for any bad value / unknown :type.
+ */
+
+const router = Router();
+
+const isAdmin = (req: Request) => !!req.auth?.roles.some((r) => (USER_ADMIN_ROLES as readonly string[]).includes(r));
+const requireEditor = (req: Request, _res: Response, next: NextFunction) => {
+  if (!req.auth) return next(appError(ERROR_CODES.UNAUTHENTICATED));
+  if (isAdmin(req)) return next();
+  loadAccess(req.auth.user.id, req.auth.roles)
+    .then((rows) => (allows(accessFrom(rows, PAGE.PO_WORKING), ACCESS_LEVEL.EDITOR)
+      ? next()
+      : next(appError(ERROR_CODES.MASTER_ADD_NOT_ALLOWED, `admin / developer or an editor of ${PAGE.PO_WORKING}`))))
+    .catch(next);
+};
+const viewer = [requireAuth, requirePage(PAGE.PO_WORKING, ACCESS_LEVEL.VIEWER)];
+const editor = [requireAuth, requireEditor];
+const actor = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email });
+const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: Request, res: Response, next: NextFunction) => {
+  fn(req).then((data) => res.status(status).json({ data })).catch(next);
+};
+
+router.get(OPW_ROUTES.SETTINGS, ...viewer, answer(() => getOpwSettings()));
+router.put(OPW_ROUTES.SETTINGS, ...editor, answer((req) => saveOpwSettings(req.body, actor(req))));
+router.get(OPW_ROUTES.SETTINGS_HISTORY, ...viewer, answer(() => settingsHistory()));
+router.get(OPW_ROUTES.OPTIONS, ...viewer, answer(() => formOptions()));
+
+router.post(OPW_ROUTES.BULK_CHECK, ...editor, answer((req) => bulkCheck(req.params.type, req.body, actor(req))));
+router.post(OPW_ROUTES.BULK_APPLY, ...editor, answer((req) => bulkApply(req.params.type, req.body, actor(req))));
+router.get(OPW_ROUTES.LIST, ...viewer, answer((req) => listMaster(req.params.type)));
+router.post(OPW_ROUTES.ADD, ...editor, answer((req) => addRow(req.params.type, req.body, actor(req)), 201));
+router.patch(OPW_ROUTES.EDIT, ...editor, answer((req) => editRow(req.params.type, req.params.id, req.body, actor(req))));
+router.post(OPW_ROUTES.ACTIVE, ...editor, answer((req) => setRowActive(req.params.type, req.params.id, req.body, actor(req))));
+router.get(OPW_ROUTES.HISTORY, ...viewer, answer((req) => rowHistory(req.params.type, req.params.id)));
+
+export default router;
