@@ -3,7 +3,7 @@ import { appError } from '../../../utils/AppError';
 import { checkDate, istToday } from '../input-store';
 import { activeRuns, latestQcRunOf, qcRunsOfDays, Requester, RunView } from '../runs.service';
 import { readQcFile, tableCsv } from './files';
-import { grnHistory, mergeIntoHistory, resolveQcInputs, saveQcInput } from './store';
+import { grnHistoryOf, mergeIntoHistory, resolveQcInputs, saveQcInput } from './store';
 
 /*
  * The QC / B2B report's page (2026-12-02, R1 step 2): what each QC file is for a day, uploads, and the channel table of
@@ -48,9 +48,9 @@ export const getQcDay = async (date: unknown): Promise<{
         ? { ...base, kind: 'soh', state: c.day === day ? 'date' : 'earlier', day: c.day, at: c.at, byName: c.byName, source: c.source, rows: null }
         : { ...base, kind: 'soh', state: 'missing', day: null, at: null, byName: null, source: null, rows: null });
     } else if (QC_GRN_FILES.includes(name)) {
-      const h = await grnHistory(name, day === today ? undefined : new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS - 330 * 60_000 - 1));
+      const h = await grnHistoryOf(name, day, today);
       files.push(h
-        ? { ...base, kind: 'grn', state: 'history', day: null, at: h.at, byName: null, source: h.state.source ?? null, rows: h.state.rows ?? null }
+        ? { ...base, kind: 'grn', state: 'history', day: h.cutTo, at: h.at, byName: null, source: h.state.source ?? null, rows: h.cutTo ? null : h.state.rows ?? null }
         : { ...base, kind: 'grn', state: 'missing', day: null, at: null, byName: null, source: null, rows: null });
     }
   }
