@@ -1,3 +1,4 @@
+import type { QcChannelRow } from './qc/summary';
 import { defaultFacilityStock, FACILITY_GROUPS, type FacilityGroups, type FacilityStock } from '../../constants';
 import type { ComboCheckResult } from './combo-check';
 import type { NewSku, SkuFill, SkuReviewSettings } from './sku-fill';
@@ -83,6 +84,8 @@ export class Context {
   skuFills: SkuFill[] = [];
   /** New SKUs / marketplace codes and the other issues to ask about (stage final_sku). */
   newSkus: NewSku[] = [];
+  /** The QC report's per-channel table (qc/summary.ts). */
+  qcSummary?: QcChannelRow[];
   /** The combo check, when stage final_sku already ran it (for the question list); else run after the build. */
   comboCheck?: ComboCheckResult;
   private readonly inputs = new Map<string, Promise<Frame>>();
@@ -116,6 +119,14 @@ export class Context {
 
   inputPath(name: string): string {
     return path.join(this.settings.inputDir, name);
+  }
+
+  /**
+   * Hand the stages a prepared copy of an input instead of the file (the QC report, 2026-12-02: Shipment_Status /
+   * PO_Format cut to the QC channels before the shared D2C stages read them). Call before the first read of `name`.
+   */
+  seedInput(name: string, frame: Frame): void {
+    this.inputs.set(name, Promise.resolve(frame));
   }
 
   /** All-text read of an input CSV, cached for the run (frames are never changed in place, so sharing is safe). */

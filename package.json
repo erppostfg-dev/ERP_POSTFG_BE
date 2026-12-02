@@ -57,6 +57,7 @@
     "intransit:run": "ts-node --transpile-only src/scripts/intransit-run.ts",
     "intransit:fetch": "ts-node --transpile-only src/scripts/intransit-fetch.ts",
     "intransit:pepims": "ts-node --transpile-only src/scripts/intransit-pepims.ts",
+    "intransit:qc": "ts-node --transpile-only src/scripts/intransit-qc.ts",
     "intransit:masters": "ts-node --transpile-only src/scripts/intransit-masters.ts",
     "intransit:compare": "ts-node --transpile-only src/scripts/intransit-compare.ts",
     "intransit:s3-migrate": "ts-node --transpile-only src/scripts/intransit-s3-migrate.ts",

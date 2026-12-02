@@ -9,7 +9,7 @@ import { ENTITY, entityOfFacility } from './entity';
 
 /* Stock on hand per channel/facility, combined with in-transit units (inventory.py, legacy stageI). */
 
-const OUT_COLS = ['Channel SKU Code', 'SKU Code', 'SKU Name', 'Fulfilment Centre', 'Final Location', 'Channel Name', 'Channel type', 'Stock Type', 'Entity', 'Final Units'];
+export const OUT_COLS = ['Channel SKU Code', 'SKU Code', 'SKU Name', 'Fulfilment Centre', 'Final Location', 'Channel Name', 'Channel type', 'Stock Type', 'Entity', 'Final Units'];
 export const KEY = OUT_COLS.slice(0, -1);
 const CANON_COLS = ['Channel SKU Code', 'SKU Code', 'Fulfilment Centre', 'Final Location', 'Channel Name', 'Channel type', 'Stock Type'];
 
@@ -52,7 +52,7 @@ export const readClean = async (ctx: Context, name: string): Promise<Frame> => c
 const lowerAll = (col: readonly string[]): string[] => col.map((v) => v.toLowerCase());
 
 /** io.num_col: numeric column tolerant of thousands separators; 0 if the column is absent. */
-const numCol = (df: Frame, col: string): number[] =>
+export const numCol = (df: Frame, col: string): number[] =>
   df.has(col) ? df.get(col).map((c) => toNumber(pyStr(c).replace(/,/g, '').trim()) ?? 0) : new Array<number>(df.length).fill(0);
 
 /** lower-cased SKU -> Item Type Name from the Export-Inventory Snapshot. */
@@ -171,9 +171,9 @@ const facilitySoh = (ctx: Context, ex: Frame): Part[] => {
   return out;
 };
 
-type Resolver = (channel: Col, fc: Col) => [Col, boolean[]];
+export type Resolver = (channel: Col, fc: Col) => [Col, boolean[]];
 
-const locationResolver = (lm: Frame): Resolver => {
+export const locationResolver = (lm: Frame): Resolver => {
   const ch = lowerAll(s(lm.get('Channel')));
   const fc = lowerAll(s(lm.get('Fulfillment Centre-ID')));
   const loc = s(lm.get('Final Location'));
@@ -204,9 +204,9 @@ const applyFcOverride = (df: Frame): Frame => {
   return df.setWhere(hit, 'Channel Name', over).setWhere(hit, 'Channel type', over);
 };
 
-const canonicalise = (df: Frame): Frame => CANON_COLS.filter((c) => df.has(c)).reduce((f, c) => f.set(c, canonValues(f.get(c))), df);
+export const canonicalise = (df: Frame): Frame => CANON_COLS.filter((c) => df.has(c)).reduce((f, c) => f.set(c, canonValues(f.get(c))), df);
 
-const aggregate = (df: Frame): Frame => {
+export const aggregate = (df: Frame): Frame => {
   const out = df.groupBy(KEY, false).sum('Final Units').select(OUT_COLS);
   return out.set('Final Units', out.get('Final Units').map((v) => roundHalfEven(v as number)));
 };
