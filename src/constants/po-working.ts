@@ -89,3 +89,22 @@ export const OPW_ROUTES = {
   BULK_APPLY: '/masters/:type/bulk/apply',
   OPTIONS: '/options',
 } as const;
+
+/**
+ * The ONE-TIME load from the planners' Excel (npm run opw:load; user 2026-12-02): sheet "Channel TAT" = Channel /
+ * Main-Channel / Closing TAT. Only our own channels are loaded (party names skipped, listed); a value someone already set
+ * is never overwritten. After the load the Excel is never read again.
+ */
+export const OPW_EXCEL = {
+  SHEET: 'Channel TAT',
+  COL_CHANNEL: 'channel',
+  COL_GROUP: 'main-channel',
+  COL_TAT: 'closing tat',
+} as const;
+/** PO type suggested from the planners' channel group (Planning corrects it on the screen). */
+export const OPW_TYPE_BY_GROUP: Record<string, OpwPoType> = {
+  'quick-commerce': 'B2B', offline: 'B2B', reliance: 'B2B', smytten: 'B2B', 'avenue full box': 'B2B', 'internal transfer': 'B2B',
+  international: 'B2B', others: 'B2B',
+  amazon: 'B2C', flipkart: 'B2C', myntra: 'B2C', nykaa: 'B2C', purplle: 'B2C',
+  website: 'D2C',
+};

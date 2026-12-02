@@ -47,6 +47,7 @@
     "bulk:skus": "ts-node --transpile-only src/scripts/bulk-skus-load.ts",
     "pincodes:load": "ts-node --transpile-only src/scripts/pincodes-load.ts",
     "masters:replace": "ts-node --transpile-only src/scripts/masters-replace.ts",
+    "opw:load": "ts-node --transpile-only src/scripts/opw-load.ts",
     "po:brand-fill": "ts-node --transpile-only src/scripts/brand-fill.ts",
     "po:po-date-fill": "ts-node --transpile-only src/scripts/po-date-fill.ts",
     "po:uniware-fill": "ts-node --transpile-only src/scripts/po-uniware-fill.ts",
