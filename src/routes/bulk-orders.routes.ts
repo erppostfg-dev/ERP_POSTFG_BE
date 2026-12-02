@@ -11,7 +11,6 @@ import {
   bulkDuplicateCheck,
   createBulkOrder,
   getBulkOrder,
-  listBulkDepartments,
   listBulkLocations,
   listBulkOrders,
   needAnyBulk,
@@ -100,7 +99,6 @@ router.post(BULK_ORDERS.ROUTES.CUSTOMER_ADDRESSES, requireAuth, send((req) => ad
 router.post(BULK_ORDERS.ROUTES.CUSTOMER_GSTIN, requireAuth, send((req) => verifyInstitutionCustomerGstin(actor(req), String(req.params.customerId), body(req))));
 router.put(BULK_ORDERS.ROUTES.CUSTOMER_ADDRESS, requireAuth, send((req) => updateInstitutionCustomerAddress(actor(req), String(req.params.customerId), String(req.params.addressId), body(req))));
 // 2026-12-02: departments + uses for the Marketing / Head office form (before '/:id')
-router.get(BULK_ORDERS.ROUTES.DEPARTMENTS, requireAuth, send((req) => listBulkDepartments(actor(req))));
 router.get(BULK_ORDERS.ROUTES.LOCATIONS, requireAuth, send((req) => listBulkLocations(actor(req), req.query.type)));
 router.post(BULK_ORDERS.ROUTES.LOCATIONS, requireAuth, send((req) => addBulkLocation(actor(req), body(req)), 201));
 // before '/:id', which would take "settings" as an id

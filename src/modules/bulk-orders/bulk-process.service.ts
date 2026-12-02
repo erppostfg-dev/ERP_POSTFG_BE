@@ -41,7 +41,7 @@ import { csvOf, poRows, takeSerial } from '../po-pipeline/po-save.service';
 import { ProcessedPo } from '../po-processing/common/processed-po';
 import { bumpReview } from '../po-review/po-review.live';
 import { punchCodeOf, todayIst, ValidatedLine, ValidationResult } from '../po-validation/validate-po';
-import { addEvent, Checker, departmentChannel, isId, teamBulkOrder } from './bulk-orders.service';
+import { addEvent, Checker, channelForType, isId, teamBulkOrder } from './bulk-orders.service';
 
 /*
  * Bulk Orders step 3b (2026-11-12, user; constants/bulk-orders.ts BULK_SALE): our team (PO review EDITOR) turns an
@@ -145,7 +145,7 @@ export const bulkProcessOptions = async (id: string) => {
     facilities: facilities.map((f) => ({ code: f.code, name: f.name, group: groupOf(f), parentCode: (f.parentFacilityId !== null && codeOf.get(f.parentFacilityId)) || null })),
     customers: await matchesFor(o),
     // 2026-12-02: the Uniware channel of the order's department + use + brand (bulk_uniware_channels), null = none
-    departmentChannel: await departmentChannel(o),
+    typeChannel: await channelForType(o),
   };
 };
 
