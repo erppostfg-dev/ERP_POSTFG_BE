@@ -39,7 +39,6 @@
   "GET /bulk-orders/:id/documents/:docId",
   "GET /bulk-orders/:id/stock",
   "GET /bulk-orders/customers",
-  "GET /bulk-orders/departments",
   "GET /bulk-orders/locations",
   "GET /bulk-orders/settings",
   "GET /bulk-orders/settings/head-office",

@@ -376,8 +376,6 @@ export const BULK_ORDERS = {
     DUPLICATE_CHECK: '/duplicate-check',
     /** 2026-11-24: stock of the order's SKUs at the mother warehouses (approvers). */
     STOCK: '/:id/stock',
-    /** 2026-12-02: departments + uses for the order form (any bulk person). Before '/:id'. */
-    DEPARTMENTS: '/departments',
   },
   /** Lines per order (per receiver on a several-receivers order). */
   LINES_MAX: 200,
@@ -437,7 +435,6 @@ export const BULK_ORDERS = {
   /** v2 1d: Fast-track remarks + Marketing purpose (= their columns). */
   FAST_TRACK_REMARKS_MAX: 500,
   PURPOSE_MAX: 200,
-  DEPARTMENT_MAX: 10,
   /** 10 digits after spaces / dashes and a +91 or leading 0 are removed. */
   PHONE_RE: /^\d{10}$/,
   PINCODE_RE: /^[1-9]\d{5}$/,
@@ -492,19 +489,6 @@ export const BULK_SALE_ORDER_TYPE: Record<BulkOrderType, SaleOrderType> = {
   [BULK_ORDER_TYPE.MARKETING]: SALE_ORDER_TYPE.MARKETING,
   [BULK_ORDER_TYPE.HEAD_OFFICE]: SALE_ORDER_TYPE.HEAD_OFFICE,
 };
-
-/**
- * Department + use -> Uniware channel (user 2026-12-02, Downloads/table.tsv; table bulk_uniware_channels, migration
- * BulkDepartments). A Marketing / Head office order names its department (OTH, SCM, CLS, ORM, MKT, D2C) and its use;
- * with the order's brand that picks the Uniware channel our team's Create sale order panel fills in (still editable).
- * The department only picks the channel: it is NOT in the sale order code (user 2026-12-02).
- */
-export const BULK_CHANNEL_USE = {
-  MARKETING: 'marketing',
-  COMPENSATION: 'compensation',
-} as const;
-export type BulkChannelUse = (typeof BULK_CHANNEL_USE)[keyof typeof BULK_CHANNEL_USE];
-export const BULK_CHANNEL_USES = Object.values(BULK_CHANNEL_USE) as BulkChannelUse[];
 
 export const BULK_SALE = {
   /** Order types our team can process now (Institutional 2026-11-12, Marketing 2026-11-13). */
@@ -608,9 +592,6 @@ export const BULK_BODY = {
   /** v2 1d. */
   FAST_TRACK_REMARKS: 'fastTrackRemarks',
   PURPOSE: 'purpose',
-  /** 2026-12-02: Marketing / Head office: the ordering department (code, e.g. CLS) and the use (marketing / compensation). */
-  DEPARTMENT: 'department',
-  CHANNEL_USE: 'channelUse',
   LINES: 'lines',
   LABEL: 'label',
   PEP_CODE: 'pepCode',

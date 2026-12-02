@@ -114,7 +114,7 @@ export const TABLES = {
   // Bulk Orders step 3b (2026-11-12): customers our team processed (institution + Uniware channel / customer code).
   BULK_CUSTOMERS: 'bulk_customers',
   // 2026-12-02 (user, Downloads/table.tsv): department + use (Marketing / Compensation) + brand -> the Uniware channel.
-  BULK_UNIWARE_CHANNELS: 'bulk_uniware_channels',
+  BULK_TYPE_CHANNELS: 'bulk_type_channels',
   // Gmail intake (2026-10-29, constants/gmail-intake.ts): each labelled email's channel once read; catch-ups as rows.
   GMAIL_MESSAGES: 'gmail_messages',
   INTAKE_CATCHUPS: 'intake_catchups',
