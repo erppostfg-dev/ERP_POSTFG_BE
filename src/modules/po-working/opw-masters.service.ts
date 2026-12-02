@@ -359,7 +359,7 @@ export interface BulkResult { rows: BulkRowResult[]; counts: Record<BulkRowResul
  * code (+ zone), city, PEP code); an empty cell keeps the value; a new key = a new row (needs the required fields).
  * apply = the same, saved in ONE transaction only when no row has a problem (else 422 MASTER_BULK_HAS_ERRORS).
  */
-const runBulk = async (type: unknown, body: unknown, by: OpwActor, apply: boolean): Promise<BulkResult> => {
+const runBulk = async (type: unknown, body: unknown, by: OpwActor, apply: boolean, source: Source = OPW_LOG_SOURCE.BULK): Promise<BulkResult> => {
   const spec = specOf(type);
   const b = obj(body);
   const top: Problem[] = [];
@@ -392,14 +392,14 @@ const runBulk = async (type: unknown, body: unknown, by: OpwActor, apply: boolea
         out.push({ row: i + 2, key: label, status: 'new', changes: Object.keys(filled).map((k) => `${spec.fields[k].label}: ${String(filled[k])}`), problems: [] });
         if (apply) {
           const values = Object.fromEntries(Object.entries(spec.fields).map(([k, f]) => [f.col, k in filled ? filled[k] : null]));
-          await insertRow(m, spec, keys!, values, by, OPW_LOG_SOURCE.BULK, remark);
+          await insertRow(m, spec, keys!, values, by, source, remark);
         }
         continue;
       }
       const changes = Object.keys(filled).filter((k) => !same(filled[k], existing[spec.fields[k].col]));
       out.push({ row: i + 2, key: label, status: changes.length ? 'update' : 'unchanged', problems: [],
         changes: changes.map((k) => `${spec.fields[k].label}: ${str(existing[spec.fields[k].col]) || '—'} -> ${String(filled[k])}`) });
-      if (apply && changes.length) await updateRow(m, spec, String(existing.id), existing, filled, by, OPW_LOG_SOURCE.BULK, remark);
+      if (apply && changes.length) await updateRow(m, spec, String(existing.id), existing, filled, by, source, remark);
     }
     const counts = { new: 0, update: 0, unchanged: 0, error: 0 };
     for (const r of out) counts[r.status] += 1;
@@ -411,6 +411,8 @@ const runBulk = async (type: unknown, body: unknown, by: OpwActor, apply: boolea
 };
 export const bulkCheck = (type: unknown, body: unknown, by: OpwActor) => runBulk(type, body, by, false);
 export const bulkApply = (type: unknown, body: unknown, by: OpwActor) => runBulk(type, body, by, true);
+/** The Excel loader (npm run opw:load): the same, logged as source excel_load. */
+export const bulkApplyFromExcel = (type: unknown, body: unknown, by: OpwActor) => runBulk(type, body, by, true, OPW_LOG_SOURCE.EXCEL_LOAD);
 
 // ---- form options --------------------------------------------------------------------------------------------------
 /** GET /po-working/options: dropdowns + the location cities that have no zone yet. */
