@@ -10,6 +10,7 @@ import { decimal } from './transformers';
  */
 @Entity({ name: TABLES.MASTER_SKUS })
 @Index('pep_code', ['pepCode'], { unique: true })
+@Index('uq_master_skus_common_sku', ['commonSkuId'], { unique: true })
 export class MasterSku {
   /** BIGINT: TypeORM returns it as a string. */
   @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
@@ -105,4 +106,12 @@ export class MasterSku {
   /** Sheet35 values a build filled (e.g. "mrp:uniware; cogs:20% of MRP"); NULL = typed by a person. */
   @Column({ name: 'intransit_autofilled', type: 'varchar', length: 100, nullable: true })
   intransitAutofilled: string | null;
+
+  /**
+   * Shared registry (2026-12-02, migration CommonRegistry): common_skus.id of this pep_code (no FK: common_skus becomes
+   * a view onto pep_erp). Set when the row is added (modules/common/registry.ts ensureCommonSku) or by the Uniware SKU
+   * sync; NULL = not registered yet (or an excluded test code). BIGINT: a string.
+   */
+  @Column({ name: 'common_sku_id', type: 'bigint', nullable: true })
+  commonSkuId: string | null;
 }

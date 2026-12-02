@@ -12,6 +12,8 @@ import { db, insert } from './db';
  *   loginAs('admin' | 'developer' | 'operations-executive' | ... | null)  -> { cookie, userId, email }
  *   api(cookie?)  -> supertest agent for app (GET / POST ... with the cookie)
  * Roles seeded by the migrations (RoleCatalog) bring their page grants; admin / developer get DEFAULT_ROLE_GRANTS.
+ * Shared registry (2026-12-02, Release A): startSession registers the person (common_users + common_user_app_map) with
+ * the app's own helpers (modules/common/registry.ts), so every test login has its registry rows, as a real sign-in does.
  */
 let seq = 0;
 
