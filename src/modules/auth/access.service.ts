@@ -1,14 +1,17 @@
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import { ACCESS_LEVEL, AccessLevel, CAPABILITIES, Capability, OPEN_PAGES, PAGES, TABLES } from '../../constants';
-import { USER_ADMIN_ROLES } from '../../constants/users';
+import { FULL_ACCESS_ROLES, USER_ADMIN_ROLES } from '../../constants/users';
 
 /*
  * Page access, ported from prefg's lib/permissions.ts resolveAccess:
+ *   0. a FULL_ACCESS_ROLES person (developer) = editor on every page (2026-12-02);
  *   1. a per-user override (user_page_permissions) for the page wins;
  *   2. else the BEST grant of the user's roles (page_permissions);
- *   3. nothing on this page -> try its parent ("/operations/po-review" -> "/operations"), up to the top;
- *   4. nothing anywhere -> none.
+ *   3. a page of PAGES with neither = none (2026-12-02, user: "a new tab: hidden to everyone, only the developer gets
+ *      it"). It no longer borrows its section's grant: migration RolePagesExplicit saved every borrowed level as the
+ *      page's own row, so nobody's access changed that day;
+ *   4. any other key (not a page of PAGES) -> its parent ("/x/y" -> "/x"), up to the top; nothing anywhere -> none.
  * Read from the database on every call, so a change applies at once.
  */
 
@@ -22,6 +25,9 @@ const parentSlug = (slug: string): string | null => {
   const i = slug.lastIndexOf('/');
   return i <= 0 ? null : slug.slice(0, i);
 };
+
+/** Every page of PAGES: these never borrow a section's grant (rule 3). */
+const PAGE_SLUGS = new Set(PAGES.map((p) => p.slug));
 
 /** True when `have` is at least `needed` (editor covers viewer). */
 export const allows = (have: AccessLevel, needed: AccessLevel): boolean => RANK[have] >= RANK[needed];
@@ -72,6 +78,13 @@ export const loadAccess = async (userId: number, roles: string[]): Promise<Acces
 export const accessFrom = (rows: AccessRows, pageSlug: string): AccessLevel => {
   // pages open to every signed-in person (OPEN_PAGES): no grants needed or read
   if (OPEN_PAGES.some((p) => pageSlug === p.slug || pageSlug.startsWith(`${p.slug}/`))) return ACCESS_LEVEL.EDITOR;
+  if (PAGE_SLUGS.has(pageSlug)) {
+    if (rows.roles.some((r) => (FULL_ACCESS_ROLES as readonly string[]).includes(r))) return ACCESS_LEVEL.EDITOR;
+    const own = rows.own.get(pageSlug);
+    if (own) return own;
+    const levels = rows.grants.get(pageSlug);
+    return levels?.length ? best(levels) : ACCESS_LEVEL.NONE;
+  }
   for (let slug: string | null = pageSlug; slug; slug = parentSlug(slug)) {
     const own = rows.own.get(slug);
     if (own) return own;
