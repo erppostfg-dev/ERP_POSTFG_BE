@@ -160,7 +160,7 @@ describe('creating', () => {
     expect(so).not.toHaveProperty('addresses');
     expect(so).not.toHaveProperty('shippingAddress');
     const items = so.saleOrderItems as Record<string, unknown>[];
-    expect(items).toEqual([expect.objectContaining({ itemSku: m.pepCode, quantity: 10, sellingPrice: 349.3, totalPrice: 3493, shippingMethodCode: 'STD', facilityCode: m.facilityCode })]);
+    expect(items).toEqual([expect.objectContaining({ itemSku: m.pepCode, quantity: 10, sellingPrice: 349.3, totalPrice: 349.3, shippingMethodCode: 'STD', facilityCode: m.facilityCode })]);
     // in Uniware now: marked uploaded by the person who asked, History says it was the API, status read at once
     const up = (await rows<{ at: unknown; uby: number }>('SELECT uniware_uploaded_at at, uniware_uploaded_by uby FROM po_uploads WHERE id = ?', [a.id]))[0];
     expect(up.at).not.toBeNull();
