@@ -14,6 +14,8 @@ import { addEvent } from './bulk-orders.service';
  * delivered dates, invoice) and moves its status Order placed -> Dispatched -> Delivered (never back, never by hand).
  * Load: one query per sync pass to find which read POs are bulk orders; one UPDATE (+ a timeline row when the status
  * moves) only when something changed.
+ * 2026-12-03: a several-receivers order has one sale order per receiver: each receiver gets its own tracking + status,
+ * the order shows them together (status = the least advanced receiver).
  */
 
 export interface BulkTracking {
@@ -47,35 +49,105 @@ export const trackingOf = (so: SoDetail): BulkTracking => {
   };
 };
 
-/** The bulk orders (id + what tracking may change) of the POs a sync pass reads: one query. */
-export const bulkOrdersOfPos = async (poUids: string[]): Promise<Map<string, BulkOrder>> => {
+/**
+ * Which bulk order (and receiver) a read sale order belongs to. receiverNo null = the whole order has this one sale order
+ * (one receiver, or an older several-receivers order made as one); a number = one sale order per receiver (2026-12-03).
+ */
+export interface BulkTarget { order: BulkOrder; receiverNo: number | null }
+
+const ORDER_FIELDS = { id: true, poUid: true, poNumber: true, status: true, awb: true, courier: true, courierStatus: true, trackingLink: true, dispatchedAt: true, deliveredAt: true, invoiceCode: true } as const;
+
+/** The bulk orders (+ receiver) of the POs a sync pass reads: 3 small queries. */
+export const bulkOrdersOfPos = async (poUids: string[]): Promise<Map<string, BulkTarget>> => {
   if (!poUids.length) return new Map();
-  const rows = await AppDataSource.getRepository(BulkOrder).find({
-    select: { id: true, poUid: true, poNumber: true, status: true, awb: true, courier: true, courierStatus: true, trackingLink: true, dispatchedAt: true, deliveredAt: true, invoiceCode: true },
-    where: { poUid: In(poUids), status: In([...BULK_TRACKING.TRACKED_STATUSES]) },
+  const recs = AppDataSource.getRepository(BulkOrderReceiver);
+  const mine = await recs.find({ select: { orderId: true, receiverNo: true, poUid: true }, where: { poUid: In(poUids) } });
+  const orderIds = [...new Set(mine.map((r) => String(r.orderId)))];
+  const orders = await AppDataSource.getRepository(BulkOrder).find({
+    select: ORDER_FIELDS,
+    where: [
+      { poUid: In(poUids), status: In([...BULK_TRACKING.TRACKED_STATUSES]) },
+      ...(orderIds.length ? [{ id: In(orderIds), status: In([...BULK_TRACKING.TRACKED_STATUSES]) }] : []),
+    ],
   });
-  return new Map(rows.map((r) => [String(r.poUid), r]));
+  // orders whose receivers carry different sale orders = tracked per receiver
+  const all = orders.length ? await recs.find({ select: { orderId: true, poUid: true }, where: { orderId: In(orders.map((o) => String(o.id))) } }) : [];
+  const perReceiver = new Set(orders.filter((o) => new Set(all.filter((r) => String(r.orderId) === String(o.id) && r.poUid).map((r) => String(r.poUid))).size > 1).map((o) => String(o.id)));
+  const out = new Map<string, BulkTarget>();
+  for (const o of orders) if (!perReceiver.has(String(o.id)) && o.poUid) out.set(String(o.poUid), { order: o, receiverNo: null });
+  for (const r of mine) {
+    const o = orders.find((x) => String(x.id) === String(r.orderId));
+    if (o && perReceiver.has(String(o.id))) out.set(String(r.poUid), { order: o, receiverNo: r.receiverNo });
+  }
+  return out;
 };
 
 const same = (a: unknown, b: unknown) => (a instanceof Date || b instanceof Date ? (a as Date | null)?.getTime?.() === (b as Date | null)?.getTime?.() : (a ?? null) === (b ?? null));
 const RANK: Record<string, number> = { [BULK_ORDER_STATUS.PROCESSING]: 0, [BULK_ORDER_STATUS.DISPATCHED]: 1, [BULK_ORDER_STATUS.DELIVERED]: 2 };
+type TrackFields = Pick<BulkTracking, 'awb' | 'courier' | 'courierStatus' | 'trackingLink' | 'dispatchedAt' | 'deliveredAt' | 'invoiceCode'>;
+const TRACK_KEYS: (keyof TrackFields)[] = ['awb', 'courier', 'courierStatus', 'trackingLink', 'dispatchedAt', 'deliveredAt', 'invoiceCode'];
+const fieldsOf = (t: TrackFields): TrackFields => Object.fromEntries(TRACK_KEYS.map((k) => [k, t[k]])) as unknown as TrackFields;
+const changedKeys = (was: Partial<Record<keyof TrackFields, unknown>>, now: TrackFields) => TRACK_KEYS.filter((k) => !same(was[k], now[k]));
 
-/** Saves one order's tracking when it changed; the status only moves forward. Returns whether anything changed. */
-export const applyBulkTracking = async (o: BulkOrder, so: SoDetail, now = new Date()): Promise<boolean> => {
+/** Saves one sale order's tracking when it changed; statuses only move forward. Returns whether anything changed. */
+export const applyBulkTracking = async (target: BulkTarget, so: SoDetail, now = new Date()): Promise<boolean> => {
+  const o = target.order;
   const t = trackingOf(so);
-  const fields = { awb: t.awb, courier: t.courier, courierStatus: t.courierStatus, trackingLink: t.trackingLink, dispatchedAt: t.dispatchedAt, deliveredAt: t.deliveredAt, invoiceCode: t.invoiceCode };
-  const changed = (Object.keys(fields) as (keyof typeof fields)[]).filter((k) => !same(o[k], fields[k]));
-  const nextStatus = t.status && (RANK[t.status] ?? 0) > (RANK[o.status] ?? 0) ? t.status : null;
-  if (!changed.length && !nextStatus) {
-    await AppDataSource.getRepository(BulkOrder).update({ id: o.id }, { trackingCheckedAt: now });
-    return false;
+  const fields = fieldsOf(t);
+  if (target.receiverNo === null) {
+    const changed = changedKeys(o, fields);
+    const nextStatus = t.status && (RANK[t.status] ?? 0) > (RANK[o.status] ?? 0) ? t.status : null;
+    if (!changed.length && !nextStatus) {
+      await AppDataSource.getRepository(BulkOrder).update({ id: o.id }, { trackingCheckedAt: now });
+      return false;
+    }
+    await AppDataSource.transaction(async (m) => {
+      await m.getRepository(BulkOrder).update({ id: o.id }, { ...fields, trackingCheckedAt: now, ...(nextStatus ? { status: nextStatus, updatedAt: now } : {}) });
+      // one sale order for every receiver: they show the same tracking (Uniware joins several shipments' AWBs)
+      await m.getRepository(BulkOrderReceiver).update({ orderId: String(o.id) }, { ...fields, trackingCheckedAt: now, ...(nextStatus ? { receiverStatus: nextStatus } : {}) });
+      if (nextStatus) await addEvent(m, String(o.id), BULK_EVENT.TRACKING, BULK_TRACKING.SYSTEM_USER, null, { status: [o.status, nextStatus], awb: t.awb, courier: t.courier });
+    });
+    if (nextStatus) log.info(LOG_SOURCE.APP, `[bulk-orders] ${o.poNumber} ${nextStatus} (Uniware: AWB ${t.awb ?? '-'}, ${t.courier ?? '-'})`);
+    return true;
   }
-  await AppDataSource.transaction(async (m) => {
-    await m.getRepository(BulkOrder).update({ id: o.id }, { ...fields, trackingCheckedAt: now, ...(nextStatus ? { status: nextStatus, updatedAt: now } : {}) });
-    // one sale order for every receiver: they show the same tracking (Uniware joins several shipments' AWBs)
-    await m.getRepository(BulkOrderReceiver).update({ orderId: String(o.id) }, { ...fields, trackingCheckedAt: now, ...(nextStatus ? { receiverStatus: nextStatus } : {}) });
-    if (nextStatus) await addEvent(m, String(o.id), BULK_EVENT.TRACKING, BULK_TRACKING.SYSTEM_USER, null, { status: [o.status, nextStatus], awb: t.awb, courier: t.courier });
+
+  // one sale order per receiver (2026-12-03): that receiver's tracking; the order = all its receivers together (its status
+  // = the least advanced receiver's, AWBs / couriers / invoices joined). Order row locked: two receivers read at once
+  // never overwrite each other.
+  let moved: string | null = null;
+  const any = await AppDataSource.transaction(async (m) => {
+    const order = await m.getRepository(BulkOrder).findOne({ select: { ...ORDER_FIELDS }, where: { id: String(o.id) }, lock: { mode: 'pessimistic_write' } });
+    const receivers = await m.getRepository(BulkOrderReceiver).find({ where: { orderId: String(o.id) }, order: { receiverNo: 'ASC' } });
+    const r = receivers.find((x) => x.receiverNo === target.receiverNo);
+    if (!order || !r) return false;
+    const rChanged = changedKeys(r, fields);
+    const rNext = t.status && (RANK[t.status] ?? 0) > (RANK[r.receiverStatus ?? ''] ?? 0) ? t.status : null;
+    if (!rChanged.length && !rNext) {
+      await m.getRepository(BulkOrderReceiver).update({ id: r.id }, { trackingCheckedAt: now });
+      return false;
+    }
+    const was = r.receiverStatus;
+    await m.getRepository(BulkOrderReceiver).update({ id: r.id }, { ...fields, trackingCheckedAt: now, ...(rNext ? { receiverStatus: rNext } : {}) });
+    Object.assign(r, fields, rNext ? { receiverStatus: rNext } : {});
+    if (rNext) await addEvent(m, String(o.id), BULK_EVENT.TRACKING, BULK_TRACKING.SYSTEM_USER, null, { receiverNo: r.receiverNo, status: [was, rNext], awb: t.awb, courier: t.courier });
+    // the order as all its receivers with a sale order
+    const live = receivers.filter((x) => x.saleOrderCode);
+    const least = live.reduce((lo, x) => Math.min(lo, RANK[x.receiverStatus ?? ''] ?? 0), Number.MAX_SAFE_INTEGER);
+    const orderStatus = Object.keys(RANK).find((k) => RANK[k] === least) ?? null;
+    const allDelivered = live.length > 0 && live.every((x) => x.deliveredAt);
+    const whole: TrackFields = {
+      awb: joined(live.map((x) => x.awb)), courier: joined(live.map((x) => x.courier)), courierStatus: joined(live.map((x) => x.courierStatus)),
+      trackingLink: live.map((x) => x.trackingLink).find((l) => !!l) ?? null, dispatchedAt: earliest(live.map((x) => x.dispatchedAt)),
+      deliveredAt: allDelivered ? latest(live.map((x) => x.deliveredAt)) : null, invoiceCode: joined(live.map((x) => x.invoiceCode)),
+    };
+    const oNext = orderStatus && (RANK[orderStatus] ?? 0) > (RANK[order.status] ?? 0) ? orderStatus : null;
+    await m.getRepository(BulkOrder).update({ id: order.id }, { ...whole, trackingCheckedAt: now, ...(oNext ? { status: oNext, updatedAt: now } : {}) });
+    if (oNext) {
+      await addEvent(m, String(o.id), BULK_EVENT.TRACKING, BULK_TRACKING.SYSTEM_USER, null, { status: [order.status, oNext], awb: whole.awb, courier: whole.courier });
+      moved = oNext;
+    }
+    return true;
   });
-  if (nextStatus) log.info(LOG_SOURCE.APP, `[bulk-orders] ${o.poNumber} ${nextStatus} (Uniware: AWB ${t.awb ?? '-'}, ${t.courier ?? '-'})`);
-  return true;
+  if (moved) log.info(LOG_SOURCE.APP, `[bulk-orders] ${o.poNumber} ${moved} (every receiver's sale order in Uniware)`);
+  return any;
 };

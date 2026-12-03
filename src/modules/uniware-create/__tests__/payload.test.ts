@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { UNIWARE_CSV } from '../../../constants';
 import { buildCreateRequest } from '../payload';
 
-/* The saleOrder/create request from a sale order CSV (2026-11-09): one item per unit, nothing sent when something is missing. */
+/* The saleOrder/create request from a sale order CSV (2026-11-09): B2B or with the address (2026-12-02), one item per line, nothing sent when something is missing. */
 const csv = (rows: string[][]) => [UNIWARE_CSV.HEADERS.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
 const row = (o: Partial<Record<string, string>> = {}) => {
   const base: Record<string, string> = {
@@ -12,30 +12,52 @@ const row = (o: Partial<Record<string, string>> = {}) => {
   };
   return UNIWARE_CSV.HEADERS.map((h) => o[h] ?? base[h]);
 };
-const ADDRESS = { name: 'Flipkart', line1: 'Plot 1, Bhiwandi', city: 'Bhiwandi', state: 'Maharashtra', pincode: '421302', gstin: null };
+const ADDRESS = { name: 'Ravi', line1: 'Plot 1, Bhiwandi', city: 'Bhiwandi', state: 'Maharashtra', pincode: '421302', gstin: null, phone: '9999999999' };
 
 describe('buildCreateRequest', () => {
-  it('two lines -> one item per unit, totals, quoted cells, PO date in IST', () => {
-    const r = buildCreateRequest(csv([row(), row({ 'Item SKU Code': 'MCaf42', 'Sale Order Item Code': 'MCaf42', Quantity: '1', 'Selling Price': '50' })]), ADDRESS, '9999999999');
+  it('B2B (2026-12-02): customer code + channel, NO address; one item per line with its quantity + facility', () => {
+    const r = buildCreateRequest(csv([row(), row({ 'Item SKU Code': 'MCaf42', 'Sale Order Item Code': 'MCaf42', Quantity: '1', 'Selling Price': '50' })]), null);
     expect(r.missing).toEqual([]);
     const so = r.request!.payload.saleOrder;
-    expect(so).toMatchObject({ code: 'erp_20261109001', displayOrderCode: 'PO,1', displayOrderDateTime: '2026-11-06T00:00:00.000+05:30', totalPrepaidAmount: 251 });
-    expect((so.saleOrderItems as { code: string; itemSku: string }[]).map((i) => [i.code, i.itemSku])).toEqual([
-      ['MCaf41-1-1', 'MCaf41'], ['MCaf41-1-2', 'MCaf41'], ['MCaf42-2-1', 'MCaf42'],
+    expect(so).toMatchObject({ code: 'erp_20261109001', displayOrderCode: 'PO,1', displayOrderDateTime: '2026-11-06T00:00:00.000+05:30', channel: 'B2C_STN_FLIPKART', customerCode: 'FLIPKART_X', cashOnDelivery: false });
+    expect(so).not.toHaveProperty('addresses');
+    expect(so).not.toHaveProperty('shippingAddress');
+    expect(so.saleOrderItems).toEqual([
+      { code: 'MCaf41-1', itemSku: 'MCaf41', quantity: 2, shippingMethodCode: 'STD', sellingPrice: 100.5, totalPrice: 201, facilityCode: 'MUM_WAREHOUSE2' },
+      { code: 'MCaf42-2', itemSku: 'MCaf42', quantity: 1, shippingMethodCode: 'STD', sellingPrice: 50, totalPrice: 50, facilityCode: 'MUM_WAREHOUSE2' },
     ]);
-    expect(r.request).toMatchObject({ facility: 'MUM_WAREHOUSE2', items: 3, value: 251 });
+    expect(r.request).toMatchObject({ facility: 'MUM_WAREHOUSE2', items: 3, value: 251, kind: 'b2b' });
     expect(so).not.toHaveProperty('customerGSTIN');
   });
 
+  it('B2B without a customer code: not sent', () => {
+    const r = buildCreateRequest(csv([row({ 'Customer Code': '' })]), null);
+    expect(r.request).toBeUndefined();
+    expect(r.missing).toEqual([expect.stringContaining('customer code')]);
+  });
+
+  it('with the address (bulk from a child warehouse): address + phone, customer code only when there is one', () => {
+    const r = buildCreateRequest(csv([row({ 'Customer Code': '' })]), { ...ADDRESS, gstin: '27AAACI1234A1Z5' });
+    expect(r.missing).toEqual([]);
+    const so = r.request!.payload.saleOrder;
+    expect(so).not.toHaveProperty('customerCode');
+    expect(so).toMatchObject({
+      customerGSTIN: '27AAACI1234A1Z5',
+      addresses: [{ id: '1', name: 'Ravi', addressLine1: 'Plot 1, Bhiwandi', city: 'Bhiwandi', state: 'Maharashtra', pincode: '421302', country: 'IN', phone: '9999999999' }],
+      billingAddress: { referenceId: '1' }, shippingAddress: { referenceId: '1' },
+    });
+    expect(r.request!.kind).toBe('address');
+  });
+
   it('anything missing: no request, every gap named', () => {
-    const r = buildCreateRequest(csv([row({ 'Customer Code': '', Quantity: '0' }), row({ 'Facility Code': 'GGN_WAREHOUSE' })]), { ...ADDRESS, city: ' ', state: null }, '');
+    const r = buildCreateRequest(csv([row({ Quantity: '0' }), row({ 'Facility Code': 'GGN_WAREHOUSE' })]), { ...ADDRESS, city: ' ', state: null, pincode: '4213', phone: '' });
     expect(r.request).toBeUndefined();
     expect(r.missing).toEqual(expect.arrayContaining([
-      expect.stringContaining('Facility Code differs'), expect.stringContaining('Customer Code differs'), 'city', 'state', 'phone (UNIWARE_ORDER_PHONE)', 'line 1: quantity "0"',
+      expect.stringContaining('Facility Code differs'), 'city', 'state', 'pincode "4213"', 'phone (receiver phone or UNIWARE_ORDER_PHONE)', 'line 1: quantity "0"',
     ]));
   });
 
   it('a CSV with other columns is refused', () => {
-    expect(() => buildCreateRequest('a,b\r\n1,2', ADDRESS, '1')).toThrow('expected columns');
+    expect(() => buildCreateRequest('a,b' + String.fromCharCode(13, 10) + '1,2', null)).toThrow('expected columns');
   });
 });

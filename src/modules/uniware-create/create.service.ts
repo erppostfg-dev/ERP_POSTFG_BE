@@ -2,11 +2,11 @@ import { In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
-  ERROR_CODES, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, UNIWARE_CREATE, UNIWARE_CREATE_OPEN, UNIWARE_CREATE_STATUS, UPLOAD_STATUS,
+  ERROR_CODES, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, UNIWARE_CREATE, UNIWARE_CREATE_OPEN, UNIWARE_CREATE_STATUS, UPLOAD_SOURCE, UPLOAD_STATUS,
   UniwareCreateStatus,
 } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
-import { DetailsChannel, MasterPurchaseOrder, PoUpload, ShipmentLog, UniwareCreate } from '../../entities';
+import { BulkOrder, BulkOrderReceiver, MasterPurchaseOrder, PoUpload, ShipmentLog, UniwareCreate } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { logError } from '../../utils/classify-error';
 import { log } from '../../utils/logger';
@@ -18,7 +18,8 @@ import { readSaleOrder } from '../po-uniware-sync/sale-order';
 import { runPoSyncPass } from '../po-uniware-sync/sync.service';
 import { isThrottled, poUniwareClient, refusalMessages, UniwarePoster } from '../po-uniware-sync/uniware-client';
 import { unverifiedIds } from '../po-verify/po-verify.service';
-import { buildCreateRequest } from './payload';
+import { isMotherWarehouse } from '../bulk-orders/bulk-process.service';
+import { buildCreateRequest, type CreateKind } from './payload';
 import { forgetCache } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
 
@@ -26,8 +27,9 @@ import { CACHE_NS } from '../../constants/cache';
  * Create in Uniware (2026-11-09, constants/uniware-create.ts): the ONE write to Uniware. queueCreates (Processed tab,
  * editor) checks every ticked PO and queues it; the worker creates them CONCURRENCY at a time. Per PO:
  *   1. saleorder/get first: Uniware already has the code -> "exists", nothing sent (a retry never makes a second order);
- *   2. the request from the PO's sale order CSV (S3) + its location's address (payload.ts); anything missing -> failed,
- *      nothing sent;
+ *   2. the request from the PO's sale order CSV (S3) (payload.ts): B2B (customer code, no address) for channel POs and
+ *      bulk orders from a mother warehouse; a bulk order from a child warehouse sends its delivery address (2026-12-02);
+ *      anything missing -> failed, nothing sent;
  *   3. saleOrder/create; on any error saleorder/get again: there -> created; Uniware refused -> failed with its own
  *      messages; network / timeout -> queued again (MAX_ATTEMPTS in all); a 429 stops the round (the rest next round);
  *   4. created / exists: the upload is marked uploaded (who asked, when), History says so (source tool_api), the screens
@@ -48,9 +50,9 @@ const readText = async (s3Url: string): Promise<string> => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
+// 2026-12-02: B2B orders send no address, so no phone; an address order takes the receiver's phone (env as fallback)
 const checkOn = () => {
   if (!env.uniwareCreate.enabled) throw appError(ERROR_CODES.UNIWARE_CREATE_OFF);
-  if (!env.uniwareCreate.orderPhone) throw appError(ERROR_CODES.UNIWARE_CREATE_NO_PHONE);
 };
 
 // ---- the request (Processed tab) ---------------------------------------------------------------------------------------
@@ -87,13 +89,29 @@ const checkIds = async (ids: string[]): Promise<Checked[]> => {
   });
 };
 
-/** The saleOrder/create request of one PO: its CSV in S3 + its location's address (payload.ts). */
-const requestFor = async (csvUrl: string, po: Pick<MasterPurchaseOrder, 'locationId' | 'channel'>, phone: string) => {
-  const loc = po.locationId ? await AppDataSource.getRepository(DetailsChannel).findOne({ where: { id: po.locationId } }) : null;
-  return buildCreateRequest(await readText(csvUrl), {
-    name: loc?.consigneeName || po.channel, line1: loc?.finalShippingAddress ?? null, city: loc?.city ?? null,
-    state: loc?.consigneeState ?? null, pincode: loc?.consigneePinCode ?? null, gstin: loc?.consigneeGstNumber ?? null,
-  }, phone);
+/**
+ * The saleOrder/create request of one PO from its CSV in S3 (payload.ts). 2026-12-02 (user: "everything B2B"; bulk: "the
+ * warehouse decides"): channel POs + bulk orders from a MOTHER warehouse = B2B (customer code, no address); a bulk
+ * order from a CHILD warehouse = its delivery address + the receiver's phone (fallback UNIWARE_ORDER_PHONE).
+ * 2026-12-03: an order with several receivers has one sale order PER RECEIVER: that receiver's address goes in it. An
+ * older several-receivers order made as ONE sale order (several addresses) is not sent from a child warehouse.
+ */
+const requestFor = async (upload: Pick<PoUpload, 'id' | 'source' | 'uniwareCsvUrl'>, po: Pick<MasterPurchaseOrder, 'facility'>, fallbackPhone: string) => {
+  const csv = await readText(upload.uniwareCsvUrl!);
+  if (upload.source !== UPLOAD_SOURCE.BULK || (po.facility && await isMotherWarehouse(po.facility))) return buildCreateRequest(csv, null);
+  // the receiver(s) carrying this sale order, and its order
+  const mine = await AppDataSource.getRepository(BulkOrderReceiver).find({ where: { uploadId: String(upload.id) } });
+  const o = mine.length
+    ? await AppDataSource.getRepository(BulkOrder).findOneBy({ id: String(mine[0].orderId) })
+    : await AppDataSource.getRepository(BulkOrder).findOne({ where: { uploadId: String(upload.id) } });
+  if (!o) return { missing: ['its bulk order was not found'] };
+  if (mine.length > 1) return { missing: [`${mine.length} receivers (several addresses) on one sale order from a child warehouse: create it in Uniware by hand, or send it back and process it again (one sale order per receiver)`] };
+  const all = await AppDataSource.getRepository(BulkOrderReceiver).count({ where: { orderId: String(o.id) } });
+  const to = all > 1 && mine.length === 1 ? mine[0] : o;
+  return buildCreateRequest(csv, {
+    name: to.receiverName, line1: to.addressLine, city: to.city, state: to.state, pincode: to.pincode, gstin: o.gstin,
+    phone: to.receiverPhone || fallbackPhone || null,
+  });
 };
 
 /** Queues the ticked POs that can be created; the others come back with the reason. */
@@ -121,15 +139,17 @@ export interface PreviewItem {
   wouldSend: boolean;
   /** Why it would not be sent (a check, or what the request lacks). */
   problems: string[];
-  /** The phone is a server setting: not set here = shown, not counted as a problem of the PO. */
+  /** UNIWARE_ORDER_PHONE set? (only an address order without a receiver phone needs it) */
   phoneSet: boolean;
   summary: {
-    channel: string; customerCode: string; facility: string; displayOrderCode: string; poDate: string | null;
+    /** 2026-12-02: b2b = customer code, no address (Uniware takes the customer's); address = bulk from a child warehouse. */
+    kind: CreateKind;
+    channel: string; customerCode: string | null; facility: string; displayOrderCode: string; poDate: string | null;
     units: number; value: number; gstin: string | null;
-    address: { name: string; line1: string; city: string; state: string; pincode: string | null };
+    address: { name: string; line1: string; city: string; state: string; pincode: string | null; phone: string } | null;
     lines: { sku: string; units: number; price: number; value: number }[];
   } | null;
-  /** The exact JSON that would go to saleOrder/create (items folded per line in `summary.lines`). */
+  /** The exact JSON that would go to saleOrder/create. */
   request: Record<string, unknown> | null;
 }
 
@@ -149,29 +169,24 @@ export const previewCreates = async (ids: string[]): Promise<{ createEnabled: bo
       continue;
     }
     try {
-      // the phone is checked on its own (phoneSet): a placeholder keeps it out of the PO's problems
-      const built = await requestFor(c.upload.uniwareCsvUrl, c.po, phone || UNIWARE_CREATE.PREVIEW_PHONE);
+      // the phone of an address order: a placeholder when not set, reported as phoneSet (not a problem of the PO)
+      const built = await requestFor(c.upload, c.po, phone || UNIWARE_CREATE.PREVIEW_PHONE);
       const problems = [...built.missing];
       const r = built.request;
       if (r && r.saleOrderCode !== c.po.orderNo1) problems.push(`the CSV says ${r.saleOrderCode}, the PO ${c.po.orderNo1 ?? '-'}`);
       const so = (r?.payload.saleOrder ?? null);
       const addr = (so?.addresses as Record<string, string>[] | undefined)?.[0];
-      const lines = new Map<string, { sku: string; units: number; price: number; value: number }>();
-      for (const i of (so?.saleOrderItems as { code: string; itemSku: string; sellingPrice: number }[] | undefined) ?? []) {
-        const key = i.code.split('-').slice(0, -1).join('-');
-        const l = lines.get(key) ?? { sku: i.itemSku, units: 0, price: i.sellingPrice, value: 0 };
-        l.units += 1;
-        l.value = Math.round((l.value + i.sellingPrice) * 100) / 100;
-        lines.set(key, l);
-      }
+      const lines = ((so?.saleOrderItems as { itemSku: string; quantity: number; sellingPrice: number; totalPrice: number }[] | undefined) ?? [])
+        .map((i) => ({ sku: i.itemSku, units: i.quantity, price: i.sellingPrice, value: i.totalPrice }));
       items.push({
         ...base, wouldSend: !problems.length && !!r, problems,
-        summary: r && so && addr ? {
-          channel: String(so.channel), customerCode: String(so.customerCode), facility: r.facility, displayOrderCode: String(so.displayOrderCode),
+        summary: r && so ? {
+          kind: r.kind,
+          channel: String(so.channel), customerCode: (so.customerCode as string | undefined) ?? null, facility: r.facility, displayOrderCode: String(so.displayOrderCode),
           poDate: (so.displayOrderDateTime as string | undefined)?.slice(0, 10) ?? null, units: r.items, value: r.value,
           gstin: (so.customerGSTIN as string | undefined) ?? null,
-          address: { name: addr.name, line1: addr.addressLine1, city: addr.city, state: addr.state, pincode: addr.pincode ?? null },
-          lines: [...lines.values()],
+          address: addr ? { name: addr.name, line1: addr.addressLine1, city: addr.city, state: addr.state, pincode: addr.pincode ?? null, phone: addr.phone } : null,
+          lines,
         } : null,
         request: r ? r.payload : null,
       });
@@ -179,7 +194,7 @@ export const previewCreates = async (ids: string[]): Promise<{ createEnabled: bo
       items.push({ ...base, wouldSend: false, problems: [err instanceof Error ? err.message : String(err)], summary: null, request: null });
     }
   }
-  return { createEnabled: env.uniwareCreate.enabled && !!phone, items };
+  return { createEnabled: env.uniwareCreate.enabled, items };
 };
 
 /** The latest request of each upload asked (Processed tab), and whether the button is on. */
@@ -193,7 +208,7 @@ export const createStates = async (ids: string[]) => {
   const latest = new Map<string, UniwareCreate>();
   for (const r of rows) if (!latest.has(String(r.uploadId))) latest.set(String(r.uploadId), r);
   return {
-    enabled: env.uniwareCreate.enabled && !!env.uniwareCreate.orderPhone,
+    enabled: env.uniwareCreate.enabled,
     items: [...latest.values()].map((r) => ({
       uploadId: String(r.uploadId), saleOrderCode: r.saleOrderCode, status: r.status, attempts: r.attempts, error: r.error,
       items: r.items, orderValue: r.orderValue === null ? null : Number(r.orderValue), requestedAt: r.requestedAt, finishedAt: r.finishedAt,
@@ -235,11 +250,11 @@ const createOne = async (row: UniwareCreate, api: UniwarePoster) => {
   if (await readSaleOrder(api, row.saleOrderCode, row.facility)) return finish(row, UNIWARE_CREATE_STATUS.EXISTS);
 
   // 2. the request
-  const upload = await AppDataSource.getRepository(PoUpload).findOne({ select: ['id', 'uniwareCsvUrl'], where: { id: row.uploadId } });
-  const po = await AppDataSource.getRepository(MasterPurchaseOrder).findOne({ select: ['uid', 'orderNo1', 'locationId', 'channel'], where: { uid: row.poUid } });
+  const upload = await AppDataSource.getRepository(PoUpload).findOne({ select: ['id', 'uniwareCsvUrl', 'source'], where: { id: row.uploadId } });
+  const po = await AppDataSource.getRepository(MasterPurchaseOrder).findOne({ select: ['uid', 'orderNo1', 'facility', 'channel'], where: { uid: row.poUid } });
   if (!upload?.uniwareCsvUrl || !po) return finish(row, UNIWARE_CREATE_STATUS.FAILED, { error: 'the PO or its sale order CSV is gone' });
   if (po.orderNo1 !== row.saleOrderCode) return finish(row, UNIWARE_CREATE_STATUS.FAILED, { error: `the PO's sale order code changed to ${po.orderNo1 ?? '-'}: ask again` });
-  const built = await requestFor(upload.uniwareCsvUrl, po, env.uniwareCreate.orderPhone);
+  const built = await requestFor(upload, po, env.uniwareCreate.orderPhone);
   if (!built.request) return finish(row, UNIWARE_CREATE_STATUS.FAILED, { error: `not sent, missing: ${built.missing.join('; ')}` });
   const { request } = built;
   if (request.saleOrderCode !== row.saleOrderCode) return finish(row, UNIWARE_CREATE_STATUS.FAILED, { error: `the CSV says ${request.saleOrderCode}, the PO ${row.saleOrderCode}` });
