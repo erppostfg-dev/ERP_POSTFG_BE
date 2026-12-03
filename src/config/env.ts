@@ -9,6 +9,7 @@ import { GMAIL_PACE, GMAIL_SAFETY } from '../constants/gmail-intake';
 import { LOG_DEFAULTS, LOG_FORMAT, LOG_LEVEL_RANK, type LogFormat, type LogLevel } from '../constants/logging';
 import { PO_JOBS, QUEUE_MODE, type QueueMode } from '../constants/po-jobs';
 import { REVIEW_RECHECK } from '../constants/po-review';
+import { UNIWARE_SKU_SYNC_MODE } from '../constants/uniware-sku-sync';
 import { appError } from '../utils/AppError';
 
 dotenv.config();
@@ -22,6 +23,7 @@ dotenv.config();
 const laptopMode = process.env.LAPTOP_MODE === 'true';
 export const LAPTOP_MODE_OFF = {
   PUBSUB_ENABLED: 'false', OCR_ENABLED: 'false', OCR_BACKLOG: 'false', PIPELINE_RESUME: 'false', CHANNEL_API_ENABLED: 'false',
+  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', UNIWARE_SKU_SYNC_ENABLED: 'false',
   LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', QC_ROBOTS_ENABLED: 'false',
   // not an off switch: laptop mode is D2C local test mode (env.d2c.testOnly), whatever .env says, unless
   // D2C_ALL_FACILITIES=true (d2cAllFacilities)
@@ -369,6 +371,15 @@ export const env = {
     targetDb: (process.env.DATA_SYNC_TARGET_DB ?? '').trim() || 'mcaff_postfg_prod',
     // dev -> prod copy (step 2b): the database dev's work is read from (tests: their own copy)
     devCopySourceDb: (process.env.DEV_COPY_SOURCE_DB ?? '').trim() || 'mcaff_postfg_dev',
+  },
+  // Uniware Item Master -> SKU sync (2026-12-02, owner; constants/uniware-sku-sync.ts). enabled: the nightly run (07:30
+  // IST) and writing at all, default OFF; mode: what the nightly run and Sync now do, report (default: report only,
+  // nothing written) or apply. Writes only where the app's database is DATA_SYNC_TARGET_DB (prod); elsewhere (dev) only
+  // report runs. prefgDb: Pre-FG's database, READ for the "missing in Pre-FG" list (empty = no Pre-FG list).
+  uniwareSkuSync: {
+    enabled: flag('UNIWARE_SKU_SYNC_ENABLED'),
+    mode: ((process.env.UNIWARE_SKU_SYNC_MODE ?? '').trim().toLowerCase() === UNIWARE_SKU_SYNC_MODE.APPLY ? UNIWARE_SKU_SYNC_MODE.APPLY : UNIWARE_SKU_SYNC_MODE.REPORT),
+    prefgDb: (process.env.UNIWARE_SYNC_PREFG_DB ?? '').trim(),
   },
   // Channel API connectors (2026-10-16): POs pulled from channel APIs into the same chain. Off by default, like the
   // email listener; each connector also needs its own keys. Poll minutes: the connector's env value, else the constant.

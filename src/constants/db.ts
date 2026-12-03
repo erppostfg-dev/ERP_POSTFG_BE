@@ -150,6 +150,20 @@ export const TABLES = {
    */
   PEPIMS_SYNC_LINKS: 'pepims_sync_links',
   PEPIMS_SYNC_LINE_LINKS: 'pepims_sync_line_links',
+  /*
+   * Shared master registry (2026-12-02, owner; Release A of the ERP common masters merger, constants/common-registry.ts):
+   * LOCAL tables in this schema now; later a DB script makes each a VIEW onto the same-named table in pep_erp (same
+   * columns), so the code works unchanged. Created by migration CommonRegistry, never by TypeORM (synchronize: false).
+   */
+  COMMON_USERS: 'common_users',
+  COMMON_USER_APP_MAP: 'common_user_app_map',
+  COMMON_SKUS: 'common_skus',
+  COMMON_FACILITIES: 'common_facilities',
+  COMMON_FACILITY_ENTITIES: 'common_facility_entities',
+  COMMON_BRAND_ALIASES: 'common_brand_aliases',
+  COMMON_TAX_CLASS_MAP: 'common_tax_class_map',
+  /** Uniware Item Master -> SKU sync (2026-12-02, constants/uniware-sku-sync.ts): one row per run, with its report. */
+  UNIWARE_SKU_SYNC_RUNS: 'uniware_sku_sync_runs',
 } as const;
 
 /** master_sku_components.stage: which split file a combo's parts come from (the report splits in two stages). */

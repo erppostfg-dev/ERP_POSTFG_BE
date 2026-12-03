@@ -6,7 +6,9 @@ import { env } from '../../config/env';
 import { AUTH, DEVICE_TYPE, ERROR_CODES, SESSION_EVENT, TABLES, USER_STATUS } from '../../constants';
 import { Session, SessionHistory, User } from '../../entities';
 import { appError } from '../../utils/AppError';
+import { ensureAppUserRegistered, fillRegistryGoogleId, refreshLocalUserFromRegistry } from '../common/registry';
 import { LOG_SOURCE } from '../../constants/logging';
+import { log } from '../../utils/logger';
 import { logCall } from '../../utils/log-call';
 
 /*
@@ -72,6 +74,25 @@ export interface ClientInfo {
   userAgent: string | null;
 }
 
+/**
+ * Shared registry at sign-in (Release A): registers a person not linked yet, takes the registry's name / email, fills its
+ * Google id. Runs after the session commits and never blocks a login: a registry problem is logged (same rule as Pre-FG).
+ */
+const syncRegistryAtLogin = async (user: User, profile: GoogleProfile): Promise<void> => {
+  try {
+    await AppDataSource.transaction(async (m) => {
+      await ensureAppUserRegistered(m, user);
+      if (await refreshLocalUserFromRegistry(m, user.id)) {
+        const fresh = await m.getRepository(User).findOneByOrFail({ id: user.id });
+        Object.assign(user, { name: fresh.name, email: fresh.email });
+      }
+      await fillRegistryGoogleId(m, user.id, user.googleId ?? profile.googleId);
+    });
+  } catch (err) {
+    log.error(LOG_SOURCE.APP, 'common registry sync at sign-in failed (login allowed)', { userId: user.id, error: (err as Error).message });
+  }
+};
+
 /** Creates the session: sessions + session_history rows, then the signed token for the cookie. */
 export const startSession = async (user: User, profile: GoogleProfile, client: ClientInfo): Promise<{ token: string; expiresAt: Date }> => {
   const sessionId = crypto.randomUUID();
@@ -90,6 +111,7 @@ export const startSession = async (user: User, profile: GoogleProfile, client: C
     });
     await m.getRepository(SessionHistory).insert({ sessionId, userId: user.id, event: SESSION_EVENT.LOGIN, ipAddress: client.ip, userAgent: client.userAgent });
   });
+  await syncRegistryAtLogin(user, profile);
   const token = await new SignJWT({ sid: sessionId, uid: user.id })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuer(AUTH.JWT_ISSUER)

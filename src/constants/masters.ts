@@ -104,7 +104,7 @@ export const MASTER_ADD = {
     'consigneeState', 'consigneePinCode', 'shippingAddress', 'billingAddress', 'buyerType', 'buyerGstNumber', 'buyerState', 'buyerPinCode',
     'tallyLedgerName', 'appointmentChannel'],
   /** GST rates offered (stored as text like most rows: "18"). */
-  GST_RATES: ['0', '3', '5', '12', '18', '28'],
+  GST_RATES: ['0', '2.5', '3', '5', '12', '18', '28'],
   /** "Appointment via" = details_channels.appointment_channel as stored today. */
   APPOINTMENT: ['Yes', 'No'],
   /** details_channels.buyer_type (empty on every row so far): the B2B / B2C split the locations already use (user OK). */

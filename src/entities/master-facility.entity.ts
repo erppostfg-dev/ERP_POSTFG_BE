@@ -11,6 +11,7 @@ import { MASTER_SOURCE, MasterSource, TABLES } from '../constants/db';
  */
 @Entity({ name: TABLES.MASTER_FACILITIES })
 @Index('uq_master_facilities_code', ['code'], { unique: true })
+@Index('uq_master_facilities_common_facility', ['commonFacilityId'], { unique: true })
 export class MasterFacility {
   @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
   id: number;
@@ -82,6 +83,14 @@ export class MasterFacility {
 
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
+
+  /**
+   * Shared registry (2026-12-02, migration CommonRegistry): common_facilities.id of this code (no FK: common_facilities
+   * becomes a view onto pep_erp). Set when the row is added (modules/common/registry.ts ensureCommonFacility); NULL = not
+   * registered yet.
+   */
+  @Column({ name: 'common_facility_id', type: 'int', nullable: true })
+  commonFacilityId: number | null;
 
   @Column({ name: 'source', type: 'enum', enum: Object.values(MASTER_SOURCE), default: MASTER_SOURCE.MANUAL })
   source: MasterSource;
