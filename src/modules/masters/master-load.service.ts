@@ -1,6 +1,8 @@
 import { DataSource, EntityManager, EntityTarget, ObjectLiteral } from 'typeorm';
 import {
+  COMMON_RENAME_SCRIPT,
   CSV_LIST_SEPARATOR,
+  ERROR_CODES,
   MASTER_CSV_COLUMNS,
   MASTER_LOAD_TYPE,
   MasterLoadType,
@@ -21,6 +23,8 @@ import {
   MasterShipmentStatus,
 } from '../../entities';
 import { codeIndex, EXACT_MATCH, matchKey } from './master-match';
+import { appError } from '../../utils/AppError';
+import { ensureCommonFacility } from '../common/registry';
 
 /*
  * masters:load: plans what one CSV changes in one master table, then (with --apply) writes it in one transaction.
@@ -157,6 +161,8 @@ const planFacilities = async (db: DataSource, header: string[], recs: Rec[], o: 
     if (!p.first(code)) continue;
     const existing = idx.find(code) ?? list(r.aliases).map((a) => idx.find(a)).find(Boolean) ?? null;
     if (existing) used.add(existing.id);
+    // shared registry (2026-12-02, owner): a facility code is never renamed here (both ERPs and pep_erp hold it)
+    if (o.setCode && existing && existing.code !== code) throw appError(ERROR_CODES.COMMON_CODE_RENAME_REFUSED, existing.code, code, COMMON_RENAME_SCRIPT);
     const ca = codeAndAliases(existing, code, list(r.aliases), !!o.setCode, true);
     // parentFacility = the main warehouse of a child (exact code). Set after all adds, so a parent added by the same
     // file is found; a parent that does not exist rolls the whole load back.
@@ -190,6 +196,14 @@ const planFacilities = async (db: DataSource, header: string[], recs: Rec[], o: 
       source: o.source,
     };
     p.upsert(MasterFacility, code, existing, next, ca.note);
+    // shared registry (2026-12-02, Release A): an added row, or one not registered yet, gets its common_facilities id
+    // (after the adds, in the same transaction)
+    if (!existing?.commonFacilityId) {
+      p.lastOps.push(async (m) => {
+        const id = await ensureCommonFacility(m, ca.code, { name: next.name ?? existing?.name ?? null });
+        await m.getRepository(MasterFacility).update({ code: ca.code }, { commonFacilityId: id });
+      });
+    }
   }
   return p.plan(MASTER_LOAD_TYPE.FACILITY, rows.filter((f) => f.isActive && !used.has(f.id)).map((f) => `${f.code} (${f.source})`));
 };

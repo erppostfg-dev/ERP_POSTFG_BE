@@ -7,6 +7,7 @@ import { appError } from '../../utils/AppError';
 import { storageOn } from './s3/scope';
 import { skuRowFrom } from './masters-import';
 import { getItem, uniwareCatalog, UniwareItem } from './sources/uniware';
+import { ensureCommonSku } from '../common/registry';
 
 /*
  * Changing the in-transit masters in the database (user, 2026-10-25; they live there once INTRANSIT_MASTERS_SOURCE=db):
@@ -138,9 +139,12 @@ export const ensureSkus = async (
     for (const r of rows) have.set(lc(r.pep_code), r.pep_code);
     return { map: have, added: rows.map((r) => r.pep_code) };
   }
-  const cols = Object.keys(rows[0]);
-  await m.query(`INSERT INTO ${TABLES.MASTER_SKUS} (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES ${rows.map(() => `(${cols.map(() => '?').join(', ')})`).join(', ')}`,
-    rows.flatMap((r) => cols.map((c) => (r as Record<string, unknown>)[c])));
+  // shared registry first (2026-12-02, Release A): each new code's common_skus id, in the caller's transaction
+  const registered: Record<string, unknown>[] = [];
+  for (const r of rows) registered.push({ ...r, common_sku_id: await ensureCommonSku(m, r.pep_code, { productName: r.product_name }) });
+  const cols = Object.keys(registered[0]);
+  await m.query(`INSERT INTO ${TABLES.MASTER_SKUS} (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES ${registered.map(() => `(${cols.map(() => '?').join(', ')})`).join(', ')}`,
+    registered.flatMap((r) => cols.map((c) => r[c])));
   const bare = new Set(lenient ? unknown : []);
   await logChanges(m, rows.map((r) => ({
     master, table: TABLES.MASTER_SKUS, rowKey: r.pep_code, field: null, oldValue: null,
