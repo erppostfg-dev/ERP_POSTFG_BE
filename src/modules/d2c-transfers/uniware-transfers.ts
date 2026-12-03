@@ -1,5 +1,5 @@
 import { env } from '../../config/env';
-import { D2C_PRICE, D2C_SO_ITEM_CANCELLED, D2C_SO_ITEM_DONE, D2C_UNIWARE, d2cSoUnitPrice, round2 } from '../../constants';
+import { D2C_PRICE, D2C_SO_ITEM_CANCELLED, D2C_SO_ITEM_DONE, D2C_UNIWARE, d2cSoUnitPrice } from '../../constants';
 import { HttpError } from '../intransit/sources/http';
 import { UniwareApi, uniwareCatalog } from '../intransit/sources/uniware';
 
@@ -117,7 +117,8 @@ export const itemCodeOf = (lineId: string): string => `${D2C_UNIWARE.ITEM_CODE_P
 /**
  * The create-SO body: one item per transfer line with its quantity (user, 2026-11-03), item code = our SKU code (user,
  * 2026-11-18: "make it our internal SKU code only"; a transfer has one line per SKU), price = 15% of MRP (tax
- * included), totalPrice = price x qty, channelMrp = the MRP of one unit (user, 2026-11-17: SOs showed Channel MRP 0;
+ * included), totalPrice = the same unit price (2026-12-03: Uniware docs 'Total final price of single item'; price x qty
+ * showed in Uniware as the unit price, as on erp_ins_20261203074), channelMrp = the MRP of one unit (user, 2026-11-17: SOs showed Channel MRP 0;
  * not in Uniware's create docs, but saleorder/get returns the field). No address: Uniware takes it from the customer.
  */
 export const buildSaleOrderPayload = (o: SoInput) => ({
@@ -135,7 +136,7 @@ export const buildSaleOrderPayload = (o: SoInput) => ({
         quantity: l.qty,
         shippingMethodCode: D2C_UNIWARE.SHIPPING_METHOD,
         sellingPrice,
-        totalPrice: round2(sellingPrice * l.qty),
+        totalPrice: sellingPrice,
         channelMrp: l.mrp,
         facilityCode: o.facility,
       };
