@@ -2,7 +2,6 @@ import { CHANNEL_MASTER_IDS, CHANNELS } from '../../src/constants';
 import type { RawOcr } from '../../src/modules/po-processing/common/raw-reader';
 import { FUTURE_EXPIRY } from './dates';
 import { insert } from './db';
-import { registerSku } from './fixtures';
 
 /*
  * First Club test data (2026-11-05), shared by test/flows/first-club.test.ts and manual-upload-copies.test.ts: a raw
@@ -54,7 +53,6 @@ export const seedFirstClub = async () => {
     ['MCaf40', 'SKU263395214', 449, 300.83, 'Naked & Raw Coffee Body Scrub', null],
   ] as const) {
     const pepSkuId = await insert('master_skus', { pep_code: pep, product_name: ourName, brand_name: 'mCaffeine', product_type: 'Main Unit', mrp, gst_tax_type: '18', is_active: 1, created_at: new Date(), updated_at: new Date() });
-    await registerSku(pepSkuId, pep, ourName);
     await insert('master_channel_skus', { pep_code: pep, pep_sku_id: pepSkuId, channel_id: FC, channel_name: 'FIRST CLUB', channel_code: code, product_name: channelName, mrp, margin: 0.33, rate_after_margin: rate, is_active: 1 });
   }
   for (const [code, pin, address] of [

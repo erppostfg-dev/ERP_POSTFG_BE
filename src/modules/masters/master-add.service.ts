@@ -17,7 +17,6 @@ import { addedWith, logMasterChanges } from './master-log';
 import { NewChannelSku, requestChannelSkuAdd } from './margin-requests';
 import { forgetPoIssues } from '../po-issues/po-issues.cache';
 import { forgetMasters } from './masters.cache';
-import { ensureCommonSku } from '../common/registry';
 
 /*
  * The Add forms of the Masters pages (user, 2026-10-27): PEP SKU, channel SKU, channel, channel location.
@@ -174,13 +173,10 @@ export const addPepSkuIn = async (m: EntityManager, body: unknown, by: Actor) =>
     if (v.pepCode && (await one(m, `SELECT id FROM ${TABLES.MASTER_SKUS} WHERE LOWER(pep_code) = LOWER(?) LIMIT 1`, [v.pepCode]))) c.bad('pepCode', 'FIELD_ALREADY_EXISTS', 'pepCode', v.pepCode);
     c.done();
     const now = new Date();
-    // shared registry first (2026-12-02, Release A): the code's common_skus id, in this transaction
-    const commonSkuId = await ensureCommonSku(m, v.pepCode!, { productName: v.productName });
     const r = await m.getRepository(MasterSku).insert({
       pepCode: v.pepCode!, productName: v.productName, brandName: v.brand, productType: v.productType, mrp: v.mrp, gstTaxType: v.gstTaxType,
       eanCode: v.eanCode, hsnCode: v.hsnCode, lengthMm: v.lengthMm, widthMm: v.widthMm, heightMm: v.heightMm,
       weightG: v.weightG, shelfLife: v.shelfLife, isActive: v.isActive, createdAt: now, updatedAt: now,
-      commonSkuId: commonSkuId === null ? null : String(commonSkuId),
     });
     await audit(m, by, `masters: added PEP SKU ${v.pepCode}`);
     await logCreated(m, by, MASTER_LOG_TYPE.PEP_SKU, r.identifiers[0]?.id, v.pepCode!, v, remark);

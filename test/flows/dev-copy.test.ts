@@ -115,54 +115,6 @@ describe('dev -> prod copy', () => {
     expect(devPo.s).not.toBe('Delivered');
   });
 
-  // Shared registry, Release A (2026-12-02, owner): masters are edited in prod, so dev's masters are never copied; a
-  // copied row's master ids are re-pointed to prod's BY CODE, a row whose master prod lacks is skipped and reported.
-  it('masters are not copied; a dev-only PO is re-pointed to prod\'s masters by code; one prod lacks is skipped and reported', async () => {
-    // dev's ids differ from prod's for the same codes (as once masters are edited on each side)
-    await c.query(`UPDATE \`${DEV}\`.master_facilities SET id = 5555 WHERE code = ?`, [m.facilityCode]);
-    await c.query(`UPDATE \`${DEV}\`.details_channels SET id = 7777, facility_id = 5555 WHERE id = ?`, [m.locationId]);
-    // a master changed / added on dev only
-    await c.query(`UPDATE \`${DEV}\`.master_skus SET product_name = 'Renamed on dev' WHERE pep_code = ?`, [m.pepCode]);
-    await c.query(`INSERT INTO \`${DEV}\`.master_facilities (id, code, name, is_active, source) VALUES (6666, 'DEV_ONLY_WH', 'Dev only', 1, 'manual')`);
-    // two dev-only POs: one on prod's warehouse (other id on dev), one on the dev-only warehouse
-    const po = (uid: number, poNumber: string, facilityId: number) => c.query(
-      `INSERT INTO \`${DEV}\`.master_purchase_orders (uid, channel, poNumber, poGroup, facilityId, locationId, poDate, statusActive, createdAt, updatedAt)
-       VALUES (?, 'BigBasket', ?, 'Channel', ?, 7777, '2026-11-20', 'Active', NOW(), NOW())`, [uid, poNumber, facilityId]);
-    await po(9101, 'BB-DEV-MAPPED', 5555);
-    await po(9102, 'BB-DEV-LOST', 6666);
-    await c.query(`INSERT INTO \`${DEV}\`.details_purchase_orders (shipmentOrderId, srNo, skuCode, qty, poNumber, createdAt, updatedAt) VALUES
-      (9101, '1', ?, 5, 'BB-DEV-MAPPED', NOW(), NOW()), (9101, '2', 'NOT_IN_PROD_SKU', 1, 'BB-DEV-MAPPED', NOW(), NOW())`, [m.pepCode]);
-
-    const r = await runDevCopy({ apply: true });
-    // masters untouched
-    expect(await rows('SELECT product_name FROM master_skus WHERE pep_code = ?', [m.pepCode])).toEqual([{ product_name: 'Test Coffee Body Scrub 100g' }]);
-    expect(await count('master_facilities', "code = 'DEV_ONLY_WH'")).toBe(0);
-    // the mapped PO: prod's warehouse and location ids
-    expect(await rows("SELECT facilityId, locationId FROM master_purchase_orders WHERE poNumber = 'BB-DEV-MAPPED'")).toEqual([{ facilityId: m.facilityId, locationId: String(m.locationId) }]);
-    expect(r.unknownSkuLines).toEqual([expect.objectContaining({ devPoUid: '9101', skuCode: 'NOT_IN_PROD_SKU' })]);
-    expect(await count('details_purchase_orders', "skuCode = 'NOT_IN_PROD_SKU'")).toBe(1);
-    // the PO on a warehouse prod lacks: skipped and listed, the rest of the night went on
-    expect(await count('master_purchase_orders', "poNumber = 'BB-DEV-LOST'")).toBe(0);
-    expect(r.skipped).toEqual([{ table: 'master_purchase_orders', devId: '9102', column: 'facilityId', devValue: '6666' }]);
-    expect(r.skippedCount).toBe(1);
-    expect(r.posAdded).toBe(1);
-  });
-
-  it('an upload on a channel prod lacks is skipped together with every row pointing at it; the night still finishes', async () => {
-    await c.query(`UPDATE \`${DEV}\`.po_uploads SET channel = 'DevOnlyChannel'`);
-    const r = await runDevCopy({ apply: true });
-    expect(await count('po_uploads')).toBe(0);
-    for (const t of ['po_issues', 'po_issue_actions', 'po_review_submissions', 'po_verifications', 'po_price_differences']) expect(await count(t)).toBe(0);
-    expect(r.skipped.some((s) => s.table === 'po_uploads' && s.column === 'channel' && s.devValue === 'DevOnlyChannel')).toBe(true);
-  });
-
-  it('a person only dev has is registered in the shared registry', async () => {
-    await runDevCopy({ apply: true });
-    const [added] = await rows<{ id: number }>("SELECT id FROM users WHERE email = 'only.dev@example.com'");
-    expect(await rows("SELECT u.email, u.name FROM common_users u JOIN common_user_app_map mp ON mp.user_id = u.id WHERE mp.app = 'postfg' AND mp.app_user_id = ?", [added.id]))
-      .toEqual([{ email: 'only.dev@example.com', name: 'Only Dev' }]);
-  });
-
   it('Admin > Data sync "Copy from dev" (POST /admin/data-sync/dev-copy): developers only, runs and is recorded', async () => {
     expect((await api().post('/api/v1/admin/data-sync/dev-copy').set('Cookie', (await loginAs('admin')).cookie).send({})).status).toBe(403);
     const dev = await loginAs('developer');

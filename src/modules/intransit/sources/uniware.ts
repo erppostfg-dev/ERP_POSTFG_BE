@@ -180,12 +180,12 @@ const withRollingWindow = (payload: UniwareExport['payload'], days: number | nul
   return copy;
 };
 
-/** Uniware requires 'frequency'; each run asks for a single, unscheduled export. Also used by the Uniware SKU sync (2026-12-02). */
-export const createJob = async (api: UniwareApi, payload: UniwareExport['payload'], facility: string): Promise<string> =>
+/** Uniware requires 'frequency'; each run asks for a single, unscheduled export. */
+const createJob = async (api: UniwareApi, payload: UniwareExport['payload'], facility: string): Promise<string> =>
   (await api.post<{ jobCode: string }>(CREATE_PATH, { frequency: 'ONETIME', ...payload }, facility)).jobCode;
 
 /** Poll until the export is ready; returns its download path. */
-export const waitForJob = async (api: UniwareApi, jobCode: string, facility: string): Promise<string> => {
+const waitForJob = async (api: UniwareApi, jobCode: string, facility: string): Promise<string> => {
   const deadline = Date.now() + JOB_TIMEOUT_MS;
   await sleep(FIRST_POLL_MS);
   for (;;) {

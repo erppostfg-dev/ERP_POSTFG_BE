@@ -1,25 +1,7 @@
 import { CHANNEL_MASTER_IDS, CHANNELS } from '../../src/constants';
 import type { ProcessedLine, ProcessedPo } from '../../src/modules/po-processing/common/processed-po';
-import { ensureCommonFacility, ensureCommonSku } from '../../src/modules/common/registry';
 import { FUTURE_EXPIRY } from './dates';
-import { db, insert } from './db';
-
-/*
- * Shared registry (2026-12-02, Release A): a test SKU / warehouse is registered like the app registers one (the same
- * helpers, modules/common/registry.ts), so master_skus.common_sku_id / master_facilities.common_facility_id are set.
- */
-export const registerSku = async (pepSkuId: number, pepCode: string, productName: string | null): Promise<number | null> =>
-  (await db()).transaction(async (m) => {
-    const id = await ensureCommonSku(m, pepCode, { productName });
-    await m.query('UPDATE master_skus SET common_sku_id = ? WHERE id = ?', [id, pepSkuId]);
-    return id;
-  });
-const registerFacility = async (facilityId: number, code: string, name: string | null): Promise<number> =>
-  (await db()).transaction(async (m) => {
-    const id = await ensureCommonFacility(m, code, { name });
-    await m.query('UPDATE master_facilities SET common_facility_id = ? WHERE id = ?', [id, facilityId]);
-    return id;
-  });
+import { insert } from './db';
 
 /*
  * Small, readable master data for tests (2026-10-28). BigBasket keeps its real master id (CHANNEL_MASTER_IDS), so the
@@ -51,14 +33,12 @@ export const seedMasters = async (): Promise<Masters> => {
   await insert('master_channels', { id: BB.id, slug: BB.slug, display_name: BB.name, db_aliases: [BB.name, BB.slug, 'big basket'], has_processor: 1, is_active: 1, channel_type: 'B2B', expiry_days_min: 60, expiry_days_max: 90 });
   const facilityCode = 'TEST_WH1';
   const facilityId = await insert('master_facilities', { code: facilityCode, name: 'Test warehouse', entity: 'PEP', state: 'Maharashtra', is_active: 1, source: 'manual', uniware_export: 0 });
-  await registerFacility(facilityId, facilityCode, 'Test warehouse');
   const pepCode = 'MCAFF_TEST_001';
   const pepSkuId = await insert('master_skus', {
     pep_code: pepCode, product_name: 'Test Coffee Body Scrub 100g', brand_name: 'mCaffeine', product_type: 'SIMPLE', mrp: 499, gst_tax_type: '18',
     ean_code: '8906000000017', hsn_code: '33049990', length_mm: 100, width_mm: 50, height_mm: 50, weight_g: 120, shelf_life: 730, is_active: 1,
     created_at: new Date(), updated_at: new Date(),
   });
-  await registerSku(pepSkuId, pepCode, 'Test Coffee Body Scrub 100g');
   const channelCode = 'BB-TEST-ITEM-1';
   const channelSkuId = await insert('master_channel_skus', {
     pep_code: pepCode, pep_sku_id: pepSkuId, channel_id: BB.id, channel_name: BB.name, channel_code: channelCode, product_name: 'Test Coffee Body Scrub 100g',

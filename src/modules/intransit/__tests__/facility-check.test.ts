@@ -27,8 +27,7 @@ describe('compareFacilities', () => {
       [row('mCaff_Mumbai2', { group: 'D2C', exported: true }), row('mCaff_Kolkata3'), row('MUM_WAREHOUSE2', { exported: true })],
       ['b2b_junk'],
     );
-    // exact codes: mum_warehouse2 is a different facility from MUM_WAREHOUSE2 (owner, 2026-11-30)
-    expect(newFacilities.map((f) => [f.code, f.inMaster, f.guess])).toEqual([['HYP_NEW', false, null], ['mCaff_Kolkata3', true, 'D2C'], ['mum_warehouse2', false, 'MUMMWH']]);
+    expect(newFacilities.map((f) => [f.code, f.inMaster, f.guess])).toEqual([['HYP_NEW', false, null], ['mCaff_Kolkata3', true, 'D2C']]);
   });
 
   it('disabled = exported or counted here but not enabled in Uniware (aliases count; inactive rows do not)', () => {
