@@ -115,4 +115,61 @@ export const QC_GRN_MAIL_DAYS = 35;
 export const QC_STEP = {
   READING_MAILS: 'reading GRN mails',
   READING_PEPIMS: 'fetching pepims',
+  FETCHING_PORTALS: 'fetching portal files',
 } as const;
+
+// ---- portal robots (R2, 2026-12-03; plan ~/.claude/plans/qc-r2-robots-plan-v2.md) ------------------------------------
+
+/** The portals whose files a B2B build for today fetches by robot, in the order they are opened. */
+export const QC_PORTALS = ['zepto', 'purplle', 'instamart'] as const;
+export type QcPortal = (typeof QC_PORTALS)[number];
+export type QcPortalReportKind = 'soh' | 'grn';
+
+/** One report a robot asks a portal for, and the QC file it becomes. */
+export interface QcPortalReport {
+  portal: QcPortal;
+  report: QcPortalReportKind;
+  file: string;
+  /** The portal's own name of the report (Zepto's Report Type). */
+  portalName: string;
+}
+
+export const QC_PORTAL_REPORTS: readonly QcPortalReport[] = [
+  { portal: 'zepto', report: 'soh', file: 'Zepto_SOH.csv', portalName: 'Vendor Inventory_F' },
+  { portal: 'zepto', report: 'grn', file: 'Zepto_GRN.csv', portalName: 'GRN' },
+  { portal: 'purplle', report: 'grn', file: 'Purplle_GRN.csv', portalName: 'PO' },
+  { portal: 'instamart', report: 'soh', file: 'Instamart_SOH.csv', portalName: 'Stock On Hand' },
+];
+
+/** Where each portal is (checked in the lab, 2026-11-19 .. 12-01). */
+export const QC_PORTAL_URLS = {
+  zepto: { login: 'https://brands.zepto.co.in/login', reports: 'https://brands.zepto.co.in/vendor/reports' },
+  purplle: { login: 'https://purplle.finapiq.com/signIn', home: 'https://purplle.finapiq.com/vda?tab=vendor_portal', grn: 'https://purplle.finapiq.com/vda?tab=for_verification' },
+  instamart: { login: 'https://partner.instamart.in/', downloads: 'https://partner.instamart.in/im-vendor/downloads' },
+} as const;
+
+/** The saved login of each portal (s3/caches.ts CACHE_FILES). */
+export const QC_PORTAL_SESSION_FILE: Readonly<Record<QcPortal, string>> = {
+  zepto: 'zepto-session.json',
+  purplle: 'purplle-session.json',
+  instamart: 'instamart-session.json',
+};
+
+/** How a report of a build ended. */
+export const QC_PORTAL_STATUS = {
+  /** downloaded now */
+  FETCHED: 'fetched',
+  /** downloaded earlier today */
+  ALREADY: 'already',
+  /** requested, not ready yet: the earlier copy is used, a later build collects it */
+  WAITING: 'waiting',
+  LOGIN_NEEDED: 'login_needed',
+  FAILED: 'failed',
+  SKIPPED: 'skipped',
+} as const;
+export type QcPortalStatus = (typeof QC_PORTAL_STATUS)[keyof typeof QC_PORTAL_STATUS];
+
+/** No new request after this IST time (a build near midnight would file it under the wrong day). */
+export const QC_PORTAL_LAST_CLAIM_IST = '23:45';
+/** Ledger entries are kept this long. */
+export const QC_PORTAL_LEDGER_DAYS = 7;
