@@ -11,7 +11,8 @@ import { covers } from '../helpers/routes';
 /*
  * Create in Uniware (2026-11-09): ticked, verified POs on the Processed tab -> saleOrder/create (a FAKE Uniware here:
  * nothing ever reaches the real one). Switch off = refused; per-PO refusals; Uniware asked first (never twice); the
- * request from the CSV + the location's address, one item per unit; created -> marked uploaded + History + status read;
+ * request from the CSV: B2B = customer code, NO address (2026-12-02), one item per line with its quantity; created ->
+ * marked uploaded + History + status read; bulk orders: mother warehouse = B2B, child warehouse = the order's address;
  * refused -> failed with Uniware's words; lost answer -> read back; restart-safe.
  */
 covers(['POST /po-review/uniware-create', 'POST /po-review/uniware-create/states', 'POST /po-review/uniware-create/preview']);
@@ -84,16 +85,13 @@ afterEach(() => {
 afterAll(closeDb);
 
 describe('switch and access', () => {
-  it('switched off (or no phone): refused, nothing queued; states says so; a viewer may read but not ask', async () => {
+  it('switched off: refused, nothing queued; states says so; B2B needs no phone; a viewer may read but not ask', async () => {
     const a = await ready('IRA91100001');
     env.uniwareCreate.enabled = false;
     expect((await ask([a.id])).body.error.code).toBe('UNIWARE_CREATE_OFF');
     const states = await api().post(`${V}/po-review/uniware-create/states`).set('Cookie', reviewer.cookie).send({ uploadIds: [a.id] }).expect(200);
     expect(states.body.data).toEqual({ enabled: false, items: [] });
     env.uniwareCreate.enabled = true;
-    env.uniwareCreate.orderPhone = '';
-    expect((await ask([a.id])).body.error.code).toBe('UNIWARE_CREATE_NO_PHONE');
-    env.uniwareCreate.orderPhone = '9999999999';
     const viewer = await loginAs('viewer');
     expect((await ask([a.id], viewer)).status).toBe(403);
     await api().post(`${V}/po-review/uniware-create/states`).set('Cookie', viewer.cookie).send({ uploadIds: [a.id] }).expect(200);
@@ -130,12 +128,12 @@ describe('preview', () => {
     expect(a).toMatchObject({
       uploadId: ok.id, poNumber: 'IRA91100020', wouldSend: true, problems: [], phoneSet: false,
       summary: {
-        channel: 'BIGBASKET_TEST', customerCode: 'CUST_TEST_1', facility: m.facilityCode, displayOrderCode: 'IRA91100020', units: 10, value: 3493,
-        address: { name: 'Test DC', city: 'Mumbai', state: 'Maharashtra', pincode: '400001' },
-        lines: [{ sku: m.pepCode, units: 10, price: 349.3, value: 3493 }],
+        kind: 'b2b', channel: 'BIGBASKET_TEST', customerCode: 'CUST_TEST_1', facility: m.facilityCode, displayOrderCode: 'IRA91100020', units: 10, value: 3493,
+        address: null, lines: [{ sku: m.pepCode, units: 10, price: 349.3, value: 3493 }],
       },
     });
-    expect((a.request.saleOrder.saleOrderItems as unknown[]).length).toBe(10);
+    expect((a.request.saleOrder.saleOrderItems as unknown[]).length).toBe(1);
+    expect(a.request.saleOrder).not.toHaveProperty('addresses');
     expect(b).toMatchObject({ uploadId: unverified.id, wouldSend: false, problems: ['not verified yet'], summary: null, request: null });
     // nothing happened anywhere
     expect(calls).toEqual([]);
@@ -147,7 +145,7 @@ describe('preview', () => {
 });
 
 describe('creating', () => {
-  it('asks Uniware first, creates from the CSV + address (one item per unit), marks it uploaded, History, status read', async () => {
+  it('asks Uniware first, creates B2B from the CSV (customer code, no address, quantity per line), marks it uploaded, History, status read', async () => {
     const a = await ready('IRA91100010');
     await ask([a.id]).expect(202);
     await settle();
@@ -158,16 +156,11 @@ describe('creating', () => {
     expect(c.facility).toBe(m.facilityCode);
     const so = c.body.saleOrder as Record<string, unknown>;
     const code = (await rows<{ orderNo1: string }>('SELECT orderNo1 FROM master_purchase_orders WHERE uid = ?', [a.po_uid]))[0].orderNo1;
-    expect(so).toMatchObject({
-      code, displayOrderCode: 'IRA91100010', channel: 'BIGBASKET_TEST', customerCode: 'CUST_TEST_1', customerGSTIN: '27AAACI1234A1Z5',
-      cashOnDelivery: false, totalPrepaidAmount: 3493,
-      addresses: [{ id: '1', name: 'Test DC', addressLine1: 'Test address, Mumbai', city: 'Mumbai', state: 'Maharashtra', pincode: '400001', phone: '9999999999', country: 'IN' }],
-      billingAddress: { referenceId: '1' }, shippingAddress: { referenceId: '1' },
-    });
+    expect(so).toMatchObject({ code, displayOrderCode: 'IRA91100010', channel: 'BIGBASKET_TEST', customerCode: 'CUST_TEST_1', cashOnDelivery: false });
+    expect(so).not.toHaveProperty('addresses');
+    expect(so).not.toHaveProperty('shippingAddress');
     const items = so.saleOrderItems as Record<string, unknown>[];
-    expect(items).toHaveLength(10);
-    expect(new Set(items.map((i) => i.code)).size).toBe(10);
-    expect(items[0]).toMatchObject({ itemSku: m.pepCode, sellingPrice: 349.3, totalPrice: 349.3, shippingMethodCode: 'STD', giftWrap: false });
+    expect(items).toEqual([expect.objectContaining({ itemSku: m.pepCode, quantity: 10, sellingPrice: 349.3, totalPrice: 3493, shippingMethodCode: 'STD', facilityCode: m.facilityCode })]);
     // in Uniware now: marked uploaded by the person who asked, History says it was the API, status read at once
     const up = (await rows<{ at: unknown; uby: number }>('SELECT uniware_uploaded_at at, uniware_uploaded_by uby FROM po_uploads WHERE id = ?', [a.id]))[0];
     expect(up.at).not.toBeNull();

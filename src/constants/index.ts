@@ -41,6 +41,7 @@ export * from './common-registry';
 export * from './po-verify';
 export * from './price-differences';
 export * from './notices';
+export * from './otp-portals';
 export * from './cache';
 export * from './bulk-orders';
 export * from './sale-order';

@@ -3,8 +3,9 @@
  * Uniware stays read-only EXCEPT this one call). From the Processed tab: ticked, verified POs -> their sale orders are
  * created through POST /services/rest/v1/oms/saleOrder/create (documentation.unicommerce.com/docs/saleorder-create.html),
  * from the SAME rows as the sale order CSV (the CSV in S3 is the verified copy), + the location's address.
- *   - OFF unless UNIWARE_CREATE_ENABLED=true (always off on a laptop); UNIWARE_ORDER_PHONE must be set (the API needs a
- *     phone on the address, the CSV never sent one);
+ *   - OFF unless UNIWARE_CREATE_ENABLED=true (always off on a laptop). 2026-12-02: B2B (customer code, NO address) for
+ *     channel POs and bulk orders from a mother warehouse; bulk orders from a child warehouse send the order's address +
+ *     the receiver's phone (UNIWARE_ORDER_PHONE only when the order has none);
  *   - a queue table (uniware_creates), worked CONCURRENCY at a time; restart-safe: a row left "creating" goes back to
  *     "queued", and every create first asks Uniware (saleorder/get) whether the code is already there, so a retry never
  *     makes a second order; an error / timeout is followed by the same read-back;
@@ -22,15 +23,15 @@ export const UNIWARE_CREATE = {
   CALL_GAP_MS: 500,
   /** A failed create is tried again by the worker up to this many times in all (each try reads back first). */
   MAX_ATTEMPTS: 3,
-  /** The documented defaults are true; the CSV import does not verify: to confirm (question 3d to the admin). */
+  /** Uniware admin (2026-11-11): verification only for website orders + internal transfers; ours stay false. */
   VERIFICATION_REQUIRED: false,
-  USE_VERIFIED_LISTINGS: false,
-  /** The API has no quantity: one item per unit, item code <Sale Order Item Code>-<line>-<unit>. */
-  ITEM_CODE: (sku: string, line: number, unit: number) => `${sku}-${line}-${unit}`,
+  /** 2026-12-02: one item per CSV line with its quantity (as Ajay's D2C sale orders, live on prod): <Sale Order Item Code>-<line>. */
+  ITEM_CODE: (sku: string, line: number) => `${sku}-${line}`,
+  /** The one address of an address order (bulk from a child warehouse): billing = shipping. */
+  ADDRESS_ID: '1',
   /** Address limits of the API. */
   MAX: { NAME: 100, LINE1: 500, CITY: 100, STATE: 45, PHONE: 100 },
   COUNTRY: 'IN',
-  PAYMENT: 'CASH',
   ROUTE: '/uniware-create',
   /** Preview (2026-11-09): the same checks + request, nothing sent or written; works with Create off (laptop too). */
   PREVIEW_ROUTE: '/uniware-create/preview',

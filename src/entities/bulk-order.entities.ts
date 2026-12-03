@@ -729,11 +729,12 @@ export class BulkCustomer {
   @Column({ name: 'email', type: 'varchar', length: 150, nullable: true })
   email: string | null;
 
-  @Column({ name: 'uniware_channel', type: 'varchar', length: 100 })
-  uniwareChannel: string;
+  /** 2026-12-02 (migration BulkCustomerCodeOptional): every order's address is saved, also before it has a code. */
+  @Column({ name: 'uniware_channel', type: 'varchar', length: 100, nullable: true })
+  uniwareChannel: string | null;
 
-  @Column({ name: 'customer_code', type: 'varchar', length: 100 })
-  customerCode: string;
+  @Column({ name: 'customer_code', type: 'varchar', length: 100, nullable: true })
+  customerCode: string | null;
 
   /** Orders processed with it. */
   @Column({ name: 'used_count', type: 'int', default: 0 })
