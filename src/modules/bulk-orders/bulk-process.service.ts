@@ -158,7 +158,31 @@ export const bulkProcessOptions = async (id: string) => {
     customers: await matchesFor(o),
     // 2026-12-02: the Uniware channel of the order's department + use + brand (bulk_uniware_channels), null = none
     typeChannel: await channelForType(o),
+    // 2026-12-03: several receivers = one sale order each: every receiver with its address + the code saved for that
+    // address (fills its code box); [] for a one-receiver order (the panel uses `customers`). 1 query per receiver.
+    receivers: await receiverOptions(o),
   };
+};
+
+/** Each receiver of a several-receivers order with the code / channel saved for its delivery address (newest with a code). */
+const receiverOptions = async (o: BulkOrder) => {
+  const receivers = await AppDataSource.getRepository(BulkOrderReceiver).find({
+    select: { receiverNo: true, receiverName: true, receiverPhone: true, addressLine: true, city: true, state: true, pincode: true, totalUnits: true },
+    where: { orderId: String(o.id) }, order: { receiverNo: 'ASC' },
+  });
+  if (receivers.length < 2) return [];
+  const inBook = BULK_SALE.CUSTOMER_BOOK_TYPES.includes(o.orderType as BulkOrderType);
+  return Promise.all(receivers.map(async (r) => {
+    const saved = inBook ? (await AppDataSource.getRepository(BulkCustomer).find({
+      select: { id: true, customerCode: true, uniwareChannel: true },
+      where: { orderType: o.orderType, addressKey: addressKey(r.pincode, r.addressLine) }, order: { updatedAt: 'DESC' }, take: 20,
+    })).find((b) => !!b.customerCode) ?? null : null;
+    return {
+      receiverNo: r.receiverNo, name: r.receiverName, phone: r.receiverPhone, units: r.totalUnits,
+      address: { line: r.addressLine, city: r.city, state: r.state, pincode: r.pincode },
+      savedCode: saved?.customerCode ?? null, savedChannel: saved?.uniwareChannel ?? null,
+    };
+  }));
 };
 
 /** One address as a line of text. */
@@ -175,8 +199,8 @@ type ReceiverRow = Pick<BulkOrderReceiver, 'receiverNo' | 'receiverName' | 'rece
 
 /**
  * The order as the "PO file" of the sale order (order.json): what was approved, by whom, for whom. Several receivers
- * (user 2026-11-24: "one sale order, it can have several shipments; do it as we do"): ONE sale order for the whole order,
- * every receiver listed with its address + SKUs so COPT makes the shipments.
+ * (2026-12-03, user: "like the D2C order"): one sale order PER receiver, so its order.json lists only that receiver
+ * (the whole order's receivers on a one-sale-order order).
  */
 const orderJson = (o: BulkOrder, lines: BulkOrderLine[], code: string, f: { facilityCode: string; uniwareChannel: string; customerCode: string | null }, receivers: ReceiverRow[] = []) => ({
   poNumber: o.poNumber, orderId: String(o.id), type: o.orderType, saleOrderCode: code,
@@ -252,9 +276,25 @@ const asValidated = (
   validatedAt: new Date().toISOString(),
 });
 
+/** One sale order to make: the whole order (one receiver), or one receiver of a several-receivers order (2026-12-03). */
+interface SaleGroup {
+  /** null = the whole order (one receiver). */
+  receiverNo: number | null;
+  /** The order as this sale order sees it: the receiver's name / phone / address, its lines' totals. */
+  view: BulkOrder;
+  lines: BulkOrderLine[];
+  receiver: ReceiverRow | null;
+  customerCode: string | null;
+  /** Its saved address rows (same type + delivery address), newest first. */
+  book: { id: string; customerCode: string | null; usedCount: number }[];
+}
+
 /**
- * Creates the sale order of an approved order (PO review EDITOR; route checks). 400 every wrong field / unknown warehouse,
- * 409 not approved (also a second click) / type not processable yet.
+ * Creates the sale order(s) of an approved order (PO review EDITOR; route checks). 400 every wrong field / unknown warehouse,
+ * 409 not approved (also a second click) / type not processable yet / a saved address has another customer code.
+ * 2026-12-03 (user: "like the D2C order"): several receivers = ONE sale order PER RECEIVER (its own address, lines, erp_
+ * code, PO number <PO>-R<n>, CSV, po_uploads row); body `receivers: [{ receiverNo, customerCode }]` gives each receiver's
+ * code (a mother warehouse needs one per receiver; none typed = the code saved for that receiver's address).
  */
 export const processBulkOrder = async (actor: ProcessActor, id: string, body: Record<string, unknown>) => {
   const c = new Checker();
@@ -262,114 +302,162 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
   const uniwareChannel = c.text(body[F.UNIWARE_CHANNEL], F.UNIWARE_CHANNEL, BULK_SALE.CODE_MAX);
   const customerCode = c.text(body[F.CUSTOMER_CODE], F.CUSTOMER_CODE, BULK_SALE.CODE_MAX, false) || null;
   const replaceCode = body[F.REPLACE_CODE] === true;
+  // per receiver codes (several receivers): [{ receiverNo, customerCode }]
+  const rawReceivers = body[F.RECEIVERS];
+  const typedFor = new Map<number, string | null>();
+  if (rawReceivers !== undefined && rawReceivers !== null) {
+    if (!Array.isArray(rawReceivers) || rawReceivers.length > BULK_ORDERS.RECEIVERS_MAX) c.add(F.RECEIVERS, `a list of at most ${BULK_ORDERS.RECEIVERS_MAX} { receiverNo, customerCode }`);
+    else rawReceivers.forEach((r: unknown, i: number) => {
+      const row = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+      const no = Number(row[F.RECEIVER_NO]);
+      if (!Number.isInteger(no) || no < 1) return c.add(`${F.RECEIVERS}[${i}].${F.RECEIVER_NO}`, errorMessage(ERROR_CODES.FIELD_REQUIRED, F.RECEIVER_NO));
+      typedFor.set(no, c.text(row[F.CUSTOMER_CODE], `${F.RECEIVERS}[${i}].${F.CUSTOMER_CODE}`, BULK_SALE.CODE_MAX, false) || null);
+    });
+  }
   // a mother or child warehouse (MWH / D2C, 2026-11-25), exactly as the facility master spells it (case matters)
   const facility = facilityCode
     ? await AppDataSource.getRepository(MasterFacility).findOne({ select: { id: true, code: true, intransitType: true, parentFacilityId: true }, where: { code: facilityCode, ...SHIP_FROM_WHERE } })
     : null;
   if (facilityCode && !facility) c.add(F.FACILITY, `${facilityCode} is not an active mother or child warehouse in the facility master (bulk orders ship from MWH / D2C warehouses)`);
-  // 2026-12-02 (user): the warehouse decides the sale order: mother = B2B, customer code required; child = not needed
-  if (facility && !customerCode && groupOf(facility) === BULK_SALE.GROUP.MOTHER) c.add(F.CUSTOMER_CODE, BULK_SALE.CODE_FOR_MOTHER);
   c.fail();
   const first = await loadOrder(id);
   if (!BULK_SALE.TYPES.includes(first.orderType as BulkOrderType)) throw appError(ERROR_CODES.BULK_PROCESS_TYPE_LATER, first.orderType);
   if (!BULK_PROCESSABLE_STATUSES.includes(first.status)) throw appError(ERROR_CODES.BULK_ORDER_NOT_APPROVED, first.poNumber, first.status);
   const type = first.orderType as BulkOrderType;
-  // one Uniware customer code per saved address (user 2026-12-02: "no duplicate customer codes"): another code only when
-  // the person confirms (replaceCode); the newest saved row with a code is the address's code
-  const book = BULK_SALE.CUSTOMER_BOOK_TYPES.includes(type) ? await bookRowsFor(first) : [];
-  const savedCode = book.find((b) => !!b.customerCode)?.customerCode ?? null;
-  if (customerCode && savedCode && !replaceCode && savedCode.toLowerCase() !== customerCode.toLowerCase()) throw appError(ERROR_CODES.BULK_CUSTOMER_CODE_DIFFERS, savedCode);
+  const mother = groupOf(facility!) === BULK_SALE.GROUP.MOTHER;
   const approvedLines = await AppDataSource.getRepository(BulkOrderLine).find({ where: { orderId: String(first.id) }, order: { lineNo: 'ASC' } });
   const lines = atFixedPrice(type, approvedLines);
   const repriced = lines.filter((l, k) => l.unitPrice !== approvedLines[k].unitPrice || l.discountPct !== approvedLines[k].discountPct);
   const totalValue = Math.round(lines.reduce((s, l) => s + l.lineTotal, 0) * 100) / 100;
   const skus = new Map((await cachedPepSkus()).map((s) => [s.pepCode.toUpperCase(), s]));
   const receivers = await AppDataSource.getRepository(BulkOrderReceiver).find({ where: { orderId: String(first.id) }, order: { receiverNo: 'ASC' } });
+  const several = receivers.length > 1;
+  const inBook = BULK_SALE.CUSTOMER_BOOK_TYPES.includes(type);
+
+  // the sale orders to make: the whole order, or one per receiver (with lines)
+  const c2 = new Checker();
+  if (several) for (const no of typedFor.keys()) if (!receivers.some((r) => r.receiverNo === no)) c2.add(F.RECEIVERS, BULK_SALE.RECEIVER_UNKNOWN(no));
+  const groups: SaleGroup[] = [];
+  const parts = several
+    ? receivers.map((r) => ({ r, ls: lines.filter((l) => l.receiverNo === r.receiverNo) })).filter((p) => p.ls.length)
+    : [{ r: null, ls: lines }];
+  for (const { r, ls } of parts) {
+    const sum = (k: 'lineTotal' | 'qty' | 'mrp') => ls.reduce((s, l) => s + (k === 'mrp' ? l.mrp * l.qty : l[k]), 0);
+    const view: BulkOrder = r ? {
+      ...first, receiverName: r.receiverName, receiverPhone: r.receiverPhone, addressLine: r.addressLine, city: r.city, state: r.state, pincode: r.pincode,
+      receiverCount: 1, lineCount: ls.length, totalUnits: sum('qty'), totalMrp: Math.round(sum('mrp') * 100) / 100, totalValue: Math.round(sum('lineTotal') * 100) / 100,
+    } : { ...first, totalValue };
+    const book = inBook ? await bookRowsFor(view) : [];
+    const savedCode = book.find((b) => !!b.customerCode)?.customerCode ?? null;
+    // one order: the code typed on the panel; one receiver: its own code, else the code saved for its address (auto fill)
+    const code = r ? (typedFor.get(r.receiverNo) ?? savedCode) : customerCode;
+    const field = r ? `${F.RECEIVERS}[${r.receiverNo - 1}].${F.CUSTOMER_CODE}` : F.CUSTOMER_CODE;
+    // 2026-12-02 (user): the warehouse decides the sale order: mother = B2B, customer code required; child = not needed
+    if (mother && !code) c2.add(field, r ? `${BULK_SALE.CODE_FOR_MOTHER} (receiver ${r.receiverNo}, ${r.receiverName})` : BULK_SALE.CODE_FOR_MOTHER);
+    groups.push({ receiverNo: r?.receiverNo ?? null, view, lines: ls, receiver: r, customerCode: code, book });
+  }
+  c2.fail();
+  // one Uniware customer code per saved address (user 2026-12-02: "no duplicate customer codes"): another code only when
+  // the person confirms (replaceCode); details say which receiver + the saved code
+  const differs = groups.flatMap((g) => {
+    const saved = g.book.find((b) => !!b.customerCode)?.customerCode ?? null;
+    return g.customerCode && saved && saved.toLowerCase() !== g.customerCode.toLowerCase() ? [{ receiverNo: g.receiverNo, savedCode: saved, typedCode: g.customerCode }] : [];
+  });
+  if (differs.length && !replaceCode) throw appError(ERROR_CODES.BULK_CUSTOMER_CODE_DIFFERS, differs.map((d) => d.savedCode).join(', ')).withDetails(differs);
 
   const now = new Date();
   const today = todayIst(now);
-  let code = '';
+  const made: { receiverNo: number | null; code: string; customerCode: string | null; uploadId: string; poUid: string; customerId: string | null }[] = [];
   await AppDataSource.transaction(async (m) => {
     const o = await m.getRepository(BulkOrder).findOne({ where: { id: String(first.id) }, lock: { mode: 'pessimistic_write' } });
     if (!o || !BULK_PROCESSABLE_STATUSES.includes(o.status)) throw appError(ERROR_CODES.BULK_ORDER_NOT_APPROVED, first.poNumber, o?.status ?? 'gone');
     const n = o.saleOrderCount + 1;
     // The saved PO's number: the order's own, then INST-2026-0001-2 ... after a send back (the cancelled one is kept,
-    // and channel + PO number is unique on master_purchase_orders).
-    const soPo = BULK_SALE.SALE_PO(o.poNumber, n);
-    const sale: BulkOrder = { ...o, poNumber: soPo, totalValue };
+    // and channel + PO number is unique on master_purchase_orders); one per receiver: ...-R1, -R2
+    const salePo = BULK_SALE.SALE_PO(o.poNumber, n);
     // an order approved before its type's fixed price: its lines + total set to that price (kept on the timeline below)
     for (const l of repriced) await m.getRepository(BulkOrderLine).update({ id: l.id }, { discountPct: l.discountPct, unitPrice: l.unitPrice, lineTotal: l.lineTotal });
-    const folder = `${BULK_DOCS.S3_FOLDER}/${o.poNumber}/${BULK_SALE.S3_SUB(n)}`;
-    const orderUrl = s3UrlOfKey(`${folder}/${BULK_SALE.ORDER_FILE}`);
-    const processedUrl = s3UrlOfKey(`${folder}/processed.json`);
-    const csvUrl = s3UrlOfKey(`${folder}/${UNIWARE_CSV.FILE_NAME(soPo, today)}`);
+    const files: [string, string][] = [];
     const poDate = todayIst(o.createdAt);
-    const f = { facilityCode: facility!.code, facilityId: facility!.id, uniwareChannel, customerCode };
 
-    code = saleOrderCode(BULK_SALE_ORDER_TYPE[type], today, await takeSerial(m, today));
-    const v = asValidated(sale, lines, skus, f);
-    const rows = poRows(v, { today, now, poDate, expiryDate: null, document: processedUrl });
-    const masterRepo = m.getRepository(MasterPurchaseOrder);
-    // no channel location (bulk orders have their own address): location / locationId stay empty
-    const master = await masterRepo.save(masterRepo.create({ ...rows.master, location: null, locationId: null, orderNo1: code }));
-    const poUid = String(master.uid);
-    const details = m.getRepository(DetailsPurchaseOrder);
-    await details.save(rows.details.map((d) => details.create({ ...d, shipmentOrderId: master.uid })));
-    await m.getRepository(ShipmentLog).insert({ shipmentUid: poUid, userId: actor.id, action: SHIPMENT_LOG_ACTION.CREATED, source: SHIPMENT_LOG_SOURCE.REVIEW, remark: code });
+    for (const g of groups) {
+      const soPo = g.receiverNo === null ? salePo : BULK_SALE.RECEIVER_PO(salePo, g.receiverNo);
+      const sale: BulkOrder = { ...g.view, poNumber: soPo };
+      const folder = `${BULK_DOCS.S3_FOLDER}/${o.poNumber}/${BULK_SALE.S3_SUB(n)}${g.receiverNo === null ? '' : `/${BULK_SALE.RECEIVER_SUB(g.receiverNo)}`}`;
+      const orderUrl = s3UrlOfKey(`${folder}/${BULK_SALE.ORDER_FILE}`);
+      const processedUrl = s3UrlOfKey(`${folder}/processed.json`);
+      const csvUrl = s3UrlOfKey(`${folder}/${UNIWARE_CSV.FILE_NAME(soPo, today)}`);
+      const f = { facilityCode: facility!.code, facilityId: facility!.id, uniwareChannel, customerCode: g.customerCode };
 
-    // address book (2026-12-02, user: "store every address; new customer code = store it, otherwise auto fill"): EVERY
-    // processed order's delivery address is kept, ONE row per type + address: the same address = that row (one more use,
-    // shown again if hidden), its code kept when none is typed, replaced only after the person confirmed (checked above);
-    // a new address = a new row, with or without a code.
-    const name = o.institutionName ?? o.receiverName;
-    let customerId: string | null = null;
-    if (BULK_SALE.CUSTOMER_BOOK_TYPES.includes(type)) {
-      const customers = m.getRepository(BulkCustomer);
-      const key = addressKey(o.pincode, o.addressLine);
-      // MySQL compares codes without case, as Uniware codes are typed
-      const same = (customerCode && book.find((b) => b.customerCode?.toLowerCase() === customerCode.toLowerCase())) || book[0];
-      const cust = {
-        orderType: type, name, gstin: o.gstin, addressLine: o.billingAddressLine ?? o.addressLine, city: o.billingCity ?? o.city, state: o.billingState ?? o.state,
-        pincode: o.billingPincode ?? o.pincode, phone: o.receiverPhone, email: o.contactEmail, uniwareChannel, customerCode: customerCode ?? same?.customerCode ?? null,
-        receiverName: o.receiverName, shipAddressLine: o.addressLine, shipCity: o.city, shipState: o.state, shipPincode: o.pincode, addressKey: key,
-        lastOrderId: String(o.id), updatedBy: actor.id, updatedAt: now, hiddenAt: null, hiddenBy: null,
-      };
-      if (same) {
-        await customers.update({ id: String(same.id) }, { ...cust, usedCount: same.usedCount + 1 });
-        customerId = String(same.id);
-      } else {
-        const res = await customers.insert({ ...cust, usedCount: 1, createdBy: actor.id });
-        customerId = String(res.identifiers[0].id);
+      const code = saleOrderCode(BULK_SALE_ORDER_TYPE[type], today, await takeSerial(m, today));
+      const v = asValidated(sale, g.lines, skus, f);
+      const rows = poRows(v, { today, now, poDate, expiryDate: null, document: processedUrl });
+      const masterRepo = m.getRepository(MasterPurchaseOrder);
+      // no channel location (bulk orders have their own address): location / locationId stay empty
+      const master = await masterRepo.save(masterRepo.create({ ...rows.master, location: null, locationId: null, orderNo1: code }));
+      const poUid = String(master.uid);
+      const details = m.getRepository(DetailsPurchaseOrder);
+      await details.save(rows.details.map((d) => details.create({ ...d, shipmentOrderId: master.uid })));
+      await m.getRepository(ShipmentLog).insert({ shipmentUid: poUid, userId: actor.id, action: SHIPMENT_LOG_ACTION.CREATED, source: SHIPMENT_LOG_SOURCE.REVIEW, remark: code });
+
+      // address book (2026-12-02, user: "store every address; new customer code = store it, otherwise auto fill"): EVERY
+      // processed delivery address is kept (each receiver's too), ONE row per type + address: the same address = that row
+      // (one more use, shown again if hidden), its code kept when none is typed, replaced only after the person confirmed
+      // (checked above); a new address = a new row, with or without a code.
+      const name = sale.institutionName ?? sale.receiverName;
+      let customerId: string | null = null;
+      if (inBook) {
+        const customers = m.getRepository(BulkCustomer);
+        // MySQL compares codes without case, as Uniware codes are typed
+        const same = (g.customerCode && g.book.find((b) => b.customerCode?.toLowerCase() === g.customerCode!.toLowerCase())) || g.book[0];
+        const cust = {
+          orderType: type, name, gstin: sale.gstin, addressLine: sale.billingAddressLine ?? sale.addressLine, city: sale.billingCity ?? sale.city, state: sale.billingState ?? sale.state,
+          pincode: sale.billingPincode ?? sale.pincode, phone: sale.receiverPhone, email: sale.contactEmail, uniwareChannel, customerCode: g.customerCode ?? same?.customerCode ?? null,
+          receiverName: sale.receiverName, shipAddressLine: sale.addressLine, shipCity: sale.city, shipState: sale.state, shipPincode: sale.pincode,
+          addressKey: addressKey(sale.pincode, sale.addressLine), lastOrderId: String(o.id), updatedBy: actor.id, updatedAt: now, hiddenAt: null, hiddenBy: null,
+        };
+        if (same) {
+          await customers.update({ id: String(same.id) }, { ...cust, usedCount: same.usedCount + 1 });
+          customerId = String(same.id);
+        } else {
+          const res = await customers.insert({ ...cust, usedCount: 1, createdBy: actor.id });
+          customerId = String(res.identifiers[0].id);
+        }
       }
+
+      const up = await m.getRepository(PoUpload).insert({
+        source: UPLOAD_SOURCE.BULK, channel: v.channelDisplayName, fileName: BULK_SALE.ORDER_FILE, fileUrl: orderUrl, fileType: 'json',
+        emailSubject: `${name} · ${sale.receiverName}`.slice(0, 500), emailReceivedAt: o.createdAt,
+        sourceSystem: BULK_SALE.SOURCE_SYSTEM, externalId: soPo, uploadedBy: actor.email,
+        ocrStatus: UPLOAD_OCR_STATUS.SUCCESS, ocrResult: { processed_json: processedUrl, lines: g.lines.length }, ocrAttempts: 0,
+        poNumber: soPo, poUid, uniwareCsvUrl: csvUrl, poDate, status: UPLOAD_STATUS.COMPLETED, completedAt: now,
+      });
+      const uploadId = String(up.identifiers[0].id);
+      const set = { receiverStatus: BULK_ORDER_STATUS.PROCESSING, saleOrderCode: code, uploadId, poUid, customerCode: g.customerCode, customerId, processedBy: actor.id, processedAt: now, saleOrderCount: n };
+      // its receiver (one per sale order), or the order's receiver row(s) for a one-receiver order
+      await m.getRepository(BulkOrderReceiver).update(g.receiverNo === null ? { orderId: String(o.id) } : { orderId: String(o.id), receiverNo: g.receiverNo }, set);
+      made.push({ receiverNo: g.receiverNo, code, customerCode: g.customerCode, uploadId, poUid, customerId });
+
+      // S3 at the very end (below): a failure rolls the rows back (an unused file may stay, never a half-made sale order)
+      files.push([orderUrl, `${JSON.stringify(orderJson(sale, g.lines, code, f, g.receiver ? [g.receiver] : receivers), null, 2)}\n`]);
+      files.push([processedUrl, `${JSON.stringify(processedJson(sale, g.lines, orderUrl, poDate, now), null, 2)}\n`]);
+      files.push([csvUrl, csvOf(v, poDate, code)]);
     }
 
-    const ups = m.getRepository(PoUpload);
-    const up = await ups.insert({
-      source: UPLOAD_SOURCE.BULK, channel: v.channelDisplayName, fileName: BULK_SALE.ORDER_FILE, fileUrl: orderUrl, fileType: 'json',
-      emailSubject: `${name} · ${o.receiverName}`.slice(0, 500), emailReceivedAt: o.createdAt,
-      sourceSystem: BULK_SALE.SOURCE_SYSTEM, externalId: soPo, uploadedBy: actor.email,
-      ocrStatus: UPLOAD_OCR_STATUS.SUCCESS, ocrResult: { processed_json: processedUrl, lines: lines.length }, ocrAttempts: 0,
-      poNumber: soPo, poUid, uniwareCsvUrl: csvUrl, poDate, status: UPLOAD_STATUS.COMPLETED, completedAt: now,
-    });
-    const uploadId = String(up.identifiers[0].id);
-
-    // every receiver of the order: the same (one) sale order
-    await m.getRepository(BulkOrderReceiver).update({ orderId: String(o.id) }, { receiverStatus: BULK_ORDER_STATUS.PROCESSING, saleOrderCode: code, uploadId, poUid, customerCode, processedBy: actor.id, processedAt: now, saleOrderCount: n });
+    // the order row keeps the first sale order (every receiver has its own: bulk_order_receivers)
+    const lead = made[0];
     await m.getRepository(BulkOrder).update({ id: String(o.id) }, {
-      status: BULK_ORDER_STATUS.PROCESSING, facilityCode: f.facilityCode, uniwareChannel, customerCode, customerId,
-      processedBy: actor.id, processedAt: now, uploadId, poUid, saleOrderCode: code, saleOrderCount: n, updatedAt: now, totalValue,
+      status: BULK_ORDER_STATUS.PROCESSING, facilityCode: facility!.code, uniwareChannel, customerCode: lead.customerCode, customerId: lead.customerId,
+      processedBy: actor.id, processedAt: now, uploadId: lead.uploadId, poUid: lead.poUid, saleOrderCode: lead.code, saleOrderCount: n, updatedAt: now, totalValue,
     });
     await addEvent(m, String(o.id), BULK_EVENT.PROCESSED, actor.id, null, {
-      saleOrderCode: code, facilityCode: f.facilityCode, uniwareChannel, customerCode, uploadId,
+      saleOrderCode: lead.code, facilityCode: facility!.code, uniwareChannel, customerCode: lead.customerCode, uploadId: lead.uploadId,
+      ...(several ? { saleOrders: made.map((x) => ({ receiverNo: x.receiverNo, saleOrderCode: x.code, customerCode: x.customerCode, uploadId: x.uploadId })) } : {}),
       ...(repriced.length ? { repricedLines: repriced.map((l) => l.lineNo), unitPrice: BULK_ORDERS.FIXED_UNIT_PRICE[type] } : {}),
     });
-
-    // S3 last: a failure here rolls the rows back (an unused file may stay, never a half-made sale order)
-    await writeS3Text(orderUrl, `${JSON.stringify(orderJson(sale, lines, code, f, receivers), null, 2)}\n`);
-    await writeS3Text(processedUrl, `${JSON.stringify(processedJson(sale, lines, orderUrl, poDate, now), null, 2)}\n`);
-    await writeS3Text(csvUrl, csvOf(v, poDate, code));
+    for (const [url, text] of files) await writeS3Text(url, text);
   });
-  log.info(LOG_SOURCE.API, `[bulk-orders] ${first.poNumber} processed by user ${actor.id}: sale order ${code}`);
+  log.info(LOG_SOURCE.API, `[bulk-orders] ${first.poNumber} processed by user ${actor.id}: sale order(s) ${made.map((x) => x.code).join(', ')}`);
   void forgetCache(CACHE_NS.PO_OVERVIEW_FILTERS);
   void forgetCache(CACHE_NS.PO_OVERVIEW_COUNTS);
   void flushChanges();
@@ -388,31 +476,51 @@ export const isBulkChannel = (channel: string | null): boolean =>
  * Verify "Send back" of a bulk order's sale order: the saved PO Inactive (kept) + po_verifications sent_back, the upload
  * rejected (kept, cannot be reopened: BULK_UPLOAD_NOT_REOPENABLE), the order approved again (sale order fields cleared,
  * kept on the timeline) for our team to process again. 409 when already in Uniware (undo the mark first).
+ * 2026-12-03: a several-receivers order has one sale order per receiver: sending back ONE sends back the whole order
+ * (every receiver's sale order cancelled the same way; 409 when any of them is already in Uniware).
  */
 export const bulkSendBack = async (uploadId: string, remark: string, by: ProcessActor): Promise<{ status: string; issues: number }> => {
   await AppDataSource.transaction(async (m) => {
-    const u = await m.getRepository(PoUpload).findOne({ where: { id: uploadId }, lock: { mode: 'pessimistic_write' } });
+    const ups = m.getRepository(PoUpload);
+    const u = await ups.findOne({ where: { id: uploadId }, lock: { mode: 'pessimistic_write' } });
     if (!u) throw appError(ERROR_CODES.UPLOAD_NOT_FOUND, uploadId);
     if (u.status !== UPLOAD_STATUS.COMPLETED || !u.poUid) throw appError(ERROR_CODES.VERIFY_NOT_READY, uploadId, u.status);
     if (u.uniwareUploadedAt) throw appError(ERROR_CODES.ALREADY_IN_UNIWARE, uploadId);
+    // its order: by the order row (one sale order) or by its receiver (one sale order per receiver)
+    const orderId = (await m.getRepository(BulkOrder).findOne({ select: { id: true }, where: { uploadId: String(u.id) } }))?.id
+      ?? (await m.getRepository(BulkOrderReceiver).findOne({ select: { orderId: true }, where: { uploadId: String(u.id) } }))?.orderId ?? null;
+    const o = orderId ? await m.getRepository(BulkOrder).findOne({ where: { id: String(orderId) }, lock: { mode: 'pessimistic_write' } }) : null;
+    // the order's other sale orders (other receivers), still live
+    const otherIds = o ? [...new Set((await m.getRepository(BulkOrderReceiver).find({ select: { uploadId: true }, where: { orderId: String(o.id) } }))
+      .map((r) => r.uploadId).filter((x): x is string => !!x && String(x) !== String(u.id)))] : [];
+    const others = otherIds.length
+      ? (await ups.find({ where: { id: In(otherIds) }, lock: { mode: 'pessimistic_write' } })).filter((x) => x.status === UPLOAD_STATUS.COMPLETED && !!x.poUid)
+      : [];
+    const inUniware = others.find((x) => x.uniwareUploadedAt);
+    if (inUniware) throw appError(ERROR_CODES.ALREADY_IN_UNIWARE, String(inUniware.id));
     const orders = m.getRepository(MasterPurchaseOrder);
-    const so = (await orders.findOne({ select: ['orderNo1'], where: { uid: u.poUid } }))?.orderNo1 ?? null;
-    await orders.update({ uid: u.poUid }, { statusActive: PO_ACTIVE_STATUS.INACTIVE });
-    await m.getRepository(PoVerification).insert({
-      uploadId: u.id, poUid: u.poUid, saleOrderCode: so, action: PO_VERIFY_ACTION.SENT_BACK, remark, doneBy: by.id, doneAt: new Date(),
-    });
-    await m.getRepository(PoUpload).update({ id: u.id }, {
-      status: UPLOAD_STATUS.REJECTED, errorDetails: { step: PIPELINE_STEP.SAVE_PO, message: errorMessage(ERROR_CODES.BULK_UPLOAD_NOT_REOPENABLE, u.poNumber ?? ''), remark },
-    });
-    const o = await m.getRepository(BulkOrder).findOne({ where: { uploadId: String(u.id) }, lock: { mode: 'pessimistic_write' } });
+    const codes: string[] = [];
+    for (const x of [u, ...others]) {
+      const so = (await orders.findOne({ select: ['orderNo1'], where: { uid: x.poUid! } }))?.orderNo1 ?? null;
+      if (so) codes.push(so);
+      await orders.update({ uid: x.poUid! }, { statusActive: PO_ACTIVE_STATUS.INACTIVE });
+      await m.getRepository(PoVerification).insert({
+        uploadId: x.id, poUid: x.poUid!, saleOrderCode: so, action: PO_VERIFY_ACTION.SENT_BACK, remark, doneBy: by.id, doneAt: new Date(),
+      });
+      await ups.update({ id: x.id }, {
+        status: UPLOAD_STATUS.REJECTED, errorDetails: { step: PIPELINE_STEP.SAVE_PO, message: errorMessage(ERROR_CODES.BULK_UPLOAD_NOT_REOPENABLE, x.poNumber ?? ''), remark },
+      });
+    }
     if (o) {
       await m.getRepository(BulkOrder).update({ id: String(o.id) }, {
         // back to where it was: approved by someone, or submitted (v2 1c: no approval was needed)
         status: o.decidedBy ? BULK_ORDER_STATUS.APPROVED : BULK_ORDER_STATUS.SUBMITTED, facilityCode: null, uniwareChannel: null, customerCode: null, customerId: null,
         processedBy: null, processedAt: null, uploadId: null, poUid: null, saleOrderCode: null, updatedAt: new Date(),
       });
-      await m.getRepository(BulkOrderReceiver).update({ orderId: String(o.id) }, { receiverStatus: null, saleOrderCode: null, uploadId: null, poUid: null, customerCode: null, processedBy: null, processedAt: null });
-      await addEvent(m, String(o.id), BULK_EVENT.SENT_BACK, by.id, remark, { saleOrderCode: so, uploadId: String(u.id) });
+      await m.getRepository(BulkOrderReceiver).update({ orderId: String(o.id) }, { receiverStatus: null, saleOrderCode: null, uploadId: null, poUid: null, customerCode: null, customerId: null, processedBy: null, processedAt: null });
+      await addEvent(m, String(o.id), BULK_EVENT.SENT_BACK, by.id, remark, {
+        saleOrderCode: codes[0] ?? null, uploadId: String(u.id), ...(others.length ? { saleOrderCodes: codes, uploadIds: [u, ...others].map((x) => String(x.id)) } : {}),
+      });
     }
   });
   log.info(LOG_SOURCE.API, `[bulk-orders] upload ${uploadId} sent back by user ${by.id}: order approved again`);

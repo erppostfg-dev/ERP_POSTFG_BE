@@ -608,7 +608,7 @@ describe('bulk orders step 3b: Institutional requester details + our team create
       { code: 'HYP_AHMD', name: 'D2C', group: 'child', parentCode: null },
       { code: WH, name: 'Bhiwandi', group: 'mother', parentCode: null },
       { code: 'MUM_Warehouse2', name: 'Bhiwandi child', group: 'child', parentCode: WH },
-    ], customers: [], typeChannel: null });
+    ], customers: [], typeChannel: null, receivers: [] });
     expect(fields(await processIt(opsExec, i.id, { ...SALE, facilityCode: 'DS_NCR_TEST' }).expect(400))).toEqual(['facilityCode']);
     expect(await count('master_purchase_orders')).toBe(0);
   });
@@ -1185,7 +1185,7 @@ describe('bulk orders v2: several receivers per order', () => {
     expect(await count('bulk_orders')).toBe(0);
   });
 
-  it('edit: receivers added / changed / removed + line changes per receiver in the history; approve keeps a line per receiver and updates their units; ONE sale order for all receivers', async () => {
+  it('edit: receivers added / changed / removed + line changes per receiver in the history; approve keeps a line per receiver and updates their units; one sale order PER receiver', async () => {
     const o = (await create(mkt, many([ravi(), meera()])).expect(201)).body.data as Full;
     const changed = (await edit(mkt, o.id, many([ravi([{ pepCode: 'SKU_A', qty: 12 }, { pepCode: 'SKU_B', qty: 3 }]), { ...meera(), receiverName: 'Meera S', saveLocationAs: undefined }, { ...meera([{ pepCode: 'SKU_B', qty: 2 }]), receiverName: 'Anil', saveLocationAs: undefined }]), 'Third person added').expect(200)).body.data as Full;
     expect(changed.receivers.map((r) => [r.receiverNo, r.receiverName, r.totalUnits])).toEqual([[1, 'Ravi Kumar', 15], [2, 'Meera S', 5], [3, 'Anil', 2]]);
@@ -1205,12 +1205,16 @@ describe('bulk orders v2: several receivers per order', () => {
     expect(fields(await api().post(`${V}/${big.id}/approve`).set('Cookie', approver.cookie).send({ removeLines: [r2line] }).expect(400))).toEqual(['removeLines']);
     const ok = (await api().post(`${V}/${big.id}/approve`).set('Cookie', approver.cookie).send({ lines: [{ lineNo: r2line, qty: 40 }] }).expect(200)).body.data as Full;
     expect(ok.receivers.map((r) => r.totalUnits)).toEqual([60, 40]);
-    // user 2026-11-24: ONE sale order for the whole order (several shipments in Uniware); every receiver carries it
+    // user 2026-12-03 ("like the D2C order"): one sale order PER receiver, each its own code + order.json with only its receiver
     await insert('master_facilities', { code: 'MUM_WAREHOUSE2', name: 'Bhiwandi', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'MWH', source: 'manual', uniware_export: 0 });
-    const done = (await api().post(`/api/v1/po-review/bulk-orders/${big.id}/process`).set('Cookie', opsExec.cookie).send({ facilityCode: 'MUM_WAREHOUSE2', uniwareChannel: 'JIVA', customerCode: 'C1' }).expect(200)).body.data as Full & { saleOrder: { code: string } };
-    expect(done.receivers.map((r) => [r.receiverNo, (r as unknown as { saleOrderCode: string }).saleOrderCode])).toEqual([[1, done.saleOrder.code], [2, done.saleOrder.code]]);
-    const file = JSON.parse([...s3Objects().entries()].find(([k]) => k.includes(`/${big.poNumber}/`) && k.endsWith('order.json'))![1]) as { receivers: { name: string; lines: unknown[] }[] };
-    expect(file.receivers.map((r) => [r.name, r.lines.length])).toEqual([['Ravi Kumar', 1], ['Meera Shah', 1]]);
+    const done = (await api().post(`/api/v1/po-review/bulk-orders/${big.id}/process`).set('Cookie', opsExec.cookie)
+      .send({ facilityCode: 'MUM_WAREHOUSE2', uniwareChannel: 'JIVA', receivers: [{ receiverNo: 1, customerCode: 'C1' }, { receiverNo: 2, customerCode: 'C2' }] }).expect(200)).body.data as Full & { saleOrder: { code: string } };
+    const codes = done.receivers.map((r) => (r as unknown as { saleOrderCode: string }).saleOrderCode);
+    expect(new Set(codes).size).toBe(2);
+    expect(codes[0]).toBe(done.saleOrder.code);
+    const files = [...s3Objects(`bulk-orders/${big.poNumber}/`).entries()].filter(([k]) => k.endsWith('order.json')).sort(([a], [b]) => a.localeCompare(b));
+    expect(files.map(([k, v]) => [k.split('/').slice(-2, -1)[0], (JSON.parse(v) as { receivers: { name: string; lines: unknown[] }[] }).receivers.map((r) => [r.name, r.lines.length])]))
+      .toEqual([['receiver-1', [['Ravi Kumar', 1]]], ['receiver-2', [['Meera Shah', 1]]]]);
   });
 
   it('drafts keep their receivers; submit checks them all', async () => {
@@ -2076,5 +2080,124 @@ describe('bulk orders 2026-12-02: codes, customer code, units filter, Head offic
       { order_type: 'head_office', brand: 'HYPHEN', uniware_channel: 'HYP_Marketing' },
       { order_type: 'head_office', brand: 'Drip N Dip', uniware_channel: 'DND_MARKETING' },
     ]);
+  });
+});
+
+/*
+ * 2026-12-03 (user: "like the D2C order"): an order with several receivers = ONE sale order PER RECEIVER (own address,
+ * lines, erp_ code, PO number <PO>-R<n>, CSV, upload); a mother warehouse needs each receiver's customer code (saved
+ * for that address = filled in); send back = the whole order; Create in Uniware sends each receiver's address; tracking
+ * per receiver, the order = the least advanced receiver.
+ */
+describe('bulk orders 2026-12-03: one sale order per receiver', () => {
+  const T = '/api/v1/po-review/bulk-orders';
+  const WH = 'MUM_WAREHOUSE2';
+  const PUNE = { line: '4 Hill Rd, Baner', city: 'Pune', state: 'Maharashtra', pincode: '411045' };
+  const two = async () => {
+    const { receiverName: _n, receiverPhone: _p, address: _a, lines: _l, ...rest } = order();
+    const o = (await create(mkt, { ...rest, receivers: [
+      { receiverName: 'Ravi Kumar', receiverPhone: '9876543210', address: ADDRESS, lines: [{ pepCode: 'SKU_A', qty: 4 }, { pepCode: 'SKU_B', qty: 1 }] },
+      { receiverName: 'Meera Shah', receiverPhone: '9988776655', address: PUNE, lines: [{ pepCode: 'SKU_A', qty: 2 }] },
+    ] }).expect(201)).body.data as { id: string; poNumber: string; status: string };
+    if (o.status === 'pending_approval') await api().post(`${V}/${o.id}/approve`).set('Cookie', approver.cookie).send({}).expect(200);
+    return o;
+  };
+  const processIt = (id: string, body: Record<string, unknown>) => api().post(`${T}/${id}/process`).set('Cookie', opsExec.cookie).send(body);
+  const codes = (r1: string | null, r2: string | null) => [{ receiverNo: 1, customerCode: r1 }, { receiverNo: 2, customerCode: r2 }];
+  const uploadsOf = (poNumber: string) => rows<{ id: string; po_number: string; status: string; po_uid: string }>(
+    'SELECT id, po_number, status, po_uid FROM po_uploads WHERE po_number LIKE ? ORDER BY id', [`${poNumber}%`]);
+  type Rcv = { receiverNo: number; status: string | null; saleOrderCode: string | null; tracking: { awb: string } | null };
+
+  beforeEach(async () => {
+    await insert('master_facilities', { code: WH, name: 'Bhiwandi', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'MWH', source: 'manual', uniware_export: 0 });
+    await insert('master_facilities', { code: 'HYP_CHILD', name: 'D2C child', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'D2C', source: 'manual', uniware_export: 0 });
+  });
+
+  it('mother warehouse: a code per receiver; each receiver its own sale order, PO number -R<n>, lines, CSV and saved address', async () => {
+    const o = await two();
+    expect(fields(await processIt(o.id, { facilityCode: WH, uniwareChannel: 'JIVA' }).expect(400)).sort()).toEqual(['receivers[0].customerCode', 'receivers[1].customerCode']);
+    expect(fields(await processIt(o.id, { facilityCode: WH, uniwareChannel: 'JIVA', receivers: [{ receiverNo: 1, customerCode: 'C1' }] }).expect(400))).toEqual(['receivers[1].customerCode']);
+    expect(fields(await processIt(o.id, { facilityCode: WH, uniwareChannel: 'JIVA', receivers: [...codes('C1', 'C2'), { receiverNo: 3, customerCode: 'C3' }] }).expect(400))).toEqual(['receivers']);
+    expect(await count('master_purchase_orders')).toBe(0);
+
+    const done = (await processIt(o.id, { facilityCode: WH, uniwareChannel: 'JIVA', receivers: codes('C1', 'C2') }).expect(200)).body.data;
+    const rc = done.receivers as Rcv[];
+    expect(rc.map((r) => r.status)).toEqual(['processing', 'processing']);
+    expect(rc[0].saleOrderCode).toBe(done.saleOrder.code);
+    expect(rc[0].saleOrderCode).not.toBe(rc[1].saleOrderCode);
+    const ups = await uploadsOf(o.poNumber);
+    expect(ups.map((u) => [u.po_number, u.status])).toEqual([[`${o.poNumber}-R1`, 'completed'], [`${o.poNumber}-R2`, 'completed']]);
+    const perPo = await rows<{ uid: string; n: number }>('SELECT shipmentOrderId uid, COUNT(*) n FROM details_purchase_orders GROUP BY shipmentOrderId ORDER BY shipmentOrderId');
+    expect(perPo.map((p) => [String(p.uid), Number(p.n)])).toEqual([[String(ups[0].po_uid), 2], [String(ups[1].po_uid), 1]]);
+    const csv2 = [...s3Objects(`bulk-orders/${o.poNumber}/sale-order-1/receiver-2/`).entries()].find(([k]) => k.endsWith('.csv'))![1];
+    expect(csv2).toContain(rc[1].saleOrderCode!);
+    expect(csv2).toContain(',C2,');
+    expect(csv2).not.toContain('SKU_B');
+    expect(await rows('SELECT customer_code, ship_pincode FROM bulk_customers ORDER BY ship_pincode')).toEqual([{ customer_code: 'C1', ship_pincode: '400069' }, { customer_code: 'C2', ship_pincode: '411045' }]);
+    expect(done.events.at(-1).changes.saleOrders.map((x: { receiverNo: number; customerCode: string }) => [x.receiverNo, x.customerCode])).toEqual([[1, 'C1'], [2, 'C2']]);
+
+    // the next order to the same people: options carry each receiver's saved code; another code asks first; none typed = saved
+    const next = await two();
+    const opts = (await api().get(`${T}/${next.id}/process-options`).set('Cookie', opsExec.cookie).expect(200)).body.data;
+    expect(opts.receivers.map((r: { receiverNo: number; savedCode: string; address: { pincode: string } }) => [r.receiverNo, r.savedCode, r.address.pincode])).toEqual([[1, 'C1', '400069'], [2, 'C2', '411045']]);
+    const differs = await processIt(next.id, { facilityCode: WH, uniwareChannel: 'JIVA', receivers: codes('C1', 'X9') }).expect(409);
+    expect(differs.body.error).toMatchObject({ code: 'BULK_CUSTOMER_CODE_DIFFERS', details: [{ receiverNo: 2, savedCode: 'C2', typedCode: 'X9' }] });
+    await processIt(next.id, { facilityCode: WH, uniwareChannel: 'JIVA', receivers: codes('C1', 'X9'), replaceCode: true }).expect(200);
+    expect(await rows('SELECT customer_code, used_count FROM bulk_customers ORDER BY ship_pincode')).toEqual([{ customer_code: 'C1', used_count: 2 }, { customer_code: 'X9', used_count: 2 }]);
+    const third = await two();
+    await processIt(third.id, { facilityCode: WH, uniwareChannel: 'JIVA' }).expect(200);
+    expect(await rows('SELECT receiver_no, customer_code FROM bulk_order_receivers WHERE order_id = ? ORDER BY receiver_no', [third.id])).toEqual([{ receiver_no: 1, customer_code: 'C1' }, { receiver_no: 2, customer_code: 'X9' }]);
+  });
+
+  it('send back one sale order = the whole order back (every receiver), refused while one is in Uniware; processed again = -2-R<n>', async () => {
+    const o = await two();
+    await processIt(o.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing' }).expect(200);
+    const [r1, r2] = await uploadsOf(o.poNumber);
+    await rows('UPDATE po_uploads SET uniware_uploaded_at = NOW() WHERE id = ?', [r2.id]);
+    expect((await api().post(`/api/v1/po-verify/${r1.id}/send-back`).set('Cookie', opsExec.cookie).send({ remark: 'wrong warehouse' }).expect(409)).body.error.code).toBe('ALREADY_IN_UNIWARE');
+    await rows('UPDATE po_uploads SET uniware_uploaded_at = NULL WHERE id = ?', [r2.id]);
+    await api().post(`/api/v1/po-verify/${r1.id}/send-back`).set('Cookie', opsExec.cookie).send({ remark: 'wrong warehouse' }).expect(200);
+    expect((await uploadsOf(o.poNumber)).map((u) => u.status)).toEqual(['rejected', 'rejected']);
+    expect(await rows('SELECT statusActive FROM master_purchase_orders ORDER BY uid')).toEqual([{ statusActive: 'Inactive' }, { statusActive: 'Inactive' }]);
+    const back = await asTeam(o.id);
+    expect(['approved', 'submitted']).toContain(back.status);
+    expect((back.receivers as Rcv[]).map((r) => r.saleOrderCode)).toEqual([null, null]);
+    expect(back.events.at(-1)).toMatchObject({ action: 'sent_back', changes: { uploadIds: [String(r1.id), String(r2.id)] } });
+    await processIt(o.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing' }).expect(200);
+    expect((await uploadsOf(o.poNumber)).filter((u) => u.status === 'completed').map((u) => u.po_number)).toEqual([`${o.poNumber}-2-R1`, `${o.poNumber}-2-R2`]);
+  });
+
+  it('Create in Uniware (preview) from a child warehouse: each sale order carries its own receiver address + phone', async () => {
+    const o = await two();
+    await processIt(o.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing' }).expect(200);
+    const ids = (await uploadsOf(o.poNumber)).map((u) => String(u.id));
+    const admin = await loginAs('admin');
+    const items = (await api().post('/api/v1/po-review/uniware-create/preview').set('Cookie', admin.cookie).send({ uploadIds: ids }).expect(200)).body.data.items as
+      { wouldSend: boolean; problems: string[]; summary: { kind: string; units: number; address: { name: string; pincode: string; phone: string } } }[];
+    expect(items.map((i) => [i.wouldSend, i.problems, i.summary.kind, i.summary.units, i.summary.address.name, i.summary.address.pincode, i.summary.address.phone]))
+      .toEqual([[true, [], 'address', 5, 'Ravi Kumar', '400069', '9876543210'], [true, [], 'address', 2, 'Meera Shah', '411045', '9988776655']]);
+  });
+
+  it('tracking per receiver: each receiver its own AWB + status; the order moves when the least advanced receiver does', async () => {
+    const o = await two();
+    await processIt(o.id, { facilityCode: WH, uniwareChannel: 'JIVA', receivers: codes('C1', 'C2') }).expect(200);
+    await rows('UPDATE po_uploads SET csv_downloaded_at = NOW()');
+    const [s1, s2] = ((await asTeam(o.id)).receivers as Rcv[]).map((r) => r.saleOrderCode!);
+    const pkgs = new Map<string, Record<string, unknown>[]>();
+    const pkg = (over: Record<string, unknown>) => ({ code: 'SP1', status: 'PACKED', trackingNumber: null, shippingCourier: null, shippingProvider: null, courierStatus: null, trackingLink: null, dispatched: null, delivered: null, invoiceDisplayCode: null, items: {}, ...over });
+    const fakeUniware = { post: async <R,>(_path: string, body: unknown) => {
+      const code = (body as { code: string }).code;
+      return { saleOrderDTO: { code, status: 'PROCESSING', saleOrderItems: [], shippingPackages: pkgs.get(code) ?? [] } } as unknown as R;
+    } };
+    pkgs.set(s1, [pkg({ status: 'DISPATCHED', trackingNumber: 'A1', shippingCourier: 'Delhivery', dispatched: Date.parse('2026-12-03T06:00:00Z') })]);
+    await runPoSyncPass({ manual: true }, fakeUniware);
+    let d = await asTeam(o.id);
+    expect([d.status, (d.receivers as Rcv[]).map((r) => [r.status, r.tracking?.awb ?? null])]).toEqual(['processing', [['dispatched', 'A1'], ['processing', null]]]);
+    pkgs.set(s2, [pkg({ status: 'DISPATCHED', trackingNumber: 'A2', shippingCourier: 'Delhivery' })]);
+    await runPoSyncPass({ manual: true }, fakeUniware);
+    d = await asTeam(o.id);
+    expect([d.status, d.tracking?.awb, (d.receivers as Rcv[]).map((r) => r.status)]).toEqual(['dispatched', 'A1, A2', ['dispatched', 'dispatched']]);
+    expect(d.events.filter((e: { action: string }) => e.action === 'tracking').map((e: { changes: { receiverNo?: number; status: string[] } }) => [e.changes.receiverNo ?? null, e.changes.status]))
+      .toEqual([[1, ['processing', 'dispatched']], [2, ['processing', 'dispatched']], [null, ['processing', 'dispatched']]]);
   });
 });

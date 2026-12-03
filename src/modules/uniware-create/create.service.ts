@@ -92,19 +92,25 @@ const checkIds = async (ids: string[]): Promise<Checked[]> => {
 /**
  * The saleOrder/create request of one PO from its CSV in S3 (payload.ts). 2026-12-02 (user: "everything B2B"; bulk: "the
  * warehouse decides"): channel POs + bulk orders from a MOTHER warehouse = B2B (customer code, no address); a bulk
- * order from a CHILD warehouse = its delivery address + the receiver's phone (fallback UNIWARE_ORDER_PHONE). An order
- * with several receivers has several addresses: not sent from a child warehouse (one address per sale order).
+ * order from a CHILD warehouse = its delivery address + the receiver's phone (fallback UNIWARE_ORDER_PHONE).
+ * 2026-12-03: an order with several receivers has one sale order PER RECEIVER: that receiver's address goes in it. An
+ * older several-receivers order made as ONE sale order (several addresses) is not sent from a child warehouse.
  */
 const requestFor = async (upload: Pick<PoUpload, 'id' | 'source' | 'uniwareCsvUrl'>, po: Pick<MasterPurchaseOrder, 'facility'>, fallbackPhone: string) => {
   const csv = await readText(upload.uniwareCsvUrl!);
   if (upload.source !== UPLOAD_SOURCE.BULK || (po.facility && await isMotherWarehouse(po.facility))) return buildCreateRequest(csv, null);
-  const o = await AppDataSource.getRepository(BulkOrder).findOne({ where: { uploadId: String(upload.id) } });
+  // the receiver(s) carrying this sale order, and its order
+  const mine = await AppDataSource.getRepository(BulkOrderReceiver).find({ where: { uploadId: String(upload.id) } });
+  const o = mine.length
+    ? await AppDataSource.getRepository(BulkOrder).findOneBy({ id: String(mine[0].orderId) })
+    : await AppDataSource.getRepository(BulkOrder).findOne({ where: { uploadId: String(upload.id) } });
   if (!o) return { missing: ['its bulk order was not found'] };
-  const receivers = await AppDataSource.getRepository(BulkOrderReceiver).count({ where: { orderId: String(o.id) } });
-  if (receivers > 1) return { missing: [`${receivers} receivers (several addresses) from a child warehouse: create it in Uniware by hand, or ship from a mother warehouse with a customer code`] };
+  if (mine.length > 1) return { missing: [`${mine.length} receivers (several addresses) on one sale order from a child warehouse: create it in Uniware by hand, or send it back and process it again (one sale order per receiver)`] };
+  const all = await AppDataSource.getRepository(BulkOrderReceiver).count({ where: { orderId: String(o.id) } });
+  const to = all > 1 && mine.length === 1 ? mine[0] : o;
   return buildCreateRequest(csv, {
-    name: o.receiverName, line1: o.addressLine, city: o.city, state: o.state, pincode: o.pincode, gstin: o.gstin,
-    phone: o.receiverPhone || fallbackPhone || null,
+    name: to.receiverName, line1: to.addressLine, city: to.city, state: to.state, pincode: to.pincode, gstin: o.gstin,
+    phone: to.receiverPhone || fallbackPhone || null,
   });
 };
 

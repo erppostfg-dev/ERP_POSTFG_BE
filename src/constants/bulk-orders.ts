@@ -512,6 +512,12 @@ export const BULK_SALE = {
   } as Record<BulkOrderType, string>,
   /** S3: bulk-orders/<PO number>/sale-order-<n>/ (order.json = the "PO file", processed.json, the Uniware CSV). */
   S3_SUB: (n: number) => `sale-order-${n}`,
+  /**
+   * 2026-12-03 (user: "like the D2C order"): an order with several receivers = ONE sale order PER RECEIVER, each with its
+   * own address, lines, code and CSV. Its saved PO number: <SALE_PO>-R<receiver no.>; S3 sale-order-<n>/receiver-<no.>/.
+   */
+  RECEIVER_PO: (salePo: string, receiverNo: number) => `${salePo}-R${receiverNo}`,
+  RECEIVER_SUB: (receiverNo: number) => `receiver-${receiverNo}`,
   ORDER_FILE: 'order.json',
   CODE_MAX: 100,
   CUSTOMERS_MAX: 5,
@@ -531,6 +537,7 @@ export const BULK_SALE = {
    * takes the address from that customer); child = no customer code needed (Create in Uniware sends the order's address).
    */
   CODE_FOR_MOTHER: 'Required for a mother warehouse (B2B sale order): type the Uniware customer code of this address',
+  RECEIVER_UNKNOWN: (no: unknown) => `receiver ${String(no)} is not on this order`,
 } as const;
 
 /** Institutional requester details (portal; user 2026-11-12: "name and all details are from the requester only"). */
