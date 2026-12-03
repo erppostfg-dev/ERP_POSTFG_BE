@@ -633,4 +633,6 @@ export const BULK_BODY = {
   CUSTOMER_CODE: 'customerCode',
   /** 2026-12-02: true = save this customer code for the address although it already has another one. */
   REPLACE_CODE: 'replaceCode',
+  /** 2026-12-03 (user): true = also create the sale order(s) in Uniware right away (Create in Uniware must be ON). */
+  CREATE_IN_UNIWARE: 'createInUniware',
 } as const;

@@ -37,7 +37,8 @@ import {
   IST_OFFSET_MS,
   TABLES,
 } from '../../constants';
-import { AppState, BulkBuyerOrgUser, BulkInstitutionCustomer, BulkLocation, BulkOrder, BulkOrderDocument, BulkOrderEvent, BulkOrderLine, BulkOrderReceiver, BulkTypeChannel, BulkTypeSetting, MasterSku, User } from '../../entities';
+import { AppState, BulkBuyerOrgUser, BulkInstitutionCustomer, BulkLocation, BulkOrder, BulkOrderDocument, BulkOrderEvent, BulkOrderLine, BulkOrderReceiver, BulkTypeChannel, BulkTypeSetting, MasterSku, PoUpload, UniwareCreate, User } from '../../entities';
+import { env } from '../../config/env';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { LOG_SOURCE } from '../../constants/logging';
@@ -1444,9 +1445,44 @@ export const teamBulkOrders = async (q: Record<string, unknown>) => {
   return { items: found.items, meta: { ...found.meta, waiting: per('n'), paymentsToVerify: per('pay') } };
 };
 
-/** One order for our team (any type); 404 when missing. */
+/** The live sale orders of an order (one, or one per receiver since 2026-12-03): upload ids, receiver no. (null = whole order). */
+export const bulkSaleUploads = async (o: Pick<BulkOrder, 'id' | 'uploadId'>): Promise<{ uploadId: string; receiverNo: number | null }[]> => {
+  const recs = await AppDataSource.getRepository(BulkOrderReceiver).find({ select: { receiverNo: true, uploadId: true }, where: { orderId: String(o.id) }, order: { receiverNo: 'ASC' } });
+  const ids = [...new Set(recs.map((r) => r.uploadId).filter((x): x is string => !!x).map(String))];
+  if (ids.length > 1) return ids.map((u) => ({ uploadId: u, receiverNo: recs.find((r) => String(r.uploadId) === u)!.receiverNo }));
+  const one = ids[0] ?? (o.uploadId ? String(o.uploadId) : null);
+  return one ? [{ uploadId: one, receiverNo: null }] : [];
+};
+
+/**
+ * Where each sale order of the order stands in Uniware (2026-12-03, user: "create the sale order from Bulk Orders"):
+ * the latest Create in Uniware request (queued / creating / created / exists / failed + Uniware's words) and whether the
+ * upload is marked uploaded (by the create, or by hand after the CSV). 2 queries.
+ */
+const uniwareStates = async (o: BulkOrder) => {
+  const sales = await bulkSaleUploads(o);
+  const ids = sales.map((s) => s.uploadId);
+  const [creates, ups] = ids.length ? await Promise.all([
+    AppDataSource.getRepository(UniwareCreate).find({ select: ['id', 'uploadId', 'status', 'error', 'finishedAt'], where: { uploadId: In(ids) }, order: { id: 'DESC' } }),
+    AppDataSource.getRepository(PoUpload).find({ select: ['id', 'externalId', 'uniwareUploadedAt'], where: { id: In(ids) } }),
+  ]) : [[], []];
+  return {
+    createEnabled: env.uniwareCreate.enabled,
+    items: sales.map((s) => {
+      const c = creates.find((x) => String(x.uploadId) === s.uploadId) ?? null;
+      const u = ups.find((x) => String(x.id) === s.uploadId);
+      return {
+        uploadId: s.uploadId, receiverNo: s.receiverNo, poNumber: u?.externalId ?? null, uploadedAt: u?.uniwareUploadedAt ?? null,
+        create: c ? { status: c.status, error: c.error, finishedAt: c.finishedAt } : null,
+      };
+    }),
+  };
+};
+
+/** One order for our team (any type) + its sale orders' Uniware state; 404 when missing. */
 export const teamBulkOrder = async (id: string) => {
   const o = isId(id) ? await AppDataSource.getRepository(BulkOrder).findOneBy({ id }) : null;
   if (!o) throw appError(ERROR_CODES.BULK_ORDER_NOT_FOUND, String(id));
-  return orderFull(o);
+  const [full, uniware] = await Promise.all([orderFull(o), uniwareStates(o)]);
+  return { ...full, uniware };
 };

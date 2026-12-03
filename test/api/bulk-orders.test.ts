@@ -1,4 +1,6 @@
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from '../../src/config/env';
+import { setPoUniwareClient, type UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
 import { BulkCustomerAddresses1795300000000 } from '../../src/migrations/1795300000000-BulkCustomerAddresses';
 import { BulkOrderFields1795800000000 } from '../../src/migrations/1795800000000-BulkOrderFields';
 import { BulkTypeChannels1797900000000 } from '../../src/migrations/1797900000000-BulkTypeChannels';
@@ -2199,5 +2201,79 @@ describe('bulk orders 2026-12-03: one sale order per receiver', () => {
     expect([d.status, d.tracking?.awb, (d.receivers as Rcv[]).map((r) => r.status)]).toEqual(['dispatched', 'A1, A2', ['dispatched', 'dispatched']]);
     expect(d.events.filter((e: { action: string }) => e.action === 'tracking').map((e: { changes: { receiverNo?: number; status: string[] } }) => [e.changes.receiverNo ?? null, e.changes.status]))
       .toEqual([[1, ['processing', 'dispatched']], [2, ['processing', 'dispatched']], [null, ['processing', 'dispatched']]]);
+  });
+});
+
+/*
+ * 2026-12-03 (user: "create the sale order from Bulk Orders, why send it to Processed"): process + createInUniware: true =
+ * the sale order(s) go straight to Create in Uniware (fake Uniware here); the order shows each one's Uniware state.
+ */
+describe('bulk orders 2026-12-03: create in Uniware straight from Bulk Orders', () => {
+  const T = '/api/v1/po-review/bulk-orders';
+  const CREATE = '/services/rest/v1/oms/saleOrder/create';
+  const PUNE = { line: '4 Hill Rd, Baner', city: 'Pune', state: 'Maharashtra', pincode: '411045' };
+  let created: string[] = [];
+  const fake = {
+    post: (path: string, body: Record<string, unknown>) => {
+      if (path === CREATE) {
+        created.push(String((body.saleOrder as Record<string, unknown>).code));
+        return Promise.resolve({ successful: true });
+      }
+      const code = String(body.code);
+      return created.includes(code)
+        ? Promise.resolve({ successful: true, saleOrderDTO: { code, status: 'CREATED', saleOrderItems: [], shippingPackages: [] } })
+        : Promise.reject(new Error(`${path} refused: ${JSON.stringify([{ code: 40005, message: 'INVALID_SALE_ORDER_CODE', description: 'INVALID_SALE_ORDER_CODE' }])}`));
+    },
+  } as unknown as UniwarePoster;
+  const settle = async () => {
+    for (let i = 0; i < 100; i++) {
+      const open = await rows<{ n: number }>("SELECT COUNT(*) n FROM uniware_creates WHERE status IN ('queued', 'creating')");
+      if (!Number(open[0].n)) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`the create worker did not finish: ${JSON.stringify(await rows('SELECT status, error, attempts FROM uniware_creates'))}`);
+  };
+  const two = async () => {
+    const { receiverName: _n, receiverPhone: _p, address: _a, lines: _l, ...rest } = order();
+    const o = (await create(mkt, { ...rest, receivers: [
+      { receiverName: 'Ravi Kumar', receiverPhone: '9876543210', address: ADDRESS, lines: [{ pepCode: 'SKU_A', qty: 4 }] },
+      { receiverName: 'Meera Shah', receiverPhone: '9988776655', address: PUNE, lines: [{ pepCode: 'SKU_A', qty: 2 }] },
+    ] }).expect(201)).body.data as { id: string; status: string };
+    if (o.status === 'pending_approval') await api().post(`${V}/${o.id}/approve`).set('Cookie', approver.cookie).send({}).expect(200);
+    return o;
+  };
+  beforeEach(async () => {
+    created = [];
+    setPoUniwareClient(fake);
+    await insert('master_facilities', { code: 'HYP_CHILD', name: 'D2C child', entity: 'PEP', state: 'Maharashtra', is_active: 1, intransit_type: 'D2C', source: 'manual', uniware_export: 0 });
+  });
+  afterEach(() => {
+    setPoUniwareClient(null);
+    env.uniwareCreate.enabled = false;
+  });
+
+  it('switched off: 409 UNIWARE_CREATE_OFF and nothing is made; the order shows createEnabled false', async () => {
+    const o = await two();
+    expect((await api().post(`${T}/${o.id}/process`).set('Cookie', opsExec.cookie).send({ facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing', createInUniware: true }).expect(409)).body.error.code).toBe('UNIWARE_CREATE_OFF');
+    expect(await count('master_purchase_orders')).toBe(0);
+    expect((await asTeam(o.id)).uniware).toEqual({ createEnabled: false, items: [] });
+  });
+
+  it('switched on: every receiver\'s sale order is created in Uniware, marked uploaded, and shown on the order', async () => {
+    env.uniwareCreate.enabled = true;
+    const o = await two();
+    const res = (await api().post(`${T}/${o.id}/process`).set('Cookie', opsExec.cookie).send({ facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing', createInUniware: true }).expect(200)).body.data;
+    expect(res.uniwareQueue.queued).toHaveLength(2);
+    expect(res.uniwareQueue.refused).toEqual([]);
+    await settle();
+    const d = await asTeam(o.id);
+    expect(d.uniware.createEnabled).toBe(true);
+    expect(d.uniware.items.map((i: { receiverNo: number; create: { status: string }; uploadedAt: string | null }) => [i.receiverNo, i.create.status, !!i.uploadedAt]))
+      .toEqual([[1, 'created', true], [2, 'created', true]]);
+    expect(created.sort()).toEqual((d.receivers as { saleOrderCode: string }[]).map((r) => r.saleOrderCode).sort());
+    // without the tick: nothing is sent (the Processed tab / CSV way as before)
+    const plain = await two();
+    await api().post(`${T}/${plain.id}/process`).set('Cookie', opsExec.cookie).send({ facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing' }).expect(200);
+    expect((await asTeam(plain.id)).uniware.items.map((i: { create: unknown }) => i.create)).toEqual([null, null]);
   });
 });
