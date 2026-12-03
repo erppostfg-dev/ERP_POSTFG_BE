@@ -506,11 +506,12 @@ router.post(INTRANSIT_ROUTES.QC_INPUT, ...editor, upload.single('file'), async (
 
 router.post(INTRANSIT_ROUTES.QC_RUNS, ...editor, async (req, res, next) => {
   try {
-    const { asOf } = (req.body ?? {}) as { asOf?: unknown };
+    const { asOf, portals } = (req.body ?? {}) as { asOf?: unknown; portals?: unknown };
     if (asOf !== undefined && asOf !== '' && (typeof asOf !== 'string' || !DAY_RE.test(asOf) || Number.isNaN(Date.parse(asOf)))) {
       throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'asOf', code: ERROR_CODES.FIELD_NOT_DAY, message: errorMessage(ERROR_CODES.FIELD_NOT_DAY, 'asOf') }]);
     }
-    res.status(202).json({ data: await startQcReport(who(req), { asOf: (asOf as string) || undefined }) });
+    // portals: false = skip the portal robots in this build (2026-12-03); anything else = they run (today, live server)
+    res.status(202).json({ data: await startQcReport(who(req), { asOf: (asOf as string) || undefined, portals: portals !== false }) });
   } catch (err) {
     next(err);
   }

@@ -22,7 +22,7 @@ dotenv.config();
 const laptopMode = process.env.LAPTOP_MODE === 'true';
 export const LAPTOP_MODE_OFF = {
   PUBSUB_ENABLED: 'false', OCR_ENABLED: 'false', OCR_BACKLOG: 'false', PIPELINE_RESUME: 'false', CHANNEL_API_ENABLED: 'false',
-  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false',
+  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', QC_ROBOTS_ENABLED: 'false',
   // not an off switch: laptop mode is D2C local test mode (env.d2c.testOnly), whatever .env says, unless
   // D2C_ALL_FACILITIES=true (d2cAllFacilities)
   D2C_TEST_ONLY: 'true',
@@ -33,7 +33,7 @@ export const LAPTOP_MODE_OFF = {
  * for testing"): D2C transfers of every facility on the dev server and the laptop, Uniware writes (sale orders, inward
  * POs) included, whatever D2C_TEST_ONLY, D2C_UNIWARE_WRITES and d2c:settings.live say. Never on the prod database.
  */
-const PROD_DATABASE = 'mcaff_postfg_prod';
+export const PROD_DATABASE = 'mcaff_postfg_prod';
 const d2cAllFacilities = process.env.D2C_ALL_FACILITIES === 'true' && (process.env.DB_NAME ?? '').trim() !== PROD_DATABASE;
 if (laptopMode) Object.assign(process.env, LAPTOP_MODE_OFF, d2cAllFacilities ? { D2C_TEST_ONLY: 'false' } : {});
 
@@ -240,6 +240,35 @@ export const env = {
     // QC / B2B report (2026-12-02): delivered more than this many days ago with no GRN = received (blank = 10, the
     // user's choice; 0 = never)
     qcDeliveredDays: /^\d+$/.test((process.env.QC_DELIVERED_DAYS ?? '').trim()) ? Number(process.env.QC_DELIVERED_DAYS) : null,
+    // B2B portal robots (R2, 2026-12-03): Zepto SOH + GRN, Purplle GRN, Instamart SOH fetched at a build for today. They
+    // run ONLY on the live server: QC_ROBOTS_ENABLED=true AND the prod database AND INTRANSIT_HOST_ID set and equal to
+    // QC_ROBOTS_HOST (qc/portals/guard.ts). Laptop mode always turns them off. Logins: the lab .env's names.
+    qcRobots: {
+      enabled: flag('QC_ROBOTS_ENABLED'),
+      host: (process.env.QC_ROBOTS_HOST ?? '').trim(),
+      /** INTRANSIT_HOST_ID as written (hostId falls back to the machine name, which changes at every deploy). */
+      hostIdSet: (process.env.INTRANSIT_HOST_ID ?? '').trim(),
+      /** Log in and look at the report lists, never press Request / Export / Bulk Download (the first live check). */
+      lookOnly: flag('QC_ROBOTS_LOOK_ONLY'),
+      /** 'new' = Chrome's new headless (the full browser, hidden); else the headless shell. */
+      browser: (process.env.QC_ROBOT_BROWSER ?? '').trim().toLowerCase() === 'new' ? 'new' as const : 'shell' as const,
+      /** Lighter browser (no images / fonts); off until checked on each portal. */
+      light: flag('QC_ROBOT_LIGHT'),
+      grnRequestDays: num('QC_GRN_REQUEST_DAYS', 30),
+      /** One portal job's time limit. */
+      timeoutMin: num('QC_PORTAL_TIMEOUT_MIN', 8),
+      /** How long a job looks for a ready report row after asking. */
+      lookS: num('QC_PORTAL_LOOK_S', 90),
+      /** The one wait (no worker held) before collecting what was not ready (user 2026-12-03: once, after 5 min). */
+      recheckMin: num('QC_PORTAL_RECHECK_MIN', 5),
+      /** The whole fetch step of a build: no new portal job after this. */
+      budgetMin: num('QC_PORTAL_BUDGET_MIN', 20),
+      /** A request with no report row this long after the click is given up for the day. */
+      giveupMin: num('QC_PORTAL_GIVEUP_MIN', 30),
+      zepto: { user: (process.env.ZEPTO_USER ?? '').trim(), password: process.env.ZEPTO_PASSWORD ?? '' },
+      purplle: { pan: (process.env.PURPLLE_PAN ?? '').trim(), user: (process.env.PURPLLE_USER ?? '').trim() },
+      instamart: { user: (process.env.INSTAMART_USER ?? '').trim() },
+    },
     // The upload page warns when the daily inputs were saved more than this many hours apart.
     inputSpreadWarnHours: Number(process.env.INTRANSIT_INPUT_SPREAD_WARN_HOURS ?? 6),
     amazon: {

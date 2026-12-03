@@ -1,8 +1,14 @@
-import { ERROR_CODES, QC_CHANNELS, QC_GRN_FILES, QC_GRN_MAILS, QC_INPUT_CATALOG, QC_SOH_FILES } from '../../../constants';
+import { AppDataSource } from '../../../config/data-source';
+import { env } from '../../../config/env';
+import { ERROR_CODES, QC_CHANNELS, QC_GRN_FILES, QC_GRN_MAILS, QC_INPUT_CATALOG, QC_PORTAL_REPORTS, QC_SOH_FILES } from '../../../constants';
 import { appError } from '../../../utils/AppError';
 import { checkDate, istToday } from '../input-store';
 import { activeRuns, latestQcRunOf, qcRunsOfDays, Requester, RunView } from '../runs.service';
 import { readQcFile, tableCsv } from './files';
+import { storageOn } from '../s3/scope';
+import type { PortalReportStatus } from './portals/fetch';
+import { robotsAllowed } from './portals/guard';
+import { LedgerEntry, readDay } from './portals/ledger';
 import { grnHistoryOf, mergeIntoHistory, resolveQcInputs, saveQcInput } from './store';
 
 /*
@@ -30,11 +36,41 @@ export interface QcFileState {
   required: readonly string[];
 }
 
+/** The portal robots on the page (R2, 2026-12-03): allowed here or why not, and each report's state for the day. */
+export interface QcPortalsDay {
+  robots: { enabled: boolean; reason: string | null; lookOnly: boolean };
+  reports: {
+    portal: string; report: string; file: string;
+    /** The day's ledger row (requested / downloaded today), when there is one. */
+    requestedAt: string | null; downloadedAt: string | null; rows: number | null;
+    /** How the latest build of the day ended for it. */
+    status: string | null; message: string | null;
+  }[];
+}
+
+const portalsDay = async (day: string, latest: RunView | null): Promise<QcPortalsDay> => {
+  const allowed = robotsAllowed({ storage: storageOn(), db: AppDataSource.isInitialized });
+  const ledger: LedgerEntry[] = AppDataSource.isInitialized ? await readDay(day).catch(() => []) : [];
+  const built = (((latest?.result ?? {}) as { portals?: PortalReportStatus[] | null }).portals ?? []);
+  return {
+    robots: { enabled: allowed.ok, reason: allowed.reason, lookOnly: env.intransit.qcRobots.lookOnly },
+    reports: QC_PORTAL_REPORTS.map((r) => {
+      const e = ledger.find((x) => x.portal === r.portal && x.report === r.report);
+      const b = built.find((x) => x.portal === r.portal && x.report === r.report);
+      return {
+        portal: r.portal, report: r.report, file: r.file,
+        requestedAt: e?.clickedAt ?? null, downloadedAt: e?.downloadedAt ?? null, rows: e?.rows ?? b?.rows ?? null,
+        status: b?.status ?? null, message: b?.message ?? e?.message ?? null,
+      };
+    }),
+  };
+};
+
 const channelOf = (name: string): string => QC_CHANNELS.find((c) => c.soh === name || c.grn === name)?.name ?? '';
 
 export const getQcDay = async (date: unknown): Promise<{
   date: string; today: string; files: QcFileState[]; days: { date: string; run: { id: string; status: string } | null }[];
-  latestRun: RunView | null; running: RunView[];
+  latestRun: RunView | null; running: RunView[]; portals: QcPortalsDay;
 }> => {
   const day = checkDate(date);
   const today = istToday();
@@ -56,8 +92,10 @@ export const getQcDay = async (date: unknown): Promise<{
   }
   const dates = Array.from({ length: RIBBON_DAYS }, (_, i) => new Date(Date.parse(`${today}T00:00:00Z`) - i * DAY_MS).toISOString().slice(0, 10));
   const runs = await qcRunsOfDays(dates);
+  const latestRun = await latestQcRunOf(day);
   return {
-    date: day, today, files, days: dates.map((d) => ({ date: d, run: runs.get(d) ?? null })), latestRun: await latestQcRunOf(day), running: await activeRuns('qc'),
+    date: day, today, files, days: dates.map((d) => ({ date: d, run: runs.get(d) ?? null })), latestRun, running: await activeRuns('qc'),
+    portals: await portalsDay(day, latestRun),
   };
 };
 

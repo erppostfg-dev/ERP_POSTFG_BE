@@ -45,6 +45,7 @@ import { validateInput } from './catalog';
 import { cachesIn, cachesOut } from './s3/caches';
 import { s3Source } from './s3/inputs';
 import { buildFolderName, monthlyKey, weeklyKey } from './s3/layout';
+import { withLock } from './s3/lock';
 import { touchPeriods } from './s3/periods';
 import {
   isDeleted, jobDir, markJobKept, prepareConnector, publishBuild, scopeOfRun as storeScopeOfRun, snapshotFromStore, storeConnectorFiles, storePepimsFiles, storeRunJson,
@@ -62,6 +63,7 @@ import type { NewSku } from './sku-fill';
 import { applyIssueAnswers, IssueAnswer, reviewSettings, saveSkuFills } from './sku-review';
 import { PipelineResult } from './pipeline';
 import type { WorkerJob, WorkerMessage } from './run-worker';
+import type { WorkerAnswer, WorkerAsk } from './qc/portals/types';
 import { AMAZON_KEYS } from './sources/amazon';
 import { FLIPKART_KEYS, usesSellerHub } from './sources/flipkart';
 import { SELLER_HUB_KEYS } from './sources/flipkart-seller-hub';
@@ -75,6 +77,9 @@ import { logError } from '../../utils/classify-error';
 import { logContext } from '../../utils/log-context';
 import { runJob } from '../../utils/log-call';
 import { buildQc } from './qc/build';
+import { fetchPortals } from './qc/portals/fetch';
+import { robotsAllowed } from './qc/portals/guard';
+import type { PortalJobResult } from './qc/portals/types';
 import type { QcResult } from './qc/pipeline';
 import { publishQcReport, storeQcRunJson } from './qc/store';
 
@@ -508,13 +513,14 @@ export const activeRuns = async (report: 'd2c' | 'qc' = 'd2c'): Promise<RunView[
 // ---- the QC / B2B report (2026-12-02) ---------------------------------------------------------------------------
 
 /** Queue a QC build for `asOf` (default today). Its own lane: it waits for no D2C fetch; one worker at a time still. */
-export const startQcReport = async (who: Requester, opts: { asOf?: unknown } = {}): Promise<RunView> => {
+export const startQcReport = async (who: Requester, opts: { asOf?: unknown; portals?: boolean } = {}): Promise<RunView> => {
   const day = checkDate(opts.asOf);
   const run = await repo().save(repo().create({
     kind: INTRANSIT_RUN_KIND.QC_REPORT,
     status: INTRANSIT_RUN_STATUS.QUEUED,
     asOf: day,
-    options: { byName: who.name, host: env.intransit.hostId, ...runScope(), step: 'queued', progress: null },
+    // portals: false = no portal robots in this build (the Build page's tick box, 2026-12-03); default they run (today only)
+    options: { byName: who.name, host: env.intransit.hostId, ...runScope(), step: 'queued', progress: null, portals: opts.portals !== false },
     createdBy: who.id,
   }));
   enqueue(INTRANSIT_RUN_KIND.QC_REPORT, run.id);
@@ -600,6 +606,12 @@ const withWorkerSlot = async <T>(onLog: (line: string) => void, work: () => Prom
   }
 };
 
+/** Jobs waiting for a worker place now (the B2B portal step says when others wait behind a robot). */
+export const workersWaiting = (): number => workerWaiters.length;
+
+/** A worker's question to the main process (a portal robot claiming its ledger row) and the answer it gets. */
+export type OnAsk = (q: WorkerAsk) => Promise<Omit<WorkerAnswer, 'type' | 'id'>>;
+
 /** Fork run-worker with the job (when a place is free); resolves with its result (or rejects with its error). */
 const runInWorker = (job: WorkerJob, timeoutMs: number, onLog: (line: string) => void, signal?: AbortSignal, gapMs = 0): Promise<unknown> =>
   withWorkerSlot(onLog, () => forkWorker(job, timeoutMs, onLog, signal), signal, gapMs);
@@ -608,7 +620,7 @@ const runInWorker = (job: WorkerJob, timeoutMs: number, onLog: (line: string) =>
 const STOP_GRACE_MS = 10_000;
 
 /** Fork run-worker with the job; resolves with its result (or rejects with its error). Logs go to onLog. */
-const forkWorker = (job: WorkerJob, timeoutMs: number, onLog: (line: string) => void, signal?: AbortSignal): Promise<unknown> =>
+const forkWorker = (job: WorkerJob, timeoutMs: number, onLog: (line: string) => void, signal?: AbortSignal, onAsk?: OnAsk): Promise<unknown> =>
   new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     const ext = path.extname(__filename); // .ts under ts-node(-dev), .js from dist
@@ -649,7 +661,15 @@ const forkWorker = (job: WorkerJob, timeoutMs: number, onLog: (line: string) => 
     child.on('message', (msg: WorkerMessage) => {
       if (msg.type === 'log') onLog(msg.line);
       else if (msg.type === 'done') finish(null, msg.result);
-      else finish(new Error(msg.message));
+      else if (msg.type === 'error') finish(new Error(msg.message));
+      else if (msg.type === 'ask') {
+        // a portal robot asks before it clicks (2026-12-03); no answer = it does not click
+        const reply = (a: Omit<WorkerAnswer, 'type' | 'id'>): void => {
+          if (!settled && child.connected) child.send({ ...a, type: 'answer', id: msg.id } satisfies WorkerAnswer);
+        };
+        if (!onAsk) reply({ ok: false, reason: 'this job may not ask' });
+        else onAsk(msg).then(reply, (err: unknown) => reply({ ok: false, reason: err instanceof Error ? err.message : String(err) }));
+      } else onLog(`(worker message of an unknown kind ignored: ${String((msg as { type?: unknown }).type)})`);
     });
     child.on('error', (err) => finish(err));
     // V8 aborts (exit 134 / SIGABRT) when the heap limit is reached
@@ -664,13 +684,19 @@ const forkWorker = (job: WorkerJob, timeoutMs: number, onLog: (line: string) => 
  * slot (one browser job at a time on this server), the same child process (low priority) and the same saved login
  * (the caches, as a connector run gets them), so the two Seller Hub robots never run together or log in twice.
  */
-export const runSellerHubJob = async <T>(name: string, makeJob: (cacheDir: string) => WorkerJob, timeoutMs: number, onLog: (line: string) => void): Promise<T> => {
+export const runSellerHubJob = async <T>(
+  name: string, makeJob: (cacheDir: string) => WorkerJob, timeoutMs: number, onLog: (line: string) => void,
+  // the B2B portal robots (2026-12-03): Stop, the ledger questions, and a hook run once the job has its place
+  more: { signal?: AbortSignal; onAsk?: OnAsk; wrap?: <R>(run: () => Promise<R>) => Promise<R> } = {},
+): Promise<T> => {
   const stored = storageOn();
   const dir = stored ? path.join(DIR(), INTRANSIT_FOLDERS.CACHE, 'jobs', `${name}-${Date.now()}`) : cacheDir();
   const loaded = stored ? await cachesIn(dir) : null;
+  const wrap = more.wrap ?? (<R>(run: () => Promise<R>): Promise<R> => run());
   try {
     // our browser robots (Flipkart consignments, Myntra STRs) keep ROBOT_GAP after the last worker job (2026-11-04)
-    return (await runInWorker(makeJob(dir), timeoutMs, onLog, undefined, robotGapMs())) as T;
+    const work = (): Promise<unknown> => wrap(() => forkWorker(makeJob(dir), timeoutMs, onLog, more.signal, more.onAsk));
+    return (await withWorkerSlot(onLog, work, more.signal, robotGapMs())) as T;
   } finally {
     if (loaded) {
       await cachesOut(dir, loaded).catch((err: unknown) => onLog(`(the saved login was not stored back: ${err instanceof Error ? err.message : String(err)})`));
@@ -977,6 +1003,16 @@ const execute = async (id: string): Promise<void> => {
       const result = await buildQc({
         run, dir, log: onLog, setStep, signal,
         worker: async (settings) => (await runInWorker({ kind: 'qc-report', settings }, env.intransit.runTimeoutMs, onLog, signal)) as QcResult,
+        // the portal robots (R2, 2026-12-03): each portal a short worker job holding its portal lock; waits between
+        // jobs hold no worker place
+        portals: options.portals === false ? undefined : (outDir, who) => fetchPortals({
+          runId: id, asOf: run.asOf as string, who, log: onLog, signal, outDir,
+          refused: () => robotsAllowed({ storage: stored, db: AppDataSource.isInitialized }).reason,
+          waiting: workersWaiting,
+          runJob: (portal, makeJob, onAsk) => runSellerHubJob<PortalJobResult>(`qc-${portal}`, makeJob, env.intransit.qcRobots.timeoutMin * 60_000, onLog, {
+            signal, onAsk, wrap: (go) => withLock(`qc:portal:${portal}`, go, 0),
+          }),
+        }),
       });
       commit();
       let reportPath = relReportPath(result.reportPath);
@@ -994,7 +1030,7 @@ const execute = async (id: string): Promise<void> => {
         summary: result.channels as unknown as QueryDeepPartialEntity<IntransitRun>['summary'],
         sheetRows: result.sheetRows,
         reportPath,
-        result: { channels: result.channels, inputsUsed: result.inputsUsed, mails: result.mails, warnings: result.warnings } as unknown as QueryDeepPartialEntity<IntransitRun>['result'],
+        result: { channels: result.channels, inputsUsed: result.inputsUsed, mails: result.mails, portals: result.portals, warnings: result.warnings } as unknown as QueryDeepPartialEntity<IntransitRun>['result'],
       });
     } else if (run.kind === INTRANSIT_RUN_KIND.REPORT) {
       // S3: the build works in a temporary folder (emptied at the end), its files then kept in S3

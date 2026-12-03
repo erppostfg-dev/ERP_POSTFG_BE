@@ -14,13 +14,16 @@ import { fetchPepimsTracker, PEPIMS_FILES } from '../sources/pepims';
 import { qcCodeMapFromDb } from './code-map';
 import { MailRead, readGrnMails } from './grn-mail';
 import type { QcResult, QcSettings } from './pipeline';
+import type { PortalReportStatus } from './portals/fetch';
 import { rowsReceivedBy } from './files';
-import { fetchQcFile, grnHistoryOf, resolveQcInputs } from './store';
+import { fetchQcFile, grnHistoryOf, QcWho, resolveQcInputs } from './store';
 import { readRows, toCsv } from '../sources/files';
 
 /*
  * A QC build on the server (2026-12-02, R1 step 2), called from runs.service.ts execute for a qc_report run:
- *   1. for today: the GRN mails into their histories (qc/grn-mail.ts); a failure is logged, the history as it is used
+ *   1. for today: the GRN mails into their histories (qc/grn-mail.ts); a failure is logged, the history as it is used;
+ *      then the portal robots (R2, 2026-12-03, qc/portals/fetch.ts): Zepto SOH + GRN, Purplle GRN, Instamart SOH -
+ *      only on the live server, each report requested once a day; a robot problem never fails the build
  *   2. the D2C report's day inputs it shares, read only: Shipment_Status / PO_Format / Export-B2B / Export-Inventory
  *      Snapshot (the day's copy or the latest earlier one) and the masters from the database. For today PEPIMS is read
  *      again into the job folder only (never saved as the D2C day's file), so the statuses are current
@@ -49,11 +52,15 @@ export interface QcBuildDeps {
   signal: AbortSignal;
   /** Run the job in a worker process (one at a time on the server). */
   worker: (settings: QcSettings) => Promise<QcResult>;
+  /** The portal robots' step (for today; absent = not this build). Files go under `outDir`. */
+  portals?: (outDir: string, who: QcWho) => Promise<PortalReportStatus[]>;
 }
 
 export interface QcBuildResult extends QcResult {
   inputsUsed: QcInputUsed[];
   mails: MailRead[] | null;
+  /** What the portal robots did (null = not tried). */
+  portals: PortalReportStatus[] | null;
 }
 
 /** The D2C day files + masters into `into`. */
@@ -85,7 +92,7 @@ const d2cInputs = async (asOf: string, into: string): Promise<QcInputUsed[]> => 
   return used;
 };
 
-export const buildQc = async ({ run, dir, log, setStep, signal, worker }: QcBuildDeps): Promise<QcBuildResult> => {
+export const buildQc = async ({ run, dir, log, setStep, signal, worker, portals: fetchPortals }: QcBuildDeps): Promise<QcBuildResult> => {
   const asOf = run.asOf as string;
   const who = { id: run.createdBy, name: ((run.options ?? {}) as { byName?: string | null }).byName ?? null };
   const into = path.join(dir, 'input');
@@ -97,6 +104,19 @@ export const buildQc = async ({ run, dir, log, setStep, signal, worker }: QcBuil
     await setStep(QC_STEP.READING_MAILS);
     log('GRN mails:');
     mails = await readGrnMails(who, log);
+    signal.throwIfAborted();
+  }
+
+  let portals: PortalReportStatus[] | null = null;
+  if (today && fetchPortals) {
+    await setStep(QC_STEP.FETCHING_PORTALS);
+    log('Portal files:');
+    portals = await fetchPortals(path.join(dir, 'portals'), who).catch((err: unknown) => {
+      signal.throwIfAborted();
+      log(`portal robots: stopped - ${err instanceof Error ? err.message.split('\n')[0] : String(err)} - the stored files are used`);
+      return null;
+    });
+    await fsp.rm(path.join(dir, 'portals'), { recursive: true, force: true }).catch(() => undefined);
     signal.throwIfAborted();
   }
 
@@ -165,5 +185,6 @@ export const buildQc = async ({ run, dir, log, setStep, signal, worker }: QcBuil
   const said = new Set([...QC_SOH_FILES, ...QC_GRN_FILES]);
   const warnings = [...result.warnings, ...missing.filter((n) => !said.has(n)).map((n) => `${n}: no copy - left out of this build`)];
   for (const m of mails ?? []) if (m.error) warnings.push(`${m.file}: GRN mails not read (${m.error})`);
-  return { ...result, warnings, inputsUsed: used, mails };
+  for (const p of portals ?? []) if (p.status === 'failed' || p.status === 'login_needed') warnings.push(`${p.file}: portal robot ${p.status === 'login_needed' ? 'could not log in' : 'failed'} (${p.message ?? ''})`);
+  return { ...result, warnings, inputsUsed: used, mails, portals };
 };
