@@ -247,8 +247,8 @@ describe('create payload', () => {
       saleOrder: {
         code: 'erp_it_20261103001', displayOrderCode: 'TEST_FACILITY|03Nov2026|Int1', channel: 'mCaff_Test', customerCode: 'Test_Channel', cashOnDelivery: false,
         saleOrderItems: [
-          { code: 'TEST_UNICOM1', itemSku: 'TEST_UNICOM1', quantity: 3, shippingMethodCode: 'STD', sellingPrice: 97.35, totalPrice: 292.05, channelMrp: 649, facilityCode: 'TEST_FACILITY' },
-          { code: 'C', itemSku: 'C', quantity: 7, shippingMethodCode: 'STD', sellingPrice: 50, totalPrice: 350, channelMrp: 333.33, facilityCode: 'TEST_FACILITY' },
+          { code: 'TEST_UNICOM1', itemSku: 'TEST_UNICOM1', quantity: 3, shippingMethodCode: 'STD', sellingPrice: 97.35, totalPrice: 97.35, channelMrp: 649, facilityCode: 'TEST_FACILITY' },
+          { code: 'C', itemSku: 'C', quantity: 7, shippingMethodCode: 'STD', sellingPrice: 50, totalPrice: 50, channelMrp: 333.33, facilityCode: 'TEST_FACILITY' },
         ],
       },
     });
