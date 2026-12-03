@@ -2,7 +2,7 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import { AppDataSource } from '../../../config/data-source';
-import { COMBO_CHECK, TABLES } from '../../../constants';
+import { COMBO_CHECK, QC_PORTAL_SESSION_FILE, TABLES } from '../../../constants';
 import { AMAZON_CACHE_FILE } from '../sources/amazon';
 import { SELLER_HUB_SESSION_FILE } from '../sources/flipkart-seller-hub';
 import { MYNTRA_SESSION_FILE } from '../sources/myntra-partner-portal';
@@ -19,7 +19,8 @@ import { Scope, writeScope } from './scope';
  * (mysql2 hands a json column back already parsed: the string itself).
  */
 
-const CACHE_FILES = [COMBO_CHECK.CACHE_FILE, AMAZON_CACHE_FILE, SELLER_HUB_SESSION_FILE, MYNTRA_SESSION_FILE];
+// + the B2B portal robots' saved logins (2026-12-03; only the live server's robots write them)
+const CACHE_FILES = [COMBO_CHECK.CACHE_FILE, AMAZON_CACHE_FILE, SELLER_HUB_SESSION_FILE, MYNTRA_SESSION_FILE, ...Object.values(QC_PORTAL_SESSION_FILE)];
 /** The robots' saved logins, which a laptop can hand to a server (scripts/intransit-session.ts). */
 export const SESSION_FILES: Record<'flipkart' | 'myntra', string> = { flipkart: SELLER_HUB_SESSION_FILE, myntra: MYNTRA_SESSION_FILE };
 const keyOf = (file: string, scope: Scope = writeScope()): string => `intransit:${scope}:${file}`.slice(0, 100);
