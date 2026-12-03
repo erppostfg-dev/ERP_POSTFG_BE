@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { QcPortal } from '../../../constants';
+import { ERROR_CODES, type QcPortal } from '../../../constants';
+import { appError } from '../../../utils/AppError';
 import { FetchDeps, fetchPortals, Ledger, OnPortalAsk } from '../qc/portals/fetch';
 import { LedgerEntry, ledgerKey } from '../qc/portals/ledger';
 import type { PortalJob, PortalJobOutcome, PortalJobResult } from '../qc/portals/types';
@@ -141,7 +142,7 @@ describe('fetchPortals (the B2B build\'s portal step, 2026-12-03)', () => {
   });
 
   it('a busy portal lock or a crashed job: skipped / failed, the build goes on', async () => {
-    const { deps } = setup({ job: async (j) => { throw new Error(j.portal === 'zepto' ? 'INTRANSIT_BUSY qc:portal:zepto' : 'the worker stopped (exit 1)'); } });
+    const { deps } = setup({ job: async (j) => { throw j.portal === 'zepto' ? appError(ERROR_CODES.INTRANSIT_BUSY, 'qc:portal:zepto') : new Error('the worker stopped (exit 1)'); } });
     const res = await fetchPortals(deps);
     expect(res.map((r) => r.status)).toEqual(['skipped', 'skipped', 'failed', 'failed']);
   });

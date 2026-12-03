@@ -1,7 +1,7 @@
 import fsp from 'fs/promises';
 import path from 'path';
 import { env } from '../../../../config/env';
-import { APP_STATE_KEY, QC_GRN_FILES, QC_PORTAL_REPORTS, QC_PORTAL_STATUS, QC_PORTALS, QcPortal, QcPortalReport, QcPortalReportKind, QcPortalStatus } from '../../../../constants';
+import { APP_STATE_KEY, ERROR_CODES, QC_GRN_FILES, QC_PORTAL_REPORTS, QC_PORTAL_STATUS, QC_PORTALS, QcPortal, QcPortalReport, QcPortalReportKind, QcPortalStatus } from '../../../../constants';
 import { readQcFile, tableCsv } from '../files';
 import { mergeIntoHistory, QcWho, saveQcInput, saveRefusedQcInput } from '../store';
 import { claim, claimRefusal, cleanupLedger, decide, grnRange, istTime, LedgerEntry, ledgerKey, readDay, readEntry, updateEntry } from './ledger';
@@ -194,7 +194,8 @@ export const fetchPortals = async (deps: FetchDeps): Promise<PortalReportStatus[
       return await settle(await deps.runJob(portal, makeJob, onAsk(portal)));
     } catch (err) {
       deps.signal.throwIfAborted();
-      const busy = /INTRANSIT_BUSY|busy/i.test(firstLine(err));
+      // the portal's lock is held (withLock: INTRANSIT_BUSY) = another build is on this portal now
+      const busy = (err as { code?: string }).code === ERROR_CODES.INTRANSIT_BUSY;
       for (const r of reports) {
         const rep = QC_PORTAL_REPORTS.find((x) => x.portal === portal && x.report === r.report) as QcPortalReport;
         set(rep, busy ? QC_PORTAL_STATUS.SKIPPED : QC_PORTAL_STATUS.FAILED, { message: busy ? 'another build is fetching from this portal now' : firstLine(err) });
