@@ -177,7 +177,7 @@ export const previewCreates = async (ids: string[]): Promise<{ createEnabled: bo
       const so = (r?.payload.saleOrder ?? null);
       const addr = (so?.addresses as Record<string, string>[] | undefined)?.[0];
       const lines = ((so?.saleOrderItems as { itemSku: string; quantity: number; sellingPrice: number; totalPrice: number }[] | undefined) ?? [])
-        .map((i) => ({ sku: i.itemSku, units: i.quantity, price: i.sellingPrice, value: i.totalPrice }));
+        .map((i) => ({ sku: i.itemSku, units: i.quantity, price: i.sellingPrice, value: Math.round(i.sellingPrice * i.quantity * 100) / 100 }));
       items.push({
         ...base, wouldSend: !problems.length && !!r, problems,
         summary: r && so ? {

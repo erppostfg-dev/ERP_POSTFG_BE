@@ -23,11 +23,20 @@ describe('buildCreateRequest', () => {
     expect(so).not.toHaveProperty('addresses');
     expect(so).not.toHaveProperty('shippingAddress');
     expect(so.saleOrderItems).toEqual([
-      { code: 'MCaf41-1', itemSku: 'MCaf41', quantity: 2, shippingMethodCode: 'STD', sellingPrice: 100.5, totalPrice: 201, facilityCode: 'MUM_WAREHOUSE2' },
-      { code: 'MCaf42-2', itemSku: 'MCaf42', quantity: 1, shippingMethodCode: 'STD', sellingPrice: 50, totalPrice: 50, facilityCode: 'MUM_WAREHOUSE2' },
+      { code: 'MCaf41', itemSku: 'MCaf41', quantity: 2, shippingMethodCode: 'STD', sellingPrice: 100.5, totalPrice: 100.5, facilityCode: 'MUM_WAREHOUSE2' },
+      { code: 'MCaf42', itemSku: 'MCaf42', quantity: 1, shippingMethodCode: 'STD', sellingPrice: 50, totalPrice: 50, facilityCode: 'MUM_WAREHOUSE2' },
     ]);
     expect(r.request).toMatchObject({ facility: 'MUM_WAREHOUSE2', items: 3, value: 251, kind: 'b2b' });
     expect(so).not.toHaveProperty('customerGSTIN');
+  });
+
+  it('2026-12-03: item code = our SKU code, -2 only for a SKU repeated in the order; prices per unit (erp_ins_20261203074)', () => {
+    const r = buildCreateRequest(csv([row({ Quantity: '24', 'Selling Price': '305.32' }), row({ Quantity: '1', 'Selling Price': '305.32' })]), null);
+    expect(r.request!.payload.saleOrder.saleOrderItems).toEqual([
+      expect.objectContaining({ code: 'MCaf41', quantity: 24, sellingPrice: 305.32, totalPrice: 305.32 }),
+      expect.objectContaining({ code: 'MCaf41-2', quantity: 1, sellingPrice: 305.32, totalPrice: 305.32 }),
+    ]);
+    expect(r.request).toMatchObject({ items: 25, value: 7633 });
   });
 
   it('B2B without a customer code: not sent', () => {

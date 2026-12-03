@@ -25,8 +25,12 @@ export const UNIWARE_CREATE = {
   MAX_ATTEMPTS: 3,
   /** Uniware admin (2026-11-11): verification only for website orders + internal transfers; ours stay false. */
   VERIFICATION_REQUIRED: false,
-  /** 2026-12-02: one item per CSV line with its quantity (as Ajay's D2C sale orders, live on prod): <Sale Order Item Code>-<line>. */
-  ITEM_CODE: (sku: string, line: number) => `${sku}-${line}`,
+  /**
+   * Item code = our SKU code (Sale Order Item Code of the CSV), as the D2C sale orders (user 2026-12-03: the -1 / -2 / -3
+   * line suffix of 2 Dec showed in Uniware as 15MCaf177-3). Only a SKU repeated in the same order gets -2, -3 on its
+   * 2nd, 3rd line (Uniware needs one code per item of the order).
+   */
+  ITEM_CODE: (sku: string, nth: number) => (nth > 1 ? `${sku}-${nth}` : sku),
   /** The one address of an address order (bulk from a child warehouse): billing = shipping. */
   ADDRESS_ID: '1',
   /** Address limits of the API. */
