@@ -89,6 +89,7 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
   const items: Record<string, unknown>[] = [];
   let value = 0;
   let units = 0;
+  const codeUses = new Map<string, number>();
   lines.forEach((l, i) => {
     const qty = Number(l.Quantity);
     const price = Number(l['Selling Price']);
@@ -97,17 +98,21 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     if (!Number.isInteger(qty) || qty <= 0) missing.push(`line ${i + 1}: quantity "${l.Quantity}"`);
     if (!Number.isFinite(price) || price < 0) missing.push(`line ${i + 1}: selling price "${l['Selling Price']}"`);
     if (!sku || !Number.isInteger(qty) || qty <= 0 || !Number.isFinite(price)) return;
-    const total = round2(price * qty);
+    const itemCode = l['Sale Order Item Code'] || sku;
+    const nth = (codeUses.get(itemCode) ?? 0) + 1;
+    codeUses.set(itemCode, nth);
+    // Uniware docs: sellingPrice = "Selling price of single item", totalPrice = "Total final price of single item":
+    // BOTH per unit, also with quantity (user 2026-12-03, erp_ins_20261203074: price x qty showed as the unit price).
     items.push({
-      code: UNIWARE_CREATE.ITEM_CODE(l['Sale Order Item Code'] || sku, i + 1),
+      code: UNIWARE_CREATE.ITEM_CODE(itemCode, nth),
       itemSku: sku,
       quantity: qty,
       shippingMethodCode: l['Shipping Method'] || UNIWARE_CSV.SHIPPING_METHOD,
       sellingPrice: price,
-      totalPrice: total,
+      totalPrice: price,
       facilityCode: facility,
     });
-    value += total;
+    value += round2(price * qty);
     units += qty;
   });
   if (missing.length) return { missing };
