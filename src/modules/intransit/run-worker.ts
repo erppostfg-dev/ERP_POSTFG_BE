@@ -13,17 +13,21 @@ import { IntransitSettings } from './context';
 import { BookInput, writeInputsBook } from './inputs-book';
 import { runPipeline } from './pipeline';
 import { QcSettings, runQcPipeline } from './qc/pipeline';
+import { runPortalJob } from './qc/portals/job';
+import type { PortalJob, WorkerAsk } from './qc/portals/types';
 import { frameCsvChunks } from './sources/files';
 import { SellerHubConfig } from './sources/flipkart-seller-hub';
 import { MyntraConfig } from './sources/myntra-partner-portal';
 import { UniwareConfig } from './sources/uniware';
+import { askParent } from './worker-ask';
 import { runStopHooks } from './worker-stop';
 
 /*
  * The child process that does one in-transit job (forked by runs.service.ts), so a ~20 s CPU-heavy report build or
  * an hour-long connector never blocks the API. It gets the job as its first IPC message and answers with
  * { type: 'log', line } messages, then one { type: 'done', result } or { type: 'error', message }, and exits.
- * It never touches the database: the parent records everything.
+ * It never touches the database: the parent records everything (a portal robot ASKS the parent to claim its ledger
+ * row: { type: 'ask' }, answered by { type: 'answer' } - worker-ask.ts, 2026-12-03).
  */
 
 export type WorkerJob =
@@ -38,9 +42,11 @@ export type WorkerJob =
   /** Flipkart scheduled consignments (channel-api/flipkart, 2026-10-30): the same Seller Hub login, one browser job at a time. */
   | { kind: typeof FLIPKART.ROBOT_JOB; seller: SellerHubConfig; cacheDir: string; known: string[] }
   /** Myntra STRs (channel-api/myntra, 2026-11-03): the in-transit Myntra login, the STRs in the email's order. */
-  | { kind: typeof MYNTRA_STR.ROBOT_JOB; myntra: MyntraConfig; cacheDir: string; strs: string[] };
+  | { kind: typeof MYNTRA_STR.ROBOT_JOB; myntra: MyntraConfig; cacheDir: string; strs: string[] }
+  /** A B2B portal robot (2026-12-03, qc/portals): one portal's reports, the saved login in cacheDir. */
+  | PortalJob;
 
-export type WorkerMessage = { type: 'log'; line: string } | { type: 'done'; result: unknown } | { type: 'error'; message: string };
+export type WorkerMessage = { type: 'log'; line: string } | { type: 'done'; result: unknown } | { type: 'error'; message: string } | WorkerAsk;
 
 const send = (msg: WorkerMessage): Promise<void> =>
   new Promise((resolve) => {
@@ -74,6 +80,7 @@ const run = async (job: WorkerJob): Promise<unknown> => {
     return { ...result, comboCheck };
   }
   if (job.kind === 'qc-report') return (await runQcPipeline(job.settings, log)).result;
+  if (job.kind === 'qc-portal') return runPortalJob(job, log, askParent);
   if (job.kind === 'inputs-book') return writeInputsBook(job.inputDir, job.files, job.outFile, log);
   if (job.kind === FLIPKART.ROBOT_JOB) return fetchScheduledConsignments(job.seller, job.cacheDir, job.known, log);
   if (job.kind === MYNTRA_STR.ROBOT_JOB) return fetchMyntraStrs(job.myntra, job.cacheDir, job.strs, log);
