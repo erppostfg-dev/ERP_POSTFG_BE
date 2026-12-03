@@ -39,6 +39,8 @@ interface Meta {
   source: string;
   day?: string | null;
   runId?: string | null;
+  /** why a portal file was refused (_refused/) */
+  problem?: string;
 }
 
 interface Backend {
@@ -188,6 +190,17 @@ export const saveQcInput = async (name: string, day: string, csv: string, who: Q
 };
 
 export const fetchQcFile = (key: string, file: string): Promise<void> => backend().toFile(key, file);
+
+/**
+ * A portal file that failed the column check, kept aside for a person to look at (2026-12-03):
+ * <R>QC Inputs/<FY>/<Month>/<day>/_refused/<stamp>__<name><ext>. Never read as an input (parseInput needs the file's own
+ * folder name in the file name).
+ */
+export const saveRefusedQcInput = async (name: string, day: string, raw: Uint8Array, ext: string, who: QcWho, problem: string): Promise<string> => {
+  const key = `${rootOf(writeScope())}${QC_FOLDER.INPUTS}/${dayPath(day)}/_refused/${newStamp()}__${name}${ext}`;
+  await backend().put(key, Buffer.from(raw), { byId: who.id, byName: who.name, source: 'robot', day, problem: problem.slice(0, 200) });
+  return key;
+};
 
 // ---- GRN history ---------------------------------------------------------------------------------------------------
 

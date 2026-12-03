@@ -45,6 +45,7 @@ import { validateInput } from './catalog';
 import { cachesIn, cachesOut } from './s3/caches';
 import { s3Source } from './s3/inputs';
 import { buildFolderName, monthlyKey, weeklyKey } from './s3/layout';
+import { withLock } from './s3/lock';
 import { touchPeriods } from './s3/periods';
 import {
   isDeleted, jobDir, markJobKept, prepareConnector, publishBuild, scopeOfRun as storeScopeOfRun, snapshotFromStore, storeConnectorFiles, storePepimsFiles, storeRunJson,
@@ -76,6 +77,9 @@ import { logError } from '../../utils/classify-error';
 import { logContext } from '../../utils/log-context';
 import { runJob } from '../../utils/log-call';
 import { buildQc } from './qc/build';
+import { fetchPortals } from './qc/portals/fetch';
+import { robotsAllowed } from './qc/portals/guard';
+import type { PortalJobResult } from './qc/portals/types';
 import type { QcResult } from './qc/pipeline';
 import { publishQcReport, storeQcRunJson } from './qc/store';
 
@@ -509,13 +513,14 @@ export const activeRuns = async (report: 'd2c' | 'qc' = 'd2c'): Promise<RunView[
 // ---- the QC / B2B report (2026-12-02) ---------------------------------------------------------------------------
 
 /** Queue a QC build for `asOf` (default today). Its own lane: it waits for no D2C fetch; one worker at a time still. */
-export const startQcReport = async (who: Requester, opts: { asOf?: unknown } = {}): Promise<RunView> => {
+export const startQcReport = async (who: Requester, opts: { asOf?: unknown; portals?: boolean } = {}): Promise<RunView> => {
   const day = checkDate(opts.asOf);
   const run = await repo().save(repo().create({
     kind: INTRANSIT_RUN_KIND.QC_REPORT,
     status: INTRANSIT_RUN_STATUS.QUEUED,
     asOf: day,
-    options: { byName: who.name, host: env.intransit.hostId, ...runScope(), step: 'queued', progress: null },
+    // portals: false = no portal robots in this build (the Build page's tick box, 2026-12-03); default they run (today only)
+    options: { byName: who.name, host: env.intransit.hostId, ...runScope(), step: 'queued', progress: null, portals: opts.portals !== false },
     createdBy: who.id,
   }));
   enqueue(INTRANSIT_RUN_KIND.QC_REPORT, run.id);
@@ -998,6 +1003,16 @@ const execute = async (id: string): Promise<void> => {
       const result = await buildQc({
         run, dir, log: onLog, setStep, signal,
         worker: async (settings) => (await runInWorker({ kind: 'qc-report', settings }, env.intransit.runTimeoutMs, onLog, signal)) as QcResult,
+        // the portal robots (R2, 2026-12-03): each portal a short worker job holding its portal lock; waits between
+        // jobs hold no worker place
+        portals: options.portals === false ? undefined : (outDir, who) => fetchPortals({
+          runId: id, asOf: run.asOf as string, who, log: onLog, signal, outDir,
+          refused: () => robotsAllowed({ storage: stored, db: AppDataSource.isInitialized }).reason,
+          waiting: workersWaiting,
+          runJob: (portal, makeJob, onAsk) => runSellerHubJob<PortalJobResult>(`qc-${portal}`, makeJob, env.intransit.qcRobots.timeoutMin * 60_000, onLog, {
+            signal, onAsk, wrap: (go) => withLock(`qc:portal:${portal}`, go, 0),
+          }),
+        }),
       });
       commit();
       let reportPath = relReportPath(result.reportPath);
@@ -1015,7 +1030,7 @@ const execute = async (id: string): Promise<void> => {
         summary: result.channels as unknown as QueryDeepPartialEntity<IntransitRun>['summary'],
         sheetRows: result.sheetRows,
         reportPath,
-        result: { channels: result.channels, inputsUsed: result.inputsUsed, mails: result.mails, warnings: result.warnings } as unknown as QueryDeepPartialEntity<IntransitRun>['result'],
+        result: { channels: result.channels, inputsUsed: result.inputsUsed, mails: result.mails, portals: result.portals, warnings: result.warnings } as unknown as QueryDeepPartialEntity<IntransitRun>['result'],
       });
     } else if (run.kind === INTRANSIT_RUN_KIND.REPORT) {
       // S3: the build works in a temporary folder (emptied at the end), its files then kept in S3
