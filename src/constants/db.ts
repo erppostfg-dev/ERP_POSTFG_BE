@@ -159,8 +159,10 @@ export const TABLES = {
    */
   OPW_CHANNEL_RULES: 'opw_channel_rules',
   OPW_WAREHOUSES: 'opw_warehouses',
+  OPW_RATE_CITIES: 'opw_rate_cities',
   OPW_LANES: 'opw_lanes',
-  OPW_CITY_ZONES: 'opw_city_zones',
+  OPW_PINCODE_RATE_CITIES: 'opw_pincode_rate_cities',
+  OPW_CITY_RATE_CITIES: 'opw_city_rate_cities',
   OPW_SKU_PACKS: 'opw_sku_packs',
   OPW_CHANGE_LOGS: 'opw_change_logs',
 } as const;
