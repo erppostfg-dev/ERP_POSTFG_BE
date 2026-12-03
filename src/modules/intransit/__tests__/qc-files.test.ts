@@ -51,6 +51,11 @@ describe('mergeGrn', () => {
     const m = mergeGrn('Blinkit_GRN.csv', h, [['po_number', 'Item Code', 'Quantity - GRN'], ['P1', 'I1', '7']], '2026-12-01');
     expect(m.slice(1)).toEqual([['P2', 'I1', '1', '2026-11-20'], ['P1', 'I1', '7', '2026-12-01']]);
   });
+  it('Purplle: a PO with two invoices keeps the invoice the new file leaves out (PO + DID INV, 2026-12-03)', () => {
+    const h = [['PO NUMBER', 'DID INV', 'GRN QUANTITY (SUM)', R], ['P1', 'M1', '5', '2026-11-05'], ['P1', 'M2', '3', '2026-11-20']];
+    const m = mergeGrn('Purplle_GRN.csv', h, [['PO NUMBER', 'DID INV', 'GRN QUANTITY (SUM)'], ['P1', 'M2', '4']], '2026-12-03');
+    expect(m.slice(1)).toEqual([['P1', 'M1', '5', '2026-11-05'], ['P1', 'M2', '4', '2026-12-03']]);
+  });
   it('new columns are added; rows that came in more than 95 days ago go', () => {
     const h = [['PO Number', 'GRN Number', 'GRN Qty', R], ['N1', 'G1', '1', '2026-08-20'], ['N2', 'G1', '2', '2026-09-10']];
     const m = mergeGrn('Nykaa_GRN.csv', h, [['PO Number', 'GRN Number', 'GRN Qty', 'GRN Status'], ['N3', 'G9', '3', 'Confirmed']], '2026-12-02');

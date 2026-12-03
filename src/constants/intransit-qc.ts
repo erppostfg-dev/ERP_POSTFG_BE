@@ -90,7 +90,7 @@ export const QC_GRN_GROUP: Readonly<Record<string, readonly string[]>> = {
   'Blinkit_GRN.csv': ['po_number'],
   'Instamart_GRN.csv': ['POCODE'],
   'Nykaa_GRN.csv': ['PO Number', 'GRN Number'],
-  'Purplle_GRN.csv': ['PO NUMBER'],
+  'Purplle_GRN.csv': ['PO NUMBER', 'DID INV'], // one row per invoice of a PO (2026-12-03)
   'BigBasket_GRN.csv': ['PO No', 'GRN No'],
 };
 export const QC_GRN_KEEP_DAYS = 95;
