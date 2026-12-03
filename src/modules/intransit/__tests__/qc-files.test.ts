@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { QC_GRN_RECEIVED_COLUMN } from '../../../constants';
-import { mergeGrn, readQcFile } from '../qc/files';
+import { mergeGrn, readQcFile, rowsReceivedBy } from '../qc/files';
 import { textXlsx } from '../sources/files';
 
 /*
@@ -51,6 +51,11 @@ describe('mergeGrn', () => {
     const m = mergeGrn('Blinkit_GRN.csv', h, [['po_number', 'Item Code', 'Quantity - GRN'], ['P1', 'I1', '7']], '2026-12-01');
     expect(m.slice(1)).toEqual([['P2', 'I1', '1', '2026-11-20'], ['P1', 'I1', '7', '2026-12-01']]);
   });
+  it('Purplle: a PO with two invoices keeps the invoice the new file leaves out (PO + DID INV, 2026-12-03)', () => {
+    const h = [['PO NUMBER', 'DID INV', 'GRN QUANTITY (SUM)', R], ['P1', 'M1', '5', '2026-11-05'], ['P1', 'M2', '3', '2026-11-20']];
+    const m = mergeGrn('Purplle_GRN.csv', h, [['PO NUMBER', 'DID INV', 'GRN QUANTITY (SUM)'], ['P1', 'M2', '4']], '2026-12-03');
+    expect(m.slice(1)).toEqual([['P1', 'M1', '5', '2026-11-05'], ['P1', 'M2', '4', '2026-12-03']]);
+  });
   it('new columns are added; rows that came in more than 95 days ago go', () => {
     const h = [['PO Number', 'GRN Number', 'GRN Qty', R], ['N1', 'G1', '1', '2026-08-20'], ['N2', 'G1', '2', '2026-09-10']];
     const m = mergeGrn('Nykaa_GRN.csv', h, [['PO Number', 'GRN Number', 'GRN Qty', 'GRN Status'], ['N3', 'G9', '3', 'Confirmed']], '2026-12-02');
@@ -59,5 +64,17 @@ describe('mergeGrn', () => {
       ['N2', 'G1', '2', '', '2026-09-10'],
       ['N3', 'G9', '3', 'Confirmed', '2026-12-02'],
     ]);
+  });
+});
+
+describe('rowsReceivedBy (a past day when the GRN history began later, 2026-12-02)', () => {
+  it('keeps the header and only the rows received on or before the day', () => {
+    const rows = [['po_number', QC_GRN_RECEIVED_COLUMN], ['A', '2026-11-28'], ['B', '2026-12-01'], ['C', '2026-12-02'], ['D', '']];
+    expect(rowsReceivedBy(rows, '2026-12-01')).toEqual([['po_number', QC_GRN_RECEIVED_COLUMN], ['A', '2026-11-28'], ['B', '2026-12-01']]);
+  });
+
+  it('a file without the received column is used as it is', () => {
+    const rows = [['po_number'], ['A']];
+    expect(rowsReceivedBy(rows, '2026-12-01')).toBe(rows);
   });
 });

@@ -105,6 +105,8 @@ export const ERRORS = {
   BULK_PAYMENT_NO_PROOF: define(409, (po: string) => `${po} has no new proof of payment to check: verify / refuse needs an uploaded proof`),
   BULK_DOCUMENT_NOT_FOUND: define(404, (id: string) => `Document ${id} not found on this order`),
   BULK_CUSTOMER_NOT_FOUND: define(404, (id: string) => `Saved customer ${id} not found`),
+  /** 2026-12-02 (user: "no duplicate customer codes"): one Uniware customer code per saved delivery address. */
+  BULK_CUSTOMER_CODE_DIFFERS: define(409, (code: string) => `This delivery address already has the Uniware customer code ${code}: use it, or confirm to save the new code for this address instead`),
   BULK_NOT_SETTINGS_ADMIN: define(403, () => 'Only an admin can change the Bulk Orders settings'),
   BULK_ORDER_NOT_APPROVED: define(409, (po: string, status: string) => `${po} is ${status.replace(/_/g, ' ')}: only an approved or submitted order can be processed (reload it)`),
   /** v2 1c (2026-11-23): edit / cancel only while pending approval or submitted (before the sale order). */

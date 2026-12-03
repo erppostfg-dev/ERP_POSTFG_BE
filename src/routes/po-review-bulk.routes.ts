@@ -1,8 +1,11 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { ACCESS_LEVEL, BULK_DOCS, BULK_ORDERS_TEAM, PAGE } from '../constants';
+import { ACCESS_LEVEL, BULK_BODY, BULK_DOCS, BULK_ORDERS_TEAM, ERROR_CODES, PAGE } from '../constants';
+import { env } from '../config/env';
+import { appError } from '../utils/AppError';
+import { queueCreates } from '../modules/uniware-create/create.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
-import { teamBulkOrder, teamBulkOrders } from '../modules/bulk-orders/bulk-orders.service';
+import { bulkSaleUploads, teamBulkOrder, teamBulkOrders } from '../modules/bulk-orders/bulk-orders.service';
 import { bulkOrderStock } from '../modules/bulk-orders/bulk-stock.service';
 import { teamOpenBulkDocument, teamSetBulkPayment, teamUploadBulkDocument } from '../modules/bulk-orders/bulk-documents.service';
 import { bulkProcessOptions, hideBulkCustomer, processBulkOrder } from '../modules/bulk-orders/bulk-process.service';
@@ -20,6 +23,9 @@ import { sendDocument } from './bulk-documents.send';
  *   GET /po-review/bulk-orders/:id/process-options                 warehouses + matching saved customers (EDITOR; 3b)
  *   POST /po-review/bulk-orders/:id/process                        { facilityCode, uniwareChannel, customerCode } ->
  *                                                                  sale order (EDITOR; 2026-11-12, bulk-process.service)
+ *                                                                  + createInUniware: true (2026-12-03) -> the sale order(s)
+ *                                                                  also queued for Create in Uniware at once (409
+ *                                                                  UNIWARE_CREATE_OFF before anything is made when OFF)
  *   POST /po-review/bulk-orders/:id/payment                        { action: verify | refuse | not_needed, note? } (PO review
  *                                                                  VIEWER + special permission "Bulk Orders: verify payments":
  *                                                                  admin / developer, or a role it is on for; 2026-11-13)
@@ -80,7 +86,15 @@ router.get(BULK_ORDERS_TEAM.ROUTES.PROCESS_OPTIONS, ...editor, async (req, res, 
 router.post(BULK_ORDERS_TEAM.ROUTES.PROCESS, ...editor, async (req, res, next) => {
   try {
     const u = req.auth!.user;
-    res.json({ data: await processBulkOrder({ id: u.id, email: u.email }, String(req.params.id), (req.body ?? {}) as Record<string, unknown>) });
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    // 2026-12-03 (user): "create the sale order from Bulk Orders": straight to Uniware too, no Processed-tab step
+    const toUniware = body[BULK_BODY.CREATE_IN_UNIWARE] === true;
+    if (toUniware && !env.uniwareCreate.enabled) throw appError(ERROR_CODES.UNIWARE_CREATE_OFF);
+    const done = await processBulkOrder({ id: u.id, email: u.email }, String(req.params.id), body);
+    if (!toUniware) return void res.json({ data: done });
+    const sales = await bulkSaleUploads({ id: done.id, uploadId: null });
+    const queue = await queueCreates(sales.map((s) => s.uploadId), { id: u.id, email: u.email });
+    res.json({ data: { ...(await teamBulkOrder(String(req.params.id))), uniwareQueue: queue } });
   } catch (err) {
     next(err);
   }

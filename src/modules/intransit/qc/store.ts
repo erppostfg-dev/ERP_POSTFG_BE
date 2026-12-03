@@ -39,6 +39,8 @@ interface Meta {
   source: string;
   day?: string | null;
   runId?: string | null;
+  /** why a portal file was refused (_refused/) */
+  problem?: string;
 }
 
 interface Backend {
@@ -189,6 +191,17 @@ export const saveQcInput = async (name: string, day: string, csv: string, who: Q
 
 export const fetchQcFile = (key: string, file: string): Promise<void> => backend().toFile(key, file);
 
+/**
+ * A portal file that failed the column check, kept aside for a person to look at (2026-12-03):
+ * <R>QC Inputs/<FY>/<Month>/<day>/_refused/<stamp>__<name><ext>. Never read as an input (parseInput needs the file's own
+ * folder name in the file name).
+ */
+export const saveRefusedQcInput = async (name: string, day: string, raw: Uint8Array, ext: string, who: QcWho, problem: string): Promise<string> => {
+  const key = `${rootOf(writeScope())}${QC_FOLDER.INPUTS}/${dayPath(day)}/_refused/${newStamp()}__${name}${ext}`;
+  await backend().put(key, Buffer.from(raw), { byId: who.id, byName: who.name, source: 'robot', day, problem: problem.slice(0, 200) });
+  return key;
+};
+
 // ---- GRN history ---------------------------------------------------------------------------------------------------
 
 export interface GrnState {
@@ -219,6 +232,24 @@ export const grnHistory = async (name: string, until?: Date): Promise<GrnHistory
     return { key: dated[0].k, at: dated[0].at.toISOString(), state };
   }
   return null;
+};
+
+const endOfIstDay = (day: string): Date => new Date(Date.parse(`${day}T00:00:00Z`) + DAY_MS - 330 * 60_000 - 1);
+
+/**
+ * The history a build / the page uses for `day`: today the newest; a past day the newest version saved by the end of
+ * that day, else (the history began later, 2026-12-02) the newest with only the rows received by that day - `cutTo`
+ * names the day to cut it to (rowsReceivedBy).
+ */
+export const grnHistoryOf = async (name: string, day: string, today: string): Promise<(GrnHistory & { cutTo: string | null }) | null> => {
+  if (day === today) {
+    const h = await grnHistory(name);
+    return h ? { ...h, cutTo: null } : null;
+  }
+  const asOf = await grnHistory(name, endOfIstDay(day));
+  if (asOf) return { ...asOf, cutTo: null };
+  const newest = await grnHistory(name);
+  return newest ? { ...newest, cutTo: day } : null;
 };
 
 /** The rows of a history version (header first). */

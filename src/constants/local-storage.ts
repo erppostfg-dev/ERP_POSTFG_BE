@@ -49,4 +49,6 @@ export const APP_STATE_KEY = {
   FLIPKART_ROBOT_SCHEDULE: 'channel-pull:flipkart:schedule',
   /** The last Bulk Consignment File the robot read: { savedAt, headers by consignment id } (Manual Upload's warehouse). */
   FLIPKART_BULK: 'channel-pull:flipkart:bulk',
+  /** B2B portal robots (2026-12-03): one row per report per IST day, qc:req:<portal>:<report>:<day> - requested once. */
+  QC_REQUESTS: 'qc:req',
 } as const;

@@ -95,3 +95,10 @@ export const mergeGrn = (name: string, history: string[][] | null, incoming: str
   const cut = addDays(day, -keepDays);
   return [header, ...[...kept, ...fresh].filter((r) => (r[r.length - 1] || day) >= cut)];
 };
+
+/** A history cut to the rows received on or before `day` (header kept): a past day's build when the history began later. */
+export const rowsReceivedBy = (rows: string[][], day: string): string[][] => {
+  const at = (rows[0] ?? []).indexOf(QC_GRN_RECEIVED_COLUMN);
+  if (at < 0) return rows;
+  return [rows[0], ...rows.slice(1).filter((r) => String(r[at] ?? '') !== '' && String(r[at]) <= day)];
+};

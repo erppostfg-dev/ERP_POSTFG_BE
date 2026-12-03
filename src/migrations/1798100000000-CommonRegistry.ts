@@ -123,8 +123,8 @@ const hasColumn = async (q: QueryRunner, table: string, column: string): Promise
 const hasIndex = async (q: QueryRunner, table: string, index: string): Promise<boolean> =>
     ((await q.query('SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?', [table, index])) as unknown[]).length > 0;
 
-export class CommonRegistry1798000000000 implements MigrationInterface {
-    name = 'CommonRegistry1798000000000'
+export class CommonRegistry1798100000000 implements MigrationInterface {
+    name = 'CommonRegistry1798100000000'
 
     public async up(queryRunner: QueryRunner): Promise<void> {
         for (const sql of CREATE_COMMON) await queryRunner.query(sql);
