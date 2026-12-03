@@ -50,5 +50,3 @@ export * from './sale-order-code-counter.entity';
 export * from './shipment-log.entity';
 export * from './team-access.entities';
 export * from './auth.entities';
-export * from './common.entities';
-export * from './uniware-sku-sync-run.entity';

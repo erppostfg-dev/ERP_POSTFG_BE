@@ -21,7 +21,6 @@ import { AppDataSource } from '../config/data-source';
 import { CHANNEL_MASTER_IDS, IST_OFFSET_MS, MASTER_LOG_ACTION, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, MasterLogType, TABLES } from '../constants';
 import { ActivityLog, User } from '../entities';
 import { insertMany } from '../modules/intransit/masters-db';
-import { ensureCommonSku } from '../modules/common/registry';
 import { logMasterChanges } from '../modules/masters/master-log';
 import { csvRecords } from '../utils/csv';
 
@@ -196,18 +195,7 @@ const main = async () => {
     await m.query(`DELETE FROM ${TABLES.DETAILS_CHANNELS}`);
     await m.query(`DELETE FROM ${TABLES.MASTER_CHANNELS}`);
     await insertMany(m, TABLES.MASTER_CHANNELS, pc.cols, pc.values);
-    // shared registry first (2026-12-02, Release A): each new code's common_skus id, in this transaction (a file that
-    // brings its own common_sku_id column has it replaced)
-    const codeAt = ps.cols.indexOf('pep_code');
-    const nameAt = ps.cols.indexOf('product_name');
-    const ownAt = ps.cols.indexOf('common_sku_id');
-    const skuCols = ownAt >= 0 ? ps.cols : [...ps.cols, 'common_sku_id'];
-    const skuValues: (string | number | null)[][] = [];
-    for (const v of ps.values) {
-      const id = await ensureCommonSku(m, String(v[codeAt] ?? ''), { productName: nameAt >= 0 ? v[nameAt] : null });
-      skuValues.push(ownAt >= 0 ? v.map((x, i) => (i === ownAt ? id : x)) : [...v, id]);
-    }
-    await insertMany(m, TABLES.MASTER_SKUS, skuCols, skuValues);
+    await insertMany(m, TABLES.MASTER_SKUS, ps.cols, ps.values);
     await insertMany(m, TABLES.DETAILS_CHANNELS, pl.cols, pl.values);
     await insertMany(m, TABLES.MASTER_CHANNEL_SKUS, pcs.cols, pcs.values);
     const n = async (t: string) => Number(((await m.query(`SELECT COUNT(*) n FROM \`${t}\``)) as { n: string }[])[0].n);

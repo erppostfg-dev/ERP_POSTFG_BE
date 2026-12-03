@@ -166,26 +166,8 @@ export const pepimsCleanName = (v: string | null | undefined): string | null => 
 export const DEV_COPY = {
   /** app_state key: the last dev shipment_logs id copied (History rows get new ids, so a re-run copies only newer ones). */
   STATE_KEY: 'dev-copy:state',
-  /**
-   * Masters copied from dev: NONE since 2026-12-02 (owner, shared registry Release A: masters are edited in prod now; was
-   * master_facilities, master_channels, master_skus, master_channel_skus, master_sku_components, details_channels,
-   * upserted by id). margin_change_requests and master_change_logs (they hold dev row ids) are no longer copied either.
-   * Every copied row that points at a master is re-pointed BY CODE (REMAP below).
-   */
-  MASTER_TABLES: [] as readonly string[],
-  /**
-   * How a dev id that points at a master finds prod's row (2026-12-02): facility by master_facilities.code (exact, case
-   * counts), location by its channel + channel_location_code, channel by master_channels.slug, transporter by
-   * master_courier_partners.code, transfer route by its facility + location + Uniware channel. A row whose reference has
-   * no prod row is NOT copied and is listed in the report (table, dev id, column, dev value).
-   */
-  REMAP: {
-    PO_FACILITY: 'facilityId', PO_LOCATION: 'locationId', PO_CHANNEL: 'channel', PO_ROUTE: 'transferRouteId',
-    PO_TRANSPORTERS: ['firstTransporterId', 'secondTransporterId', 'thirdTransporterId'] as readonly string[],
-    USER_FACILITY: 'facility_id', UPLOAD_CHANNEL: 'channel', PO_UID: 'po_uid',
-  },
-  /** Report entries kept per list (the counts stay exact). */
-  REPORT_MAX: 500,
+  /** Masters the masters team edits on dev: upserted by id (prod's are a copy of dev's with the same ids). */
+  MASTER_TABLES: ['master_facilities', 'master_channels', 'master_skus', 'master_channel_skus', 'master_sku_components', 'details_channels'] as readonly string[],
   BULK_TABLES: ['bulk_locations', 'bulk_type_settings', 'bulk_customers', 'bulk_orders', 'bulk_order_lines', 'bulk_order_events', 'bulk_order_documents'] as readonly string[],
   FEEDBACK_TABLES: ['feedback_items', 'feedback_members', 'feedback_comments', 'feedback_images', 'feedback_notifications', 'notices', 'notice_seen'] as readonly string[],
   /**
@@ -194,8 +176,8 @@ export const DEV_COPY = {
    * is read whole (dev is small) but a row is written only when missing / different in prod.
    */
   SINCE_COLUMN: {
-    po_uploads: 'updated_at', po_review_submissions: 'updated_at', feedback_items: 'updated_at',
-    po_issue_actions: 'created_at', bulk_order_events: 'created_at', feedback_comments: 'created_at', feedback_notifications: 'created_at',
+    po_uploads: 'updated_at', po_review_submissions: 'updated_at', feedback_items: 'updated_at', master_facilities: 'updated_at', master_sku_components: 'updated_at',
+    po_issue_actions: 'created_at', master_change_logs: 'created_at', bulk_order_events: 'created_at', feedback_comments: 'created_at', feedback_notifications: 'created_at',
   } as Readonly<Record<string, string>>,
   /** Minutes before the last run's start still read again (rows written while it ran). */
   OVERLAP_MINUTES: 10,

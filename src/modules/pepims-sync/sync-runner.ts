@@ -32,11 +32,11 @@ const LABEL: Record<DataSyncJob, string> = { pepims: 'Sync from PEPIMS', devCopy
 let running: DataSyncJob | null = null;
 let timer: NodeJS.Timeout | null = null;
 
-export const readKey = async <T>(key: string): Promise<Partial<T>> => {
+const readKey = async <T>(key: string): Promise<Partial<T>> => {
   const [row] = await AppDataSource.query<{ value: unknown }[]>(`SELECT value FROM ${TABLES.APP_STATE} WHERE state_key = ?`, [key]);
   return (row ? (typeof row.value === 'string' ? JSON.parse(row.value) : row.value) : {}) as Partial<T>;
 };
-export const saveKey = (key: string, v: unknown) => AppDataSource.query(
+const saveKey = (key: string, v: unknown) => AppDataSource.query(
   `INSERT INTO ${TABLES.APP_STATE} (state_key, value, updated_at) VALUES (?, CAST(? AS JSON), ?) ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)`,
   [key, JSON.stringify(v), new Date()],
 );
@@ -44,9 +44,6 @@ const readRun = async (job: DataSyncJob): Promise<DataSyncRun> => {
   const v = await readKey<DataSyncRun>(DATA_SYNC.RUN_KEY[job]);
   return { startedAt: v.startedAt ?? null, finishedAt: v.finishedAt ?? null, by: v.by ?? null, ok: v.ok ?? null, error: v.error ?? null, summary: v.summary ?? null };
 };
-
-/** The data sync job running on this server now, if any (the Uniware SKU sync waits for it, 2026-12-02). */
-export const dataSyncRunning = (): DataSyncJob | null => running;
 
 /** The app's own database and whether the jobs may write into it. */
 const where = () => {
@@ -61,15 +58,10 @@ const work: Record<DataSyncJob, () => Promise<Record<string, number>>> = {
   },
   devCopy: async () => {
     const r = await runDevCopy({ apply: true });
-    // rows not copied because prod lacks a master they point at, and lines whose SKU prod lacks (2026-12-02): in the log
-    if (r.skippedCount) log.warn(LOG_SOURCE.APP, `[data-sync] Copy from dev: ${r.skippedCount} row(s) not copied, a master missing in prod`, { skipped: r.skipped.slice(0, 50) });
-    if (r.unknownSkuLineCount) log.warn(LOG_SOURCE.APP, `[data-sync] Copy from dev: ${r.unknownSkuLineCount} PO line(s) copied with a SKU prod's master lacks`, { lines: r.unknownSkuLines.slice(0, 50) });
-    if (r.registryConflicts.length) log.warn(LOG_SOURCE.APP, `[data-sync] Copy from dev: ${r.registryConflicts.length} added person(s) not linked in the registry`, { conflicts: r.registryConflicts });
     return {
       posLinked: r.posLinked, posAdded: r.posAdded, posUpdated: r.posUpdated, linesAdded: r.linesAdded, usersAdded: r.usersAdded.length,
       history: r.tables[TABLES.SHIPMENT_LOGS] ?? 0, uploads: r.tables[TABLES.PO_UPLOADS] ?? 0,
       rowsWritten: Object.values(r.tables).reduce((n, v) => n + v, 0), prodOwnKept: Object.values(r.prodOwnKept).reduce((n, v) => n + v, 0),
-      skipped: r.skippedCount, unknownSkuLines: r.unknownSkuLineCount, registryConflicts: r.registryConflicts.length,
     };
   },
 };

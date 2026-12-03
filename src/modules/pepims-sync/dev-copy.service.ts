@@ -1,9 +1,7 @@
 import { QueryRunner } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
-import { DEV_COPY, ERROR_CODES, PO_IMPORTED_FROM, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES } from '../../constants';
-import { AppError } from '../../utils/AppError';
-import { registerAppUser } from '../common/registry';
+import { DEV_COPY, PO_IMPORTED_FROM, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES } from '../../constants';
 import { textOf } from './mapping';
 
 /*
@@ -11,12 +9,9 @@ import { textOf } from './mapping';
  * everything"). Runs on the TARGET connection (the app's database = prod) and READS the dev database on the same server
  * (DEV_COPY.SOURCE_DB). Never deletes, never changes dev. One transaction for everything; a dry run = the same work,
  * rolled back at the end (exact counts, nothing kept).
- *   1. users of dev missing in prod (by email) + their roles / warehouses / page overrides; every user id re-pointed;
- *      each added person is registered in the shared registry (2026-12-02, modules/common/registry.ts).
- *   2. masters: NOT copied since 2026-12-02 (owner, shared registry Release A: masters are edited in prod; DEV_COPY
- *      .MASTER_TABLES is empty, margin requests and the masters change log are no longer copied). Instead every copied
- *      row that points at a master is re-pointed to prod's row BY CODE (DEV_COPY.REMAP); a row whose master has no prod
- *      row is skipped and listed in the report (never a failed night); PO lines whose SKU prod lacks are copied and listed.
+ *   1. users of dev missing in prod (by email) + their roles / warehouses / page overrides; every user id re-pointed.
+ *   2. masters edited on dev (channels, SKUs, channel SKUs, locations, warehouses, combos, margin requests, change log):
+ *      upserted by id (prod's masters are a copy of dev's with the same ids; nothing deleted).
  *   (2026-11-17, user: "run it every night until I say; ONE WAY, dev -> prod, never prod -> dev") a re-run also brings
  *   what CHANGED on dev since: dev's own rows are upserted (an upload approved on dev = approved on prod), a dev-only PO
  *   takes dev's values again; a PO PEPIMS also has keeps PEPIMS's values (the PEPIMS sync owns them; dev's edits arrive
@@ -48,102 +43,7 @@ export interface DevCopyReport {
   uniwareStatusFilled: number;
   /** table -> dev rows NOT written because prod has its own row with that key (another created time). */
   prodOwnKept: Record<string, number>;
-  /** Rows NOT copied because a master they point at has no prod row (first DEV_COPY.REPORT_MAX; skippedCount is exact). */
-  skipped: SkippedRow[];
-  skippedCount: number;
-  /** PO lines copied whose SKU code prod's master_skus lacks (first DEV_COPY.REPORT_MAX; the count is exact). */
-  unknownSkuLines: { devPoUid: string; devLineId: string; skuCode: string }[];
-  unknownSkuLineCount: number;
-  /** Added people the registry could not link (COMMON_USER_MAP_CONFLICT): the user row is copied, the link is not. */
-  registryConflicts: string[];
 }
-
-export interface SkippedRow {
-  table: string;
-  devId: string;
-  column: string;
-  devValue: string;
-}
-
-/** A dev value that has no prod row (the row is skipped). */
-const UNMAPPED = Symbol('unmapped');
-type Remap = (v: unknown) => unknown;
-type Query = <T>(sql: string, p?: unknown[]) => Promise<T>;
-
-/**
- * dev id -> prod value of every master a copied row can point at, BY CODE (2026-12-02, DEV_COPY.REMAP). null / empty
- * stays as it is; a value with no prod row gives UNMAPPED.
- */
-const masterRemaps = async (q: Query, src: string) => {
-  type F = { id: number; code: string };
-  const facilityProd = new Map((await q<F[]>(`SELECT id, code FROM ${TABLES.MASTER_FACILITIES}`)).map((f) => [f.code, Number(f.id)]));
-  // exact code (utf8mb4_bin: MUM_WAREHOUSE2 and MUM_Warehouse2 are two warehouses); JS compares exactly
-  const facility = new Map<number, number>();
-  for (const f of await q<F[]>(`SELECT id, code FROM \`${src}\`.${TABLES.MASTER_FACILITIES}`)) {
-    const hit = facilityProd.get(f.code);
-    if (hit !== undefined) facility.set(Number(f.id), hit);
-  }
-
-  type C = { slug: string; display_name: string };
-  const channelProd = await q<C[]>(`SELECT slug, display_name FROM ${TABLES.MASTER_CHANNELS}`);
-  const prodBySlug = new Map(channelProd.map((c) => [c.slug.toLowerCase(), c.display_name]));
-  const prodNames = new Set(channelProd.map((c) => c.display_name));
-  // a PO's / upload's "channel" holds the display name (FK to master_channels.display_name): dev name -> its slug -> prod's name
-  const channel = new Map<string, string>();
-  for (const c of await q<C[]>(`SELECT slug, display_name FROM \`${src}\`.${TABLES.MASTER_CHANNELS}`)) {
-    const name = prodBySlug.get(c.slug.toLowerCase()) ?? (prodNames.has(c.display_name) ? c.display_name : undefined);
-    if (name) channel.set(c.display_name.toLowerCase(), name);
-  }
-
-  type L = { id: string; channel_name: string; channel_location_code: string | null; is_active: number | boolean | null };
-  const locKey = (ch: string, code: string | null) => `${ch.toLowerCase()}|${(code ?? '').trim().toLowerCase()}`;
-  const locProd = new Map<string, L[]>();
-  for (const l of await q<L[]>(`SELECT id, channel_name, channel_location_code, is_active FROM ${TABLES.DETAILS_CHANNELS} ORDER BY id`)) {
-    if (!l.channel_location_code?.trim()) continue;
-    const k = locKey(l.channel_name, l.channel_location_code);
-    locProd.set(k, [...(locProd.get(k) ?? []), l]);
-  }
-  const location = new Map<string, string>();
-  for (const l of await q<L[]>(`SELECT id, channel_name, channel_location_code, is_active FROM \`${src}\`.${TABLES.DETAILS_CHANNELS}`)) {
-    const ch = channel.get(l.channel_name.toLowerCase());
-    if (!ch || !l.channel_location_code?.trim()) continue;
-    // several prod rows with that channel + code: the active one first, then the oldest
-    const hits = locProd.get(locKey(ch, l.channel_location_code)) ?? [];
-    const hit = hits.find((x) => Number(x.is_active) === 1) ?? hits[0];
-    if (hit) location.set(String(l.id), String(hit.id));
-  }
-
-  const transporterProd = new Map((await q<F[]>(`SELECT id, code FROM ${TABLES.MASTER_COURIER_PARTNERS}`)).map((t) => [t.code.trim().toLowerCase(), Number(t.id)]));
-  const transporter = new Map<number, number>();
-  for (const t of await q<F[]>(`SELECT id, code FROM \`${src}\`.${TABLES.MASTER_COURIER_PARTNERS}`)) {
-    const hit = transporterProd.get(t.code.trim().toLowerCase());
-    if (hit !== undefined) transporter.set(Number(t.id), hit);
-  }
-
-  type Rt = { id: number; dispatch_facility_id: number; location_id: string; uniware_channel_code: string };
-  const routeKey = (f: unknown, l: unknown, c: string) => `${textOf(f)}|${textOf(l)}|${c.trim().toLowerCase()}`;
-  const routeProd = new Map((await q<Rt[]>(`SELECT id, dispatch_facility_id, location_id, uniware_channel_code FROM ${TABLES.D2C_TRANSFER_ROUTES}`))
-    .map((r) => [routeKey(r.dispatch_facility_id, r.location_id, r.uniware_channel_code), Number(r.id)]));
-  const route = new Map<number, number>();
-  for (const r of await q<Rt[]>(`SELECT id, dispatch_facility_id, location_id, uniware_channel_code FROM \`${src}\`.${TABLES.D2C_TRANSFER_ROUTES}`)) {
-    const f = facility.get(Number(r.dispatch_facility_id));
-    const l = location.get(String(r.location_id));
-    const hit = f !== undefined && l !== undefined ? routeProd.get(routeKey(f, l, r.uniware_channel_code)) : undefined;
-    if (hit !== undefined) route.set(Number(r.id), hit);
-  }
-
-  const by = <K>(map: Map<K, unknown>, key: (v: unknown) => K): Remap => (v) => {
-    if (v === null || v === undefined || v === '') return v;
-    return map.has(key(v)) ? map.get(key(v)) : UNMAPPED;
-  };
-  return {
-    facility: by(facility, (v) => Number(v)),
-    channel: by(channel, (v) => textOf(v).toLowerCase()),
-    location: by(location, (v) => textOf(v)),
-    transporter: by(transporter, (v) => Number(v)),
-    route: by(route, (v) => Number(v)),
-  };
-};
 
 /** One value as text, for "did it change" (dates, JSON, numbers read the same way from both databases). */
 const same = (v: unknown): string => {
@@ -176,12 +76,7 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
   const src = env.pepimsSync.devCopySourceDb;
   const report: DevCopyReport = {
     apply: o.apply, source: src, target: String(AppDataSource.options.database), tables: {}, usersAdded: [], posLinked: 0, posAdded: 0, posUpdated: 0,
-    posSkippedTransfers: 0, linesAdded: 0, saleCodeNotes: 0, uniwareStatusFilled: 0, prodOwnKept: {}, skipped: [], skippedCount: 0,
-    unknownSkuLines: [], unknownSkuLineCount: 0, registryConflicts: [],
-  };
-  const skip = (table: string, devId: unknown, column: string, devValue: unknown) => {
-    report.skippedCount++;
-    if (report.skipped.length < DEV_COPY.REPORT_MAX) report.skipped.push({ table, devId: textOf(devId), column, devValue: textOf(devValue) });
+    posSkippedTransfers: 0, linesAdded: 0, saleCodeNotes: 0, uniwareStatusFilled: 0, prodOwnKept: {},
   };
   if (report.target === src) throw new Error(`source and target are the same database (${src})`);
   const qr = AppDataSource.createQueryRunner();
@@ -207,13 +102,6 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
       userMap.set(Number(u.id), Number(res.insertId));
       addedDev.add(Number(u.id));
       report.usersAdded.push(String(u.email));
-      // shared registry (2026-12-02): the added person + the link to prod's new users row; a conflict is reported, not fatal
-      try {
-        await registerAppUser(qr.manager, Number(res.insertId), textOf(u.email), textOf(u.name));
-      } catch (e) {
-        if (!(e instanceof AppError && e.code === ERROR_CODES.COMMON_USER_MAP_CONFLICT)) throw e;
-        report.registryConflicts.push(e.message);
-      }
     }
     const user = (v: unknown) => (v === null || v === undefined ? null : userMap.get(Number(v)) ?? null);
 
@@ -230,47 +118,20 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
     // re-pointed first. Prod's rows are read only for the keys read from dev (never a whole prod table).
     const poMap = new Map<string, string>();
     const lineMap = new Map<string, string>();
-    // dev POs NOT copied (a master they point at has no prod row): rows pointing at them are skipped too
-    const skippedPos = new Set<string>();
-    // dev ids skipped per table, so child rows pointing at them are skipped too (an FK to a missing parent fails the night)
-    const skippedIds = new Map<string, Set<string>>();
-    const skipRow = (table: string, devId: unknown, column: string, value: unknown) => {
-      if (!skippedIds.has(table)) skippedIds.set(table, new Set());
-      skippedIds.get(table)!.add(textOf(devId));
-      skip(table, devId, column, value);
-    };
     const po = (v: unknown) => (v === null || v === undefined ? null : poMap.get(textOf(v)) ?? null);
-    const copy = async (table: string, cfg: {
-      users?: string[]; po?: string[]; line?: string[]; key?: string[]; dropId?: boolean; where?: string; upsert?: boolean; skip?: (r: Row) => boolean;
-      noExistCheck?: boolean; remap?: Record<string, Remap>; parents?: Record<string, string>;
-    } = {}) => {
+    const copy = async (table: string, cfg: { users?: string[]; po?: string[]; line?: string[]; key?: string[]; dropId?: boolean; where?: string; upsert?: boolean; skip?: (r: Row) => boolean; noExistCheck?: boolean } = {}) => {
       const s = await shape(qr, src, table);
       const key = cfg.key ?? s.pk;
       const sinceCol = DEV_COPY.SINCE_COLUMN[table];
       const where = [cfg.where, since && sinceCol ? `\`${sinceCol}\` >= '${since}'` : null].filter(Boolean).join(' AND ') || '1 = 1';
       const rows = await fromDev(table, where);
-      const mapped: Row[] = [];
-      for (const r of rows) {
-        if (cfg.skip?.(r)) continue;
-        const devId = r.id ?? r.uid ?? key.map((k) => textOf(r[k])).join('|');
-        const lostPo = (cfg.po ?? []).find((c) => r[c] !== null && r[c] !== undefined && skippedPos.has(textOf(r[c])));
-        if (lostPo) { skipRow(table, devId, lostPo, r[lostPo]); continue; }
-        const lostParent = Object.entries(cfg.parents ?? {}).find(([c, t]) => r[c] !== null && r[c] !== undefined && skippedIds.get(t)?.has(textOf(r[c])));
-        if (lostParent) { skipRow(table, devId, lostParent[0], r[lostParent[0]]); continue; }
+      const mapped = rows.filter((r) => !(cfg.skip?.(r))).map((r) => {
         const m: Row = { ...r };
-        let lost: string | null = null;
-        for (const [c, f] of Object.entries(cfg.remap ?? {})) {
-          if (!(c in m)) continue;
-          const v = f(m[c]);
-          if (v === UNMAPPED) { lost = c; break; }
-          m[c] = v;
-        }
-        if (lost) { skipRow(table, devId, lost, r[lost]); continue; }
         for (const c of cfg.users ?? []) if (c in m) m[c] = user(m[c]);
         for (const c of cfg.po ?? []) if (c in m) m[c] = po(m[c]);
         for (const c of cfg.line ?? []) if (c in m) m[c] = m[c] === null ? null : lineMap.get(textOf(m[c])) ?? null;
-        mapped.push(m);
-      }
+        return m;
+      });
       const cols = cfg.dropId ? s.cols.filter((c) => c !== 'id') : s.cols;
       const keyOf = (r: Row) => key.map((k) => textOf(r[k])).join('|');
       const there = new Map<string, Row>();
@@ -297,16 +158,15 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
     };
 
     await copy(TABLES.USER_ROLES, { users: ['user_id'], key: ['user_id', 'role'], skip: (r) => !addedDev.has(Number(r.user_id)), dropId: true });
-    const remap = await masterRemaps(q, src);
-    const R = DEV_COPY.REMAP;
-    await copy(TABLES.USER_FACILITIES, {
-      users: ['user_id'], key: ['user_id', 'facility_id'], skip: (r) => !addedDev.has(Number(r.user_id)), dropId: true, remap: { [R.USER_FACILITY]: remap.facility },
-    });
+    await copy(TABLES.USER_FACILITIES, { users: ['user_id'], key: ['user_id', 'facility_id'], skip: (r) => !addedDev.has(Number(r.user_id)), dropId: true });
     await copy(TABLES.USER_PAGE_PERMISSIONS, { users: ['user_id'], key: ['user_id', 'page_slug'], skip: (r) => !addedDev.has(Number(r.user_id)), dropId: true });
     say(`[dev-copy] users: ${report.usersAdded.length} added, ${userMap.size} mapped`);
 
-    // ---- 2. masters: none copied since 2026-12-02 (DEV_COPY.MASTER_TABLES is empty; masters are edited in prod) ----
+    // ---- 2. masters (upsert by id) ----
     for (const t of DEV_COPY.MASTER_TABLES) await copy(t, { upsert: true });
+    await copy(TABLES.MARGIN_CHANGE_REQUESTS, { users: ['requested_by', 'l1_by', 'l2_by', 'rejected_by'], upsert: true });
+    await copy(TABLES.MASTER_CHANGE_LOGS, { users: ['user_id'] });
+    say('[dev-copy] masters done');
 
     // ---- 3. POs ----
     // every dev PO by a few columns only (to match it); full rows + lines only for POs that need them
@@ -318,21 +178,6 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
     const lines = await shape(qr, src, TABLES.DETAILS_PURCHASE_ORDERS);
     const poCols = pos.cols.filter((c) => c !== 'uid');
     const poValue = (d: Row, c: string) => (pos.json.has(c) && d[c] !== null && typeof d[c] !== 'string' ? JSON.stringify(d[c]) : d[c] ?? null);
-    // a dev PO with every master id re-pointed to prod's (by code), or the first column that has no prod row
-    const poRemaps: [string, Remap][] = [
-      [R.PO_CHANNEL, remap.channel], [R.PO_FACILITY, remap.facility], [R.PO_LOCATION, remap.location], [R.PO_ROUTE, remap.route],
-      ...R.PO_TRANSPORTERS.map((c) => [c, remap.transporter] as [string, Remap]),
-    ];
-    const mapPo = (d: Row): { row: Row } | { lost: string } => {
-      const row: Row = { ...d };
-      for (const [c, f] of poRemaps) {
-        if (!(c in row)) continue;
-        const v = f(row[c]);
-        if (v === UNMAPPED) return { lost: c };
-        row[c] = v;
-      }
-      return { row };
-    };
     const fullRows = async (db: string, table: string, col: string, ids: string[]) => {
       const out: Row[] = [];
       for (const part of chunk(ids, DEV_COPY.KEY_BATCH)) out.push(...await q<Row[]>(`SELECT * FROM \`${db}\`.\`${table}\` WHERE \`${col}\` IN (?) ORDER BY 1`, [part]));
@@ -345,10 +190,7 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
     const fill: Row[] = [];
     for (const d of devPos) {
       if (d.transferCode !== null) { report.posSkippedTransfers++; continue; }
-      // dev's channel name -> prod's (by master_channels.slug): a channel prod lacks = the PO is not copied
-      const channel = remap.channel(d.channel);
-      if (channel === UNMAPPED) { skippedPos.add(textOf(d.uid)); skip(TABLES.MASTER_PURCHASE_ORDERS, d.uid, R.PO_CHANNEL, d.channel); continue; }
-      const hit = prodKeys.get(`${textOf(channel).toLowerCase()}|${String(d.poNumber)}`);
+      const hit = prodKeys.get(`${String(d.channel).toLowerCase()}|${String(d.poNumber)}`);
       if (!hit) { devOnlyNew.push(String(d.uid)); continue; }
       poMap.set(String(d.uid), String(hit.uid));
       report.posLinked++;
@@ -370,13 +212,9 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
       const devFull = new Map((await fullRows(src, TABLES.MASTER_PURCHASE_ORDERS, 'uid', devOnlyKnown.map(([d]) => d))).map((r) => [textOf(r.uid), r]));
       const prodFull = new Map((await fullRows(target, TABLES.MASTER_PURCHASE_ORDERS, 'uid', devOnlyKnown.map(([, p]) => p))).map((r) => [textOf(r.uid), r]));
       for (const [d, p] of devOnlyKnown) {
-        const raw = devFull.get(d);
+        const dr = devFull.get(d);
         const pr = prodFull.get(p);
-        if (!raw || !pr) continue;
-        const m = mapPo(raw);
-        if ('lost' in m) { skip(TABLES.MASTER_PURCHASE_ORDERS, d, m.lost, raw[m.lost]); continue; }
-        const dr = m.row;
-        if (poCols.every((c) => same(dr[c]) === same(pr[c]))) continue;
+        if (!dr || !pr || poCols.every((c) => same(dr[c]) === same(pr[c]))) continue;
         await qr.query(`UPDATE ${TABLES.MASTER_PURCHASE_ORDERS} SET ${poCols.map((c) => `\`${c}\` = ?`).join(', ')} WHERE uid = ?`, [...poCols.map((c) => poValue(dr, c)), p]);
         report.posUpdated++;
       }
@@ -386,16 +224,7 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
       const devFull = await fullRows(src, TABLES.MASTER_PURCHASE_ORDERS, 'uid', devOnlyNew);
       const devLines = await fullRows(src, TABLES.DETAILS_PURCHASE_ORDERS, 'shipmentOrderId', devOnlyNew);
       const lcols = lines.cols.filter((c) => c !== 'id');
-      // SKU codes of the new lines that prod's master_skus has (lines with another code are copied and listed)
-      const lineSkus = [...new Set(devLines.map((l) => textOf(l.skuCode).trim()).filter(Boolean))];
-      const knownSkus = new Set<string>();
-      for (const part of chunk(lineSkus, DEV_COPY.KEY_BATCH)) {
-        for (const r of await q<{ c: string }[]>(`SELECT pep_code c FROM ${TABLES.MASTER_SKUS} WHERE pep_code IN (?)`, [part])) knownSkus.add(r.c.toLowerCase());
-      }
-      for (const raw of devFull) {
-        const m = mapPo(raw);
-        if ('lost' in m) { skippedPos.add(textOf(raw.uid)); skip(TABLES.MASTER_PURCHASE_ORDERS, raw.uid, m.lost, raw[m.lost]); continue; }
-        const d = m.row;
+      for (const d of devFull) {
         const res = (await qr.query(`INSERT INTO ${TABLES.MASTER_PURCHASE_ORDERS} (${poCols.map((c) => `\`${c}\``).join(', ')}) VALUES (?)`, [poCols.map((c) => poValue(d, c))])) as { insertId: number };
         const uid = String(res.insertId);
         poMap.set(String(d.uid), uid);
@@ -405,15 +234,10 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
             [lcols.map((c) => (c === 'shipmentOrderId' ? uid : l[c] ?? null))])) as { insertId: number };
           lineMap.set(String(l.id), String(r.insertId));
           report.linesAdded++;
-          const sku = textOf(l.skuCode).trim();
-          if (sku && !knownSkus.has(sku.toLowerCase())) {
-            report.unknownSkuLineCount++;
-            if (report.unknownSkuLines.length < DEV_COPY.REPORT_MAX) report.unknownSkuLines.push({ devPoUid: textOf(d.uid), devLineId: textOf(l.id), skuCode: sku });
-          }
         }
       }
     }
-    say(`[dev-copy] POs: ${report.posLinked} linked to PEPIMS's, ${report.posAdded} added, ${report.posUpdated} dev-only updated, ${report.posSkippedTransfers} D2C transfers left on dev, ${skippedPos.size} not copied (a master missing in prod)`);
+    say(`[dev-copy] POs: ${report.posLinked} linked to PEPIMS's, ${report.posAdded} added, ${report.posUpdated} dev-only updated, ${report.posSkippedTransfers} D2C transfers left on dev`);
 
     // ---- 4. the PO work done on dev ----
     const lastLog = Number(prev.shipmentLogId ?? 0);
@@ -442,16 +266,16 @@ export const runDevCopy = async (o: { apply: boolean; log?: (s: string) => void 
     const newNotes = notes.filter((n) => !noted.has(`${textOf(n.shipment_uid)}|${textOf(n.remark)}`));
     if (newNotes.length) await insertRows(qr, TABLES.SHIPMENT_LOGS, ['shipment_uid', 'action', 'source', 'remark'], new Set(), newNotes);
     count(`${TABLES.SHIPMENT_LOGS} (sale code notes)`, newNotes.length);
-    await copy(TABLES.PO_UPLOADS, { users: ['csv_downloaded_by', 'uniware_uploaded_by', 'uploaded_by'], po: [R.PO_UID], upsert: true, remap: { [R.UPLOAD_CHANNEL]: remap.channel } });
-    await copy(TABLES.PO_ISSUES, { users: ['resolved_by'], upsert: true, parents: { upload_id: TABLES.PO_UPLOADS } });
-    await copy(TABLES.PO_ISSUE_ACTIONS, { users: ['action_by'], upsert: true, parents: { issue_id: TABLES.PO_ISSUES } });
-    await copy(TABLES.PO_REVIEW_SUBMISSIONS, { users: ['submitted_by', 'decided_by'], po: ['po_uid'], upsert: true, parents: { upload_id: TABLES.PO_UPLOADS } });
-    await copy(TABLES.PO_VERIFICATIONS, { users: ['done_by'], po: ['po_uid'], upsert: true, parents: { upload_id: TABLES.PO_UPLOADS } });
-    await copy(TABLES.PO_PRICE_DIFFERENCES, { users: ['approved_by', 'reviewed_by', 'sent_by'], po: ['po_uid'], upsert: true, parents: { upload_id: TABLES.PO_UPLOADS } });
-    await copy(TABLES.PO_REOPENS, { users: ['rejected_by', 'reopened_by'], upsert: true, parents: { upload_id: TABLES.PO_UPLOADS } });
+    await copy(TABLES.PO_UPLOADS, { users: ['csv_downloaded_by', 'uniware_uploaded_by', 'uploaded_by'], po: ['po_uid'], upsert: true });
+    await copy(TABLES.PO_ISSUES, { users: ['resolved_by'], upsert: true });
+    await copy(TABLES.PO_ISSUE_ACTIONS, { users: ['action_by'], upsert: true });
+    await copy(TABLES.PO_REVIEW_SUBMISSIONS, { users: ['submitted_by', 'decided_by'], po: ['po_uid'], upsert: true });
+    await copy(TABLES.PO_VERIFICATIONS, { users: ['done_by'], po: ['po_uid'], upsert: true });
+    await copy(TABLES.PO_PRICE_DIFFERENCES, { users: ['approved_by', 'reviewed_by', 'sent_by'], po: ['po_uid'], upsert: true });
+    await copy(TABLES.PO_REOPENS, { users: ['rejected_by', 'reopened_by'], upsert: true });
     await copy(TABLES.MANUAL_UPLOADS, { users: ['uploaded_by', 'process_by'], upsert: true });
     await copy(TABLES.CHANNEL_PULL_ITEMS, { key: ['source_system', 'external_id'], dropId: true });
-    await copy(TABLES.UNIWARE_CREATES, { users: ['requested_by'], po: ['po_uid'], upsert: true, parents: { upload_id: TABLES.PO_UPLOADS } });
+    await copy(TABLES.UNIWARE_CREATES, { users: ['requested_by'], po: ['po_uid'], upsert: true });
     // prod's own email intake / robot / switches keep their state: dev's rows only when prod has none (never updated)
     await copy(TABLES.GMAIL_MESSAGES, { key: ['gmail_id'] });
     await copy(TABLES.INTAKE_EMAILS, { key: ['message_key'], dropId: true });

@@ -17,9 +17,6 @@ import {
   USER_TEAM,
   UserStatus,
   UserTeam,
-  UNIWARE_SKU_SYNC,
-  UNIWARE_SKU_SYNC_MODE,
-  UniwareSkuSyncMode,
 } from '../constants';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { Grants, listRoles, rolePages, updateRole } from '../modules/admin/roles.service';
@@ -29,7 +26,6 @@ import { Problem } from './po-review.routes';
 import { runCleanupNow, serverView } from '../modules/admin/server-health.service';
 import { monitorAccess, monitorErrorCount, monitorErrors, monitorOverview, monitorPeak, monitorPeople, monitorPerson, monitorRequestLines } from '../modules/monitor/monitor.service';
 import { dataSyncStatus, setNightlySync, startDataSync } from '../modules/pepims-sync/sync-runner';
-import { startUniwareSkuSync, uniwareSkuSyncRun, uniwareSkuSyncStatus } from '../modules/uniware-sku-sync/runner';
 
 /*
  * Users & Roles (2026-10-15, user). Admin / developer only (USER_ADMIN_ROLES) and editor on /admin.
@@ -194,24 +190,6 @@ router.put(DATA_SYNC.ROUTES.NIGHTLY, ...devGuard, wrap(async (req) => {
   }
   return setNightlySync(enabled, req.auth!.user.email);
 }));
-
-// ---- Uniware Item Master -> SKU sync (2026-12-02, owner; admins + developers, next to the data sync) ----
-
-/** GET /admin/data-sync/uniware-skus: settings, whether it may write here, the nightly state, the last runs. */
-router.get(UNIWARE_SKU_SYNC.ROUTES.STATUS, ...guard, wrap(() => uniwareSkuSyncStatus()));
-
-/** POST /admin/data-sync/uniware-skus { mode?: report | apply }: Sync now (202; 409 running / apply not allowed here). */
-router.post(UNIWARE_SKU_SYNC.ROUTES.RUN, ...guard, (req, res, next) => {
-  const mode = (req.body as Record<string, unknown> | undefined)?.[UNIWARE_SKU_SYNC.BODY.MODE];
-  const modes = Object.values(UNIWARE_SKU_SYNC_MODE) as string[];
-  if (mode !== undefined && (typeof mode !== 'string' || !modes.includes(mode))) {
-    return next(appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: UNIWARE_SKU_SYNC.BODY.MODE, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: `mode: ${modes.join(' / ')}` }]));
-  }
-  startUniwareSkuSync({ by: req.auth!.user.email, mode: mode as UniwareSkuSyncMode | undefined }).then((data) => res.status(202).json({ data })).catch(next);
-});
-
-/** GET /admin/data-sync/uniware-skus/runs/:id: one run with its full report. */
-router.get(UNIWARE_SKU_SYNC.ROUTES.RUN_ONE, ...guard, wrap((req) => uniwareSkuSyncRun(String(req.params.id))));
 
 // ---- Users ----
 
