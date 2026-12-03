@@ -14,8 +14,8 @@ import { appError } from '../utils/AppError';
  *   GET   /settings                       viewer of /operations/po-working -> { settings, labels, ranges }
  *   PUT   /settings                       editor: { changes: { key: value }, remark? } -> { settings, changed }
  *   GET   /settings/history               viewer -> OpwHistoryItem[]
- *   GET   /options                        viewer -> dropdowns (PO types, zones, channels, facilities, groups) + cities with no zone
- *   GET   /masters/:type                  viewer -> rows; :type = channel-rules | warehouses | lanes | city-zones | sku-packs
+ *   GET   /options                        viewer -> dropdowns (PO types, rate cities, channels, facilities, groups) + location coverage + cities with no rate city
+ *   GET   /masters/:type                  viewer -> rows; :type = channel-rules | warehouses | rate-cities | lanes | pincodes | cities | sku-packs
  *   POST  /masters/:type                  editor: { <keys>, <fields>, remark? } -> 201 { id }
  *   PATCH /masters/:type/:id              editor: { changes, original?, remark? } -> { changed } (409 MASTER_EDIT_CONFLICT)
  *   POST  /masters/:type/:id/active       editor: { active, remark? } -> { changed }

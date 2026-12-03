@@ -2,14 +2,15 @@ import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
-  ERROR_CODES, errorMessage, FK_ONLY_CHANNEL_IDS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_PO_TYPES, OPW_ZONES,
+  ERROR_CODES, errorMessage, FK_ONLY_CHANNEL_IDS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_PINCODE_RE, OPW_PO_TYPES,
   OpwMaster, TABLES,
 } from '../../constants';
 import { OpwChangeLog } from '../../entities';
 import { appError } from '../../utils/AppError';
 
 /*
- * Open PO Working masters (2026-12-02, step 1): channel rules, warehouses, lanes, city -> zone, SKU case pack. Own NEW
+ * Open PO Working masters (2026-12-02, step 1): channel rules, warehouses, rate cities, lanes (warehouse -> rate city),
+ * pincode -> rate city, city -> rate city (fallback), SKU case pack (zones replaced by logistics' rate cities 2026-12-03). Own NEW
  * tables (TABLES.OPW_*) pointing at the existing masters by id; nothing existing is changed. Same habits as the Masters
  * pages: keys locked after Add (a wrong key = switch the row off, add a new one), every problem at once (400
  * VALIDATION_FAILED), conflict check on Edit (409 MASTER_EDIT_CONFLICT { field, now }), one transaction per save with
@@ -27,10 +28,13 @@ type Value = string | number | null;
 interface Field {
   col: string;
   label: string;
-  kind: 'int' | 'oneOf' | 'text';
+  /** ref = a name in another master (rate city), checked against it (any case) and saved as spelt there. */
+  kind: 'int' | 'oneOf' | 'text' | 'ref';
   range?: { min: number; max: number };
   allowed?: readonly string[];
   max?: number;
+  /** kind ref: the name as saved, or null when there is no such active row. */
+  ref?: (m: EntityManager, v: string) => Promise<string | null>;
   /** Must have a value (else empty = not set). */
   required?: boolean;
 }
@@ -74,12 +78,18 @@ const facilityById = (m: EntityManager, v: string) => one<{ id: number }>(m, `SE
 const facilityByCode = (m: EntityManager, v: string) => one<{ id: number }>(m, `SELECT id FROM ${TABLES.MASTER_FACILITIES} WHERE BINARY code = ?`, [v]).then((r) => r?.id ?? null);
 const skuById = (m: EntityManager, v: string) => one<{ id: string }>(m, `SELECT id FROM ${TABLES.MASTER_SKUS} WHERE id = ?`, [/^\d{1,19}$/.test(v) ? v : '0']).then((r) => (r ? String(r.id) : null));
 const skuByCode = (m: EntityManager, v: string) => one<{ id: string }>(m, `SELECT id FROM ${TABLES.MASTER_SKUS} WHERE pep_code = ? ORDER BY is_active DESC, id LIMIT 1`, [v]).then((r) => (r ? String(r.id) : null));
-const zoneOf = (_m: EntityManager, v: string) => Promise.resolve(OPW_ZONES.find((z) => z.toLowerCase() === v.toLowerCase()) ?? null);
+/** A rate city by its name (any case; the collation ignores case), only switched-on ones: the name as saved. */
+const rateCityByName = (m: EntityManager, v: string) => one<{ name: string }>(m,
+  `SELECT name FROM ${TABLES.OPW_RATE_CITIES} WHERE name = ? AND is_active = 1`, [v]).then((r) => r?.name ?? null);
+/** A location's pincode: the consignee's, else the buyer's (as the location match does). */
+const LOC_PIN = `COALESCE(NULLIF(TRIM(d.consignee_pin_code), ''), TRIM(d.buyer_pin_code))`;
 
 const CHANNEL_KEY: KeyPart = { key: 'channelId', fileKey: 'channel', label: 'Channel', col: 'channel_id', resolve: (m, v, f) => (f ? channelByName(m, v) : channelById(m, v)) };
 const FACILITY_KEY: KeyPart = { key: 'facilityId', fileKey: 'warehouse', label: 'Warehouse', col: 'facility_id', resolve: (m, v, f) => (f ? facilityByCode(m, v) : facilityById(m, v)) };
 const TAT = OPW_LIMITS.TAT_DAYS;
 const days = (label: string, col: string): Field => ({ col, label, kind: 'int', range: TAT });
+const RATE_CITY_FIELD: Field = { col: 'rate_city', label: 'Rate city', kind: 'ref', ref: rateCityByName, required: true };
+const RATE_CITY_KEY: KeyPart = { key: 'rateCity', fileKey: 'rateCity', label: 'Rate city', col: 'rate_city', resolve: rateCityByName };
 
 export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
   [OPW_MASTER.CHANNEL_RULE]: {
@@ -102,38 +112,62 @@ export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
   [OPW_MASTER.WAREHOUSE]: {
     table: TABLES.OPW_WAREHOUSES, label: 'warehouse', keys: [FACILITY_KEY],
     fields: {
-      zone: { col: 'zone', label: 'Zone', kind: 'oneOf', allowed: OPW_ZONES },
       packingTables: { col: 'packing_tables', label: 'Packing tables', kind: 'int', range: OPW_LIMITS.TABLES },
       unitsPerTableDay: { col: 'units_per_table_day', label: 'Units per table per day', kind: 'int', range: OPW_LIMITS.UNITS_PER_TABLE },
     },
     list: (m) => m.query(
-      `SELECT w.id, f.id facilityId, f.code warehouse, f.is_active facilityActive, w.zone, w.packing_tables packingTables,
+      `SELECT w.id, f.id facilityId, f.code warehouse, f.is_active facilityActive, w.packing_tables packingTables,
               w.units_per_table_day unitsPerTableDay, w.is_active isActive, w.updated_at updatedAt
          FROM ${TABLES.OPW_WAREHOUSES} w JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = w.facility_id ORDER BY f.code`),
     rowKey: (m, id) => one<{ k: string }>(m, `SELECT f.code k FROM ${TABLES.OPW_WAREHOUSES} w JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = w.facility_id WHERE w.id = ?`, [id]).then((r) => r?.k ?? id),
   },
+  [OPW_MASTER.RATE_CITY]: {
+    table: TABLES.OPW_RATE_CITIES, label: 'rate city',
+    keys: [{ key: 'rateCity', fileKey: 'rateCity', label: 'Rate city', col: 'name',
+      resolve: (_m, v) => Promise.resolve(v.length <= OPW_LIMITS.RATE_CITY_MAX ? v : null) }],
+    fields: {},
+    // + how much points at it (a rate city with no lane = POs there get no transit days)
+    list: (m) => m.query(
+      `SELECT r.id, r.name rateCity, r.is_active isActive, r.updated_at updatedAt,
+              (SELECT COUNT(*) FROM ${TABLES.OPW_LANES} l WHERE l.is_active = 1 AND l.rate_city = r.name) lanes,
+              (SELECT COUNT(*) FROM ${TABLES.OPW_PINCODE_RATE_CITIES} p WHERE p.is_active = 1 AND p.rate_city = r.name) pincodes,
+              (SELECT COUNT(*) FROM ${TABLES.OPW_CITY_RATE_CITIES} c WHERE c.is_active = 1 AND c.rate_city = r.name) cities
+         FROM ${TABLES.OPW_RATE_CITIES} r ORDER BY r.name`),
+    rowKey: (m, id) => one<{ k: string }>(m, `SELECT name k FROM ${TABLES.OPW_RATE_CITIES} WHERE id = ?`, [id]).then((r) => r?.k ?? id),
+  },
   [OPW_MASTER.LANE]: {
     table: TABLES.OPW_LANES, label: 'lane',
-    keys: [FACILITY_KEY, { key: 'zone', fileKey: 'zone', label: 'Zone', col: 'zone', resolve: zoneOf }],
+    keys: [FACILITY_KEY, RATE_CITY_KEY],
     fields: {
       ptlDays: days('PTL days', 'ptl_days'), ftlDays: days('FTL days', 'ftl_days'), trainDays: days('Train days', 'train_days'), airDays: days('Air days', 'air_days'),
     },
     list: (m) => m.query(
-      `SELECT l.id, f.id facilityId, f.code warehouse, l.zone, l.ptl_days ptlDays, l.ftl_days ftlDays, l.train_days trainDays, l.air_days airDays,
+      `SELECT l.id, f.id facilityId, f.code warehouse, l.rate_city rateCity, l.ptl_days ptlDays, l.ftl_days ftlDays, l.train_days trainDays, l.air_days airDays,
               l.is_active isActive, l.updated_at updatedAt
-         FROM ${TABLES.OPW_LANES} l JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = l.facility_id ORDER BY f.code, l.zone`),
-    rowKey: (m, id) => one<{ k: string }>(m, `SELECT CONCAT(f.code, ' -> ', l.zone) k FROM ${TABLES.OPW_LANES} l JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = l.facility_id WHERE l.id = ?`, [id]).then((r) => r?.k ?? id),
+         FROM ${TABLES.OPW_LANES} l JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = l.facility_id ORDER BY f.code, l.rate_city`),
+    rowKey: (m, id) => one<{ k: string }>(m, `SELECT CONCAT(f.code, ' -> ', l.rate_city) k FROM ${TABLES.OPW_LANES} l JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = l.facility_id WHERE l.id = ?`, [id]).then((r) => r?.k ?? id),
   },
-  [OPW_MASTER.CITY_ZONE]: {
-    table: TABLES.OPW_CITY_ZONES, label: 'city',
+  [OPW_MASTER.PINCODE]: {
+    table: TABLES.OPW_PINCODE_RATE_CITIES, label: 'pincode',
+    keys: [{ key: 'pincode', fileKey: 'pincode', label: 'Pincode', col: 'pincode', resolve: (_m, v) => Promise.resolve(OPW_PINCODE_RE.test(v) ? v : null) }],
+    fields: { rateCity: RATE_CITY_FIELD },
+    // + how many active channel locations deliver to that pincode
+    list: (m) => m.query(
+      `SELECT p.id, p.pincode, p.rate_city rateCity, p.is_active isActive, p.updated_at updatedAt,
+              (SELECT COUNT(*) FROM ${TABLES.DETAILS_CHANNELS} d WHERE d.is_active = 1 AND ${LOC_PIN} = p.pincode) locations
+         FROM ${TABLES.OPW_PINCODE_RATE_CITIES} p ORDER BY p.pincode`),
+    rowKey: (m, id) => one<{ k: string }>(m, `SELECT pincode k FROM ${TABLES.OPW_PINCODE_RATE_CITIES} WHERE id = ?`, [id]).then((r) => r?.k ?? id),
+  },
+  [OPW_MASTER.CITY]: {
+    table: TABLES.OPW_CITY_RATE_CITIES, label: 'city',
     keys: [{ key: 'city', fileKey: 'city', label: 'City', col: 'city', resolve: (_m, v) => Promise.resolve(v.length <= OPW_LIMITS.CITY_MAX ? v : null) }],
-    fields: { zone: { col: 'zone', label: 'Zone', kind: 'oneOf', allowed: OPW_ZONES, required: true } },
+    fields: { rateCity: RATE_CITY_FIELD },
     // + how many active channel locations carry that spelling (a city nobody uses = still kept)
     list: (m) => m.query(
-      `SELECT z.id, z.city, z.zone, z.is_active isActive, z.updated_at updatedAt,
-              (SELECT COUNT(*) FROM ${TABLES.DETAILS_CHANNELS} d WHERE d.is_active = 1 AND LOWER(TRIM(d.city)) = LOWER(z.city)) locations
-         FROM ${TABLES.OPW_CITY_ZONES} z ORDER BY z.city`),
-    rowKey: (m, id) => one<{ k: string }>(m, `SELECT city k FROM ${TABLES.OPW_CITY_ZONES} WHERE id = ?`, [id]).then((r) => r?.k ?? id),
+      `SELECT c.id, c.city, c.rate_city rateCity, c.is_active isActive, c.updated_at updatedAt,
+              (SELECT COUNT(*) FROM ${TABLES.DETAILS_CHANNELS} d WHERE d.is_active = 1 AND LOWER(TRIM(d.city)) = LOWER(c.city)) locations
+         FROM ${TABLES.OPW_CITY_RATE_CITIES} c ORDER BY c.city`),
+    rowKey: (m, id) => one<{ k: string }>(m, `SELECT city k FROM ${TABLES.OPW_CITY_RATE_CITIES} WHERE id = ?`, [id]).then((r) => r?.k ?? id),
   },
   [OPW_MASTER.SKU_PACK]: {
     table: TABLES.OPW_SKU_PACKS, label: 'SKU pack', keys: [{ key: 'skuId', fileKey: 'pepCode', label: 'PEP code', col: 'sku_id', resolve: (m, v, f) => (f ? skuByCode(m, v) : skuById(m, v)) }],
@@ -170,6 +204,16 @@ const parse = (f: Field, key: string, raw: unknown, problems: Problem[]): Value 
     return hit ?? void problems.push(problem(key, 'FIELD_NOT_ONE_OF', f.label, f.allowed!.join(', ')));
   }
   return s.length > (f.max ?? 255) ? void problems.push(problem(key, 'FIELD_TOO_LONG', f.label, f.max ?? 255)) : s;
+};
+
+/** kind ref fields (by field key): the name as saved in the other master, else a FIELD_NOT_FOUND problem (value dropped). */
+const resolveRefs = async (m: EntityManager, spec: Spec, values: Record<string, Value>, problems: Problem[]): Promise<void> => {
+  for (const [k, v] of Object.entries(values)) {
+    const f = spec.fields[k];
+    if (f?.kind !== 'ref' || v === null) continue;
+    const hit = await f.ref!(m, String(v));
+    if (hit === null) { problems.push(problem(k, 'FIELD_NOT_FOUND', f.label, v)); delete values[k]; } else values[k] = hit;
+  }
 };
 
 const remarkOf = (raw: unknown, problems: Problem[]): string | null => {
@@ -213,7 +257,7 @@ export const listMaster = async (type: unknown): Promise<Row[]> => {
     const out: Row = { ...r, id: r.id === null || r.id === undefined ? null : Number(r.id) };
     for (const k of ['isActive', 'channelActive', 'facilityActive']) if (k in out) out[k] = out[k] === null ? null : bool(out[k]);
     if ('skuId' in out) out.skuId = String(out.skuId);
-    if ('locations' in out) out.locations = Number(out.locations);
+    for (const k of ['locations', 'lanes', 'pincodes', 'cities']) if (k in out) out[k] = Number(out[k]);
     return out;
   });
 };
@@ -242,11 +286,13 @@ export const addRow = async (type: unknown, body: unknown, by: OpwActor, source:
   return AppDataSource.transaction(async (m) => {
     const problems: Problem[] = [];
     const keys = await resolveKeys(m, spec, b, false, problems);
-    const values: Record<string, Value> = {};
+    const byKey: Record<string, Value> = {};
     for (const [k, f] of Object.entries(spec.fields)) {
       const v = parse(f, k, b[k], problems);
-      if (v !== undefined) values[f.col] = v;
+      if (v !== undefined) byKey[k] = v;
     }
+    await resolveRefs(m, spec, byKey, problems);
+    const values = Object.fromEntries(Object.entries(byKey).map(([k, v]) => [spec.fields[k].col, v]));
     const remark = remarkOf(b.remark, problems);
     if (keys && await findByKeys(m, spec, keys)) problems.push(problem(spec.keys[0].key, 'FIELD_ALREADY_EXISTS', spec.label, spec.keys.map((k) => str(b[k.key])).join(' / ')));
     fail(problems);
@@ -306,6 +352,8 @@ export const editRow = async (type: unknown, rawId: unknown, body: unknown, by: 
   const remark = remarkOf(b.remark, problems);
   fail(problems);
   return AppDataSource.transaction(async (m) => {
+    await resolveRefs(m, spec, next, problems);
+    fail(problems);
     const row = await lockRow(m, spec, id);
     const conflicts = Object.keys(next).filter((k) => k in original && !same(original[k], row[spec.fields[k].col])).map((k) => ({ field: k, now: row[spec.fields[k].col] ?? null }));
     if (conflicts.length) throw appError(ERROR_CODES.MASTER_EDIT_CONFLICT).withDetails(conflicts);
@@ -356,10 +404,10 @@ export interface BulkResult { rows: BulkRowResult[]; counts: Record<BulkRowResul
 
 /**
  * The file's rows (the browser reads the Excel / CSV) checked against the master: by its key (channel name, warehouse
- * code (+ zone), city, PEP code); an empty cell keeps the value; a new key = a new row (needs the required fields).
+ * code (+ rate city), rate city, pincode, city, PEP code); an empty cell keeps the value; a new key = a new row (needs the required fields).
  * apply = the same, saved in ONE transaction only when no row has a problem (else 422 MASTER_BULK_HAS_ERRORS).
  */
-const runBulk = async (type: unknown, body: unknown, by: OpwActor, apply: boolean, source: Source = OPW_LOG_SOURCE.BULK): Promise<BulkResult> => {
+const runBulk = async (type: unknown, body: unknown, by: OpwActor, apply: boolean, source: Source = OPW_LOG_SOURCE.BULK, inside?: EntityManager): Promise<BulkResult> => {
   const spec = specOf(type);
   const b = obj(body);
   const top: Problem[] = [];
@@ -385,6 +433,7 @@ const runBulk = async (type: unknown, body: unknown, by: OpwActor, apply: boolea
         const v = parse(f, k, r[k], problems);
         if (v !== undefined) filled[k] = v;
       }
+      await resolveRefs(m, spec, filled, problems);
       const existing = keys ? await findByKeys(m, spec, keys) : undefined;
       if (!existing) for (const [k, f] of Object.entries(spec.fields)) if (f.required && !(k in filled)) problems.push(problem(k, 'FIELD_REQUIRED', f.label));
       if (problems.length) { out.push({ row: i + 2, key: label, status: 'error', changes: [], problems }); continue; }
@@ -407,34 +456,52 @@ const runBulk = async (type: unknown, body: unknown, by: OpwActor, apply: boolea
     return { rows: out, counts };
   };
   // the check writes nothing and runs outside a transaction (no locks kept); apply = one transaction, all or nothing
+  if (inside) return work(inside);
   return apply ? AppDataSource.transaction(work) : work(AppDataSource.manager);
 };
 export const bulkCheck = (type: unknown, body: unknown, by: OpwActor) => runBulk(type, body, by, false);
 export const bulkApply = (type: unknown, body: unknown, by: OpwActor) => runBulk(type, body, by, true);
 /** The Excel loader (npm run opw:load): the same, logged as source excel_load. */
 export const bulkApplyFromExcel = (type: unknown, body: unknown, by: OpwActor) => runBulk(type, body, by, true, OPW_LOG_SOURCE.EXCEL_LOAD);
+/** A loader running several masters in ONE transaction (npm run opw:load-tat): check / apply inside it, source excel_load. */
+export const bulkRunIn = (m: EntityManager, type: unknown, body: unknown, by: OpwActor, apply: boolean) =>
+  runBulk(type, body, by, apply, OPW_LOG_SOURCE.EXCEL_LOAD, m);
 
 // ---- form options --------------------------------------------------------------------------------------------------
-/** GET /po-working/options: dropdowns + the location cities that have no zone yet. */
+/**
+ * GET /po-working/options: dropdowns + how the active channel locations find their rate city (pincode first, else city)
+ * and the city spellings of the locations that find none yet.
+ */
 export const formOptions = async () => {
   const m = AppDataSource.manager;
-  const [channels, facilities, groups, cities] = await Promise.all([
+  // a location's rate city: its pincode's, else its city's (both only when switched on)
+  const DEST = `FROM ${TABLES.DETAILS_CHANNELS} d
+      LEFT JOIN ${TABLES.OPW_PINCODE_RATE_CITIES} p ON p.is_active = 1 AND p.pincode = ${LOC_PIN}
+      LEFT JOIN ${TABLES.OPW_CITY_RATE_CITIES} c ON c.is_active = 1 AND LOWER(c.city) = LOWER(TRIM(d.city))
+     WHERE d.is_active = 1`;
+  const [channels, facilities, groups, rateCities, cover, cities] = await Promise.all([
     m.query<Row[]>(`SELECT id, display_name name FROM ${TABLES.MASTER_CHANNELS} WHERE is_active = 1 AND id NOT IN (${FK_ONLY_CHANNEL_IDS.join(',')}) ORDER BY display_name`),
     m.query<Row[]>(`SELECT id, code FROM ${TABLES.MASTER_FACILITIES} WHERE is_active = 1 ORDER BY code`),
     m.query<Row[]>(`SELECT DISTINCT channel_group g FROM ${TABLES.OPW_CHANNEL_RULES} WHERE channel_group IS NOT NULL ORDER BY channel_group`),
-    m.query<Row[]>(
-      `SELECT TRIM(d.city) city, COUNT(*) locations FROM ${TABLES.DETAILS_CHANNELS} d
-        WHERE d.is_active = 1 AND d.city IS NOT NULL AND TRIM(d.city) <> ''
-          AND NOT EXISTS (SELECT 1 FROM ${TABLES.OPW_CITY_ZONES} z WHERE LOWER(z.city) = LOWER(TRIM(d.city)))
-        GROUP BY TRIM(d.city) ORDER BY locations DESC, city`),
+    m.query<Row[]>(`SELECT name FROM ${TABLES.OPW_RATE_CITIES} WHERE is_active = 1 ORDER BY name`),
+    m.query<Row[]>(`SELECT COALESCE(SUM(p.id IS NOT NULL), 0) byPincode, COALESCE(SUM(p.id IS NULL AND c.id IS NOT NULL), 0) byCity,
+                           COALESCE(SUM(p.id IS NULL AND c.id IS NULL), 0) none,
+                           COALESCE(SUM(p.id IS NULL AND c.id IS NULL AND (d.city IS NULL OR TRIM(d.city) = '')), 0) noCity ${DEST}`),
+    m.query<Row[]>(`SELECT TRIM(d.city) city, COUNT(*) locations ${DEST}
+        AND p.id IS NULL AND c.id IS NULL AND d.city IS NOT NULL AND TRIM(d.city) <> ''
+      GROUP BY TRIM(d.city) ORDER BY locations DESC, city`),
   ]);
-  const [{ n: noCity }] = await m.query<{ n: number }[]>(`SELECT COUNT(*) n FROM ${TABLES.DETAILS_CHANNELS} WHERE is_active = 1 AND (city IS NULL OR TRIM(city) = '')`);
+  const cv = cover[0] ?? {};
   return {
-    poTypes: OPW_PO_TYPES, zones: OPW_ZONES,
+    poTypes: OPW_PO_TYPES,
+    rateCities: rateCities.map((r) => String(r.name)),
     channels: channels.map((c) => ({ id: Number(c.id), name: String(c.name) })),
     facilities: facilities.map((f) => ({ id: Number(f.id), code: String(f.code) })),
     channelGroups: groups.map((g) => String(g.g)),
-    citiesWithoutZone: cities.map((c) => ({ city: String(c.city), locations: Number(c.locations) })),
-    locationsWithoutCity: Number(noCity),
+    /** Active channel locations: rate city found by pincode / by city / not found. */
+    coverage: { byPincode: Number(cv.byPincode), byCity: Number(cv.byCity), none: Number(cv.none) },
+    citiesWithoutRateCity: cities.map((c) => ({ city: String(c.city), locations: Number(c.locations) })),
+    /** Locations with no rate city AND no city (fix the location in Masters, or add its pincode). */
+    locationsWithoutCity: Number(cv.noCity),
   };
 };

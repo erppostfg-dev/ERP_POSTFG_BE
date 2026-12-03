@@ -8,8 +8,11 @@
 export const OPW_PO_TYPES = ['B2B', 'B2C', 'D2C'] as const;
 export type OpwPoType = (typeof OPW_PO_TYPES)[number];
 
-/** Zones of India a warehouse sits in / a city is in; a lane = warehouse -> zone. */
-export const OPW_ZONES = ['North', 'South', 'East', 'West', 'Central', 'North-East'] as const;
+/*
+ * Destinations (user 2026-12-03, logistics' tat_master.xlsx): a lane = warehouse -> RATE CITY (logistics' TAT cities:
+ * Chennai, Pune, Rest of South ...). A PO's delivery location finds its rate city by its PINCODE first
+ * (opw_pincode_rate_cities), else by its CITY as spelt on the location (opw_city_rate_cities). Zones are not used.
+ */
 
 /** Transport modes, cheapest first (the engine picks the cheapest mode that meets the critical date). */
 export const OPW_MODES = ['PTL', 'FTL', 'Train', 'Air'] as const;
@@ -18,8 +21,10 @@ export const OPW_MODES = ['PTL', 'FTL', 'Train', 'Air'] as const;
 export const OPW_MASTER = {
   CHANNEL_RULE: 'channel-rules',
   WAREHOUSE: 'warehouses',
+  RATE_CITY: 'rate-cities',
   LANE: 'lanes',
-  CITY_ZONE: 'city-zones',
+  PINCODE: 'pincodes',
+  CITY: 'cities',
   SKU_PACK: 'sku-packs',
   /** The settings (one app_state value): history only. */
   SETTINGS: 'settings',
@@ -37,6 +42,7 @@ export const OPW_LIMITS = {
   UNITS_PER_TABLE: { min: 1, max: 100_000 },
   CASE_PACK: { min: 1, max: 100_000 },
   CITY_MAX: 100,
+  RATE_CITY_MAX: 50,
   GROUP_MAX: 50,
   REMARK_MAX: 1000,
   /** Rows per bulk upload. */
@@ -44,6 +50,9 @@ export const OPW_LIMITS = {
   /** History rows per answer. */
   HISTORY_MAX: 500,
 } as const;
+
+/** An Indian pincode: 6 digits, not starting with 0. */
+export const OPW_PINCODE_RE = /^[1-9]\d{5}$/;
 
 /** app_state key of the settings. */
 export const OPW_SETTINGS_KEY = 'opw:settings';
@@ -108,3 +117,24 @@ export const OPW_TYPE_BY_GROUP: Record<string, OpwPoType> = {
   amazon: 'B2C', flipkart: 'B2C', myntra: 'B2C', nykaa: 'B2C', purplle: 'B2C',
   website: 'D2C',
 };
+
+/**
+ * Logistics' TAT file (npm run opw:load-tat; tat_master.xlsx, 3 Dec 2026): one row per pincode x warehouse it is served
+ * from, days per mode, "NA" = mode not used. Loaded into rate cities + pincodes + lanes (bulk rules: a filled cell
+ * changes the value, so a corrected file can be loaded again). Same lane with different days on different pincodes =
+ * the SLOWEST (worst case, user default 3 Dec), listed for logistics.
+ */
+export const OPW_TAT_FILE = {
+  COL_PINCODE: 'consignee pin code',
+  COL_RATE_CITY: 'rates city',
+  COL_WAREHOUSE: 'wh served from',
+  /** Mode -> column (lane field key). */
+  MODES: { ptlDays: 'surface - ptl', ftlDays: 'surface - ftl', trainDays: 'train', airDays: 'air' },
+  NOT_USED: ['na', 'n/a', '-', ''],
+  /** The file's warehouse short names -> our facility codes (BHW = Bhiwandi). */
+  WAREHOUSES: { GGN: 'GGN_WAREHOUSE', BHW: 'MUM_WAREHOUSE2' } as Record<string, string>,
+  /** Warehouses not in the file that ship from the same building (user default 3 Dec): copy that warehouse's lanes. */
+  SAME_BUILDING: { HYP_B2B_GGN: 'GGN_WAREHOUSE', HYP_B2B_MUM2: 'MUM_WAREHOUSE2' } as Record<string, string>,
+  /** Small words kept lower case in a rate city name (REST OF NORTH -> Rest of North). */
+  LOWER_WORDS: ['of', 'and'],
+} as const;

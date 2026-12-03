@@ -61,10 +61,6 @@ export class OpwWarehouse {
   @Column({ name: 'facility_id', type: 'int' })
   facilityId: number;
 
-  /** OPW_ZONES; the lanes of this warehouse start here. */
-  @Column({ name: 'zone', type: 'varchar', length: 20, nullable: true })
-  zone: string | null;
-
   @Column({ name: 'packing_tables', type: 'smallint', nullable: true })
   packingTables: number | null;
 
@@ -86,9 +82,32 @@ export class OpwWarehouse {
   facility?: MasterFacility;
 }
 
-/** A lane: warehouse -> destination zone, days per mode (empty = that mode is not used on the lane). */
+/**
+ * A rate city = logistics' TAT destination (Chennai, Pune, Rest of South ...; tat_master.xlsx "RATES CITY"). The name is
+ * the key (locked after Add, never deleted): lanes / pincodes / cities carry it as text, the service checks it exists.
+ */
+@Entity({ name: TABLES.OPW_RATE_CITIES })
+@Index('uq_opw_rate_cities_name', ['name'], { unique: true })
+export class OpwRateCity {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  @Column({ name: 'name', type: 'varchar', length: 50 })
+  name: string;
+
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'updated_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)', onUpdate: 'CURRENT_TIMESTAMP(6)' })
+  updatedAt: Date;
+}
+
+/** A lane: warehouse -> rate city, days per mode (empty = that mode is not used on the lane). */
 @Entity({ name: TABLES.OPW_LANES })
-@Index('uq_opw_lanes_facility_zone', ['facilityId', 'zone'], { unique: true })
+@Index('uq_opw_lanes_facility_rate_city', ['facilityId', 'rateCity'], { unique: true })
 export class OpwLane {
   @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
   id: number;
@@ -96,8 +115,8 @@ export class OpwLane {
   @Column({ name: 'facility_id', type: 'int' })
   facilityId: number;
 
-  @Column({ name: 'zone', type: 'varchar', length: 20 })
-  zone: string;
+  @Column({ name: 'rate_city', type: 'varchar', length: 50 })
+  rateCity: string;
 
   @Column({ name: 'ptl_days', type: 'smallint', nullable: true })
   ptlDays: number | null;
@@ -125,18 +144,44 @@ export class OpwLane {
   facility?: MasterFacility;
 }
 
-/** A city as written on our channel locations (details_channels.city) -> its zone. One row per spelling. */
-@Entity({ name: TABLES.OPW_CITY_ZONES })
-@Index('uq_opw_city_zones_city', ['city'], { unique: true })
-export class OpwCityZone {
+/** A delivery pincode -> its rate city (first choice for a PO's delivery location). */
+@Entity({ name: TABLES.OPW_PINCODE_RATE_CITIES })
+@Index('uq_opw_pincode_rate_cities_pincode', ['pincode'], { unique: true })
+export class OpwPincodeRateCity {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  @Column({ name: 'pincode', type: 'char', length: 6 })
+  pincode: string;
+
+  @Column({ name: 'rate_city', type: 'varchar', length: 50 })
+  rateCity: string;
+
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'updated_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)', onUpdate: 'CURRENT_TIMESTAMP(6)' })
+  updatedAt: Date;
+}
+
+/**
+ * A city as written on our channel locations (details_channels.city) -> its rate city: the fallback when the location's
+ * pincode is not in opw_pincode_rate_cities. One row per spelling.
+ */
+@Entity({ name: TABLES.OPW_CITY_RATE_CITIES })
+@Index('uq_opw_city_rate_cities_city', ['city'], { unique: true })
+export class OpwCityRateCity {
   @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
   id: number;
 
   @Column({ name: 'city', type: 'varchar', length: 100 })
   city: string;
 
-  @Column({ name: 'zone', type: 'varchar', length: 20 })
-  zone: string;
+  @Column({ name: 'rate_city', type: 'varchar', length: 50 })
+  rateCity: string;
 
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;

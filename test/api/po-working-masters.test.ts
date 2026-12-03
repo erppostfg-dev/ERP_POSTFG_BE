@@ -5,7 +5,8 @@ import { BB, seedMasters, type Masters } from '../helpers/fixtures';
 import { covers } from '../helpers/routes';
 
 /*
- * Open PO Working step 1 (2026-12-02): masters (channel rules, warehouses, lanes, city -> zone, SKU case pack) + settings.
+ * Open PO Working step 1 (2026-12-02): masters (channel rules, warehouses, rate cities, lanes, pincode / city -> rate city,
+ * SKU case pack) + settings.
  * Own new tables only; readers = viewers of /operations/po-working; writers = admin / developer always, else editor of
  * the page. Keys locked, every problem at once, conflict check, history per field, never deleted, bulk all or nothing.
  */
@@ -97,24 +98,52 @@ describe('channel rules', () => {
   });
 });
 
-describe('warehouses, lanes, cities, SKU packs', () => {
-  it('warehouse + lane by the facility id; lane = warehouse + zone unique; empty mode = not used', async () => {
-    await send(admin, 'post', '/masters/warehouses', { facilityId: m.facilityId, zone: 'west', packingTables: 4, unitsPerTableDay: 450 }).expect(201);
-    await send(admin, 'post', '/masters/lanes', { facilityId: m.facilityId, zone: 'North', ptlDays: 5, ftlDays: 4, airDays: 3 }).expect(201);
-    await send(admin, 'post', '/masters/lanes', { facilityId: m.facilityId, zone: 'north' }).expect(400);
-    const lanes = (await get(viewer, '/masters/lanes').expect(200)).body.data;
-    expect(lanes).toEqual([expect.objectContaining({ warehouse: m.facilityCode, zone: 'North', ptlDays: 5, trainDays: null })]);
-    expect((await get(viewer, '/masters/warehouses').expect(200)).body.data[0]).toMatchObject({ zone: 'West', packingTables: 4, unitsPerTableDay: 450 });
+describe('warehouses, rate cities, lanes, pincodes, cities, SKU packs', () => {
+  it('warehouse by the facility id: packing capacity only', async () => {
+    await send(admin, 'post', '/masters/warehouses', { facilityId: m.facilityId, packingTables: 4, unitsPerTableDay: 450 }).expect(201);
+    expect((await get(viewer, '/masters/warehouses').expect(200)).body.data[0]).toMatchObject({ warehouse: m.facilityCode, packingTables: 4, unitsPerTableDay: 450 });
   });
 
-  it('city zone needs a zone; options list cities on locations that have no zone yet', async () => {
-    let opts = (await get(viewer, '/options').expect(200)).body.data as { citiesWithoutZone: { city: string; locations: number }[]; zones: string[] };
-    expect(opts.citiesWithoutZone).toEqual([{ city: 'Mumbai', locations: 1 }]);
-    await send(admin, 'post', '/masters/city-zones', { city: 'Mumbai' }).expect(400);
-    await send(admin, 'post', '/masters/city-zones', { city: 'Mumbai', zone: 'West' }).expect(201);
+  it('lane = warehouse + an existing rate city (any case, saved as spelt there), unique; empty mode = not used', async () => {
+    expect((await send(admin, 'post', '/masters/lanes', { facilityId: m.facilityId, rateCity: 'Mumbai', ptlDays: 5 }).expect(400)).body.error.details[0])
+      .toMatchObject({ field: 'rateCity', code: 'FIELD_NOT_FOUND' });
+    await send(admin, 'post', '/masters/rate-cities', { rateCity: 'Mumbai' }).expect(201);
+    await send(admin, 'post', '/masters/rate-cities', { rateCity: 'mumbai' }).expect(400);
+    await send(admin, 'post', '/masters/lanes', { facilityId: m.facilityId, rateCity: 'MUMBAI', ptlDays: 5, ftlDays: 4, airDays: 2 }).expect(201);
+    await send(admin, 'post', '/masters/lanes', { facilityId: m.facilityId, rateCity: 'mumbai' }).expect(400);
+    const lanes = (await get(viewer, '/masters/lanes').expect(200)).body.data;
+    expect(lanes).toEqual([expect.objectContaining({ warehouse: m.facilityCode, rateCity: 'Mumbai', ptlDays: 5, trainDays: null })]);
+    expect((await get(viewer, '/masters/rate-cities').expect(200)).body.data[0]).toMatchObject({ rateCity: 'Mumbai', lanes: 1, pincodes: 0, cities: 0 });
+    // a switched-off rate city cannot be picked any more
+    const id = (await get(viewer, '/masters/rate-cities').expect(200)).body.data[0].id as number;
+    await send(admin, 'post', `/masters/rate-cities/${id}/active`, { active: false }).expect(200);
+    await send(admin, 'post', '/masters/pincodes', { pincode: '400002', rateCity: 'Mumbai' }).expect(400);
+  });
+
+  it('a location finds its rate city by pincode first, else by city; options count both and list the cities left', async () => {
+    await send(admin, 'post', '/masters/rate-cities', { rateCity: 'Mumbai' }).expect(201);
+    await send(admin, 'post', '/masters/rate-cities', { rateCity: 'Rest of West' }).expect(201);
+    let opts = (await get(viewer, '/options').expect(200)).body.data as { citiesWithoutRateCity: { city: string; locations: number }[]; rateCities: string[]; coverage: Record<string, number> };
+    expect(opts.rateCities).toEqual(['Mumbai', 'Rest of West']);
+    expect(opts.citiesWithoutRateCity).toEqual([{ city: 'Mumbai', locations: 1 }]);
+    expect(opts.coverage).toEqual({ byPincode: 0, byCity: 0, none: 1 });
+    await send(admin, 'post', '/masters/cities', { city: 'Mumbai' }).expect(400);
+    await send(admin, 'post', '/masters/cities', { city: 'Mumbai', rateCity: 'rest of west' }).expect(201);
     opts = (await get(viewer, '/options').expect(200)).body.data;
-    expect(opts.citiesWithoutZone).toEqual([]);
-    expect((await get(viewer, '/masters/city-zones').expect(200)).body.data[0]).toMatchObject({ city: 'Mumbai', zone: 'West', locations: 1 });
+    expect(opts.coverage).toEqual({ byPincode: 0, byCity: 1, none: 0 });
+    expect(opts.citiesWithoutRateCity).toEqual([]);
+    await send(admin, 'post', '/masters/pincodes', { pincode: '40001', rateCity: 'Mumbai' }).expect(400);
+    await send(admin, 'post', '/masters/pincodes', { pincode: '400001', rateCity: 'Mumbai' }).expect(201);
+    opts = (await get(viewer, '/options').expect(200)).body.data;
+    expect(opts.coverage).toEqual({ byPincode: 1, byCity: 0, none: 0 });
+    expect((await get(viewer, '/masters/pincodes').expect(200)).body.data[0]).toMatchObject({ pincode: '400001', rateCity: 'Mumbai', locations: 1 });
+    expect((await get(viewer, '/masters/cities').expect(200)).body.data[0]).toMatchObject({ city: 'Mumbai', rateCity: 'Rest of West', locations: 1 });
+  });
+
+  it('edit a pincode: rate city checked against the master', async () => {
+    await send(admin, 'post', '/masters/rate-cities', { rateCity: 'Mumbai' }).expect(201);
+    const id = (await send(admin, 'post', '/masters/pincodes', { pincode: '400001', rateCity: 'Mumbai' }).expect(201)).body.data.id as number;
+    expect((await send(admin, 'patch', `/masters/pincodes/${id}`, { changes: { rateCity: 'Pune' } }).expect(400)).body.error.details[0].code).toBe('FIELD_NOT_FOUND');
   });
 
   it('SKU pack by the SKU id; master_skus untouched', async () => {
@@ -148,14 +177,23 @@ describe('bulk upload', () => {
     expect(await count('opw_change_logs', "source = 'bulk_upload' AND remark = 'Excel load'")).toBe(2);
   });
 
-  it('lanes by warehouse CODE (exact case) + zone', async () => {
-    const res = (await send(admin, 'post', '/masters/lanes/bulk/check', { rows: [{ warehouse: m.facilityCode.toLowerCase(), zone: 'North' }, { warehouse: m.facilityCode, zone: 'Mars' }] }).expect(200)).body.data;
-    expect(res.rows.map((x: { problems: { field: string }[] }) => x.problems[0].field)).toEqual(['warehouse', 'zone']);
+  it('lanes by warehouse CODE (exact case) + rate city name (any case)', async () => {
+    await send(admin, 'post', '/masters/rate-cities', { rateCity: 'Mumbai' }).expect(201);
+    const res = (await send(admin, 'post', '/masters/lanes/bulk/check', { rows: [
+      { warehouse: m.facilityCode.toLowerCase(), rateCity: 'Mumbai' }, { warehouse: m.facilityCode, rateCity: 'Mars' }, { warehouse: m.facilityCode, rateCity: 'mumbai', ptlDays: '4' },
+    ] }).expect(200)).body.data;
+    expect(res.rows.slice(0, 2).map((x: { problems: { field: string }[] }) => x.problems[0].field)).toEqual(['warehouse', 'rateCity']);
+    expect(res.rows[2].status).toBe('new');
+  });
+
+  it('pincodes: unknown rate city / bad pincode = problems', async () => {
+    const res = (await send(admin, 'post', '/masters/pincodes/bulk/check', { rows: [{ pincode: '400001', rateCity: 'Pune' }, { pincode: '4000', rateCity: 'Pune' }] }).expect(200)).body.data;
+    expect(res.counts.error).toBe(2);
   });
 
   it('refuses no rows / too many rows', async () => {
-    await send(admin, 'post', '/masters/city-zones/bulk/check', { rows: [] }).expect(400);
-    await send(admin, 'post', '/masters/city-zones/bulk/check', { rows: Array.from({ length: 5001 }, () => ({ city: 'x', zone: 'West' })) }).expect(400);
+    await send(admin, 'post', '/masters/cities/bulk/check', { rows: [] }).expect(400);
+    await send(admin, 'post', '/masters/cities/bulk/check', { rows: Array.from({ length: 5001 }, () => ({ city: 'x', rateCity: 'Mumbai' })) }).expect(400);
   });
 });
 
