@@ -368,6 +368,10 @@ export class BulkOrderReceiver {
   @Column({ name: 'po_uid', type: 'bigint', nullable: true })
   poUid: string | null;
 
+  /** 2026-12-04 (migration BulkReceiverFacility): the warehouse this receiver's sale order ships from (each receiver its own). */
+  @Column({ name: 'facility_code', type: 'varchar', length: 100, nullable: true })
+  facilityCode: string | null;
+
   @Column({ name: 'sale_order_code', type: 'varchar', length: 30, nullable: true })
   saleOrderCode: string | null;
 
