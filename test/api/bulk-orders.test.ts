@@ -5,6 +5,7 @@ import { BulkCustomerAddresses1795300000000 } from '../../src/migrations/1795300
 import { BulkOrderFields1795800000000 } from '../../src/migrations/1795800000000-BulkOrderFields';
 import { BulkTypeChannels1797900000000 } from '../../src/migrations/1797900000000-BulkTypeChannels';
 import { BulkCustomerCodeOptional1798000000000 } from '../../src/migrations/1798000000000-BulkCustomerCodeOptional';
+import { BulkReceiverFacility1798200000000 } from '../../src/migrations/1798200000000-BulkReceiverFacility';
 import { loadBulkSkus } from '../../src/modules/bulk-orders/bulk-skus-load';
 import { BulkOrderBrand1795900000000 } from '../../src/migrations/1795900000000-BulkOrderBrand';
 import { BulkOrderReceivers1796200000000 } from '../../src/migrations/1796200000000-BulkOrderReceivers';
@@ -1160,8 +1161,8 @@ describe('bulk orders v2: several receivers per order', () => {
     const o = (await create(mkt, many([ravi(), meeraSaved()])).expect(201)).body.data as Full & Record<string, unknown>;
     expect(o).toMatchObject({ status: 'submitted', receiverCount: 2, receiverName: 'Ravi Kumar', receiverPhone: '9876543210', lineCount: 3, totalUnits: 18 });
     expect(o.receivers).toEqual([
-      { receiverNo: 1, receiverName: 'Ravi Kumar', receiverPhone: '9876543210', location: { id: null, label: null, address: ADDRESS }, totalUnits: 13, status: null, saleOrderCode: null, tracking: null },
-      { receiverNo: 2, receiverName: 'Meera Shah', receiverPhone: '9988776655', location: { id: expect.any(String), label: 'Pune office', address: PUNE }, totalUnits: 5, status: null, saleOrderCode: null, tracking: null },
+      { receiverNo: 1, receiverName: 'Ravi Kumar', receiverPhone: '9876543210', location: { id: null, label: null, address: ADDRESS }, totalUnits: 13, status: null, saleOrderCode: null, facilityCode: null, tracking: null },
+      { receiverNo: 2, receiverName: 'Meera Shah', receiverPhone: '9988776655', location: { id: expect.any(String), label: 'Pune office', address: PUNE }, totalUnits: 5, status: null, saleOrderCode: null, facilityCode: null, tracking: null },
     ]);
     expect(o.lines.map((l) => [l.lineNo, l.receiverNo, l.pepCode, l.qty])).toEqual([[1, 1, 'SKU_A', 10], [2, 1, 'SKU_B', 3], [3, 2, 'SKU_A', 5]]);
     expect(await rows('SELECT receiver_no n, total_units u FROM bulk_order_receivers WHERE order_id = ? ORDER BY receiver_no', [o.id])).toEqual([{ n: 1, u: 13 }, { n: 2, u: 5 }]);
@@ -1258,8 +1259,11 @@ describe('bulk orders v2: several receivers per order', () => {
     const before = await rows('SELECT order_id, receiver_no, receiver_name, receiver_phone, address_line, pincode, total_units FROM bulk_order_receivers ORDER BY order_id');
     const qr = (await db()).createQueryRunner();
     try {
+      // the later receiver column (2026-12-04) comes off first and goes back last, as on a real rollback
+      await new BulkReceiverFacility1798200000000().down(qr);
       await new BulkOrderReceivers1796200000000().down(qr);
       await new BulkOrderReceivers1796200000000().up(qr);
+      await new BulkReceiverFacility1798200000000().up(qr);
     } finally {
       await qr.release();
     }
