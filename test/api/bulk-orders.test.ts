@@ -2151,6 +2151,32 @@ describe('bulk orders 2026-12-03: one sale order per receiver', () => {
     expect(await rows('SELECT receiver_no, customer_code FROM bulk_order_receivers WHERE order_id = ? ORDER BY receiver_no', [third.id])).toEqual([{ receiver_no: 1, customer_code: 'C1' }, { receiver_no: 2, customer_code: 'X9' }]);
   });
 
+  it('2026-12-04: each receiver its own warehouse (all its lines, nothing split); mother / child + code rule per receiver', async () => {
+    const o = await two();
+    // receiver 2 from a warehouse that is not a ship-from warehouse: refused at its own field
+    expect(fields(await processIt(o.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'JIVA', receivers: [{ receiverNo: 2, facilityCode: 'NOPE' }] }).expect(400))).toEqual(['receivers[1].facilityCode']);
+    // order warehouse = child, but receiver 1 ships from the mother: receiver 1 now needs its code
+    expect(fields(await processIt(o.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'JIVA', receivers: [{ receiverNo: 1, facilityCode: WH }] }).expect(400))).toEqual(['receivers[0].customerCode']);
+    expect(await count('master_purchase_orders')).toBe(0);
+
+    const done = (await processIt(o.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'JIVA', receivers: [{ receiverNo: 1, facilityCode: WH, customerCode: 'C1' }, { receiverNo: 2, customerCode: null }] }).expect(200)).body.data;
+    expect((done.receivers as { receiverNo: number; facilityCode: string }[]).map((r) => [r.receiverNo, r.facilityCode])).toEqual([[1, WH], [2, 'HYP_CHILD']]);
+    const pos = await rows<{ facility: string; n: number }>('SELECT m.facility, COUNT(d.id) n FROM master_purchase_orders m JOIN details_purchase_orders d ON d.shipmentOrderId = m.uid GROUP BY m.uid ORDER BY m.uid');
+    expect(pos.map((p) => [p.facility, Number(p.n)])).toEqual([[WH, 2], ['HYP_CHILD', 1]]);
+    const csvOf = (n: number) => [...s3Objects(`bulk-orders/${o.poNumber}/sale-order-1/receiver-${n}/`).entries()].find(([k]) => k.endsWith('.csv'))![1];
+    expect(csvOf(1)).toContain(`,C1,${WH},`);
+    expect(csvOf(2)).toContain(',HYP_CHILD,');
+    expect(csvOf(2)).not.toContain(WH);
+    expect(done.events.at(-1).changes.saleOrders.map((x: { receiverNo: number; facilityCode: string }) => [x.receiverNo, x.facilityCode])).toEqual([[1, WH], [2, 'HYP_CHILD']]);
+    // the order row keeps the first sale order's warehouse
+    expect(await rows('SELECT facility_code FROM bulk_orders WHERE id = ?', [o.id])).toEqual([{ facility_code: WH }]);
+
+    // send back clears every receiver's warehouse with its sale order
+    const [r1] = await uploadsOf(o.poNumber);
+    await api().post(`/api/v1/po-verify/${r1.id}/send-back`).set('Cookie', opsExec.cookie).send({ remark: 'other warehouse' }).expect(200);
+    expect(await rows('SELECT facility_code FROM bulk_order_receivers WHERE order_id = ? ORDER BY receiver_no', [o.id])).toEqual([{ facility_code: null }, { facility_code: null }]);
+  });
+
   it('send back one sale order = the whole order back (every receiver), refused while one is in Uniware; processed again = -2-R<n>', async () => {
     const o = await two();
     await processIt(o.id, { facilityCode: 'HYP_CHILD', uniwareChannel: 'Marketing' }).expect(200);
