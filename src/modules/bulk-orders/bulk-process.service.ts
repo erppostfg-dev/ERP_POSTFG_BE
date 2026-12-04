@@ -276,6 +276,8 @@ const asValidated = (
   validatedAt: new Date().toISOString(),
 });
 
+type ShipFrom = Pick<MasterFacility, 'id' | 'code' | 'intransitType' | 'parentFacilityId'>;
+
 /** One sale order to make: the whole order (one receiver), or one receiver of a several-receivers order (2026-12-03). */
 interface SaleGroup {
   /** null = the whole order (one receiver). */
@@ -285,6 +287,8 @@ interface SaleGroup {
   lines: BulkOrderLine[];
   receiver: ReceiverRow | null;
   customerCode: string | null;
+  /** 2026-12-04: the warehouse this sale order ships from (a receiver's own, else the order's). */
+  facility: ShipFrom;
   /** Its saved address rows (same type + delivery address), newest first. */
   book: { id: string; customerCode: string | null; usedCount: number }[];
 }
@@ -295,6 +299,9 @@ interface SaleGroup {
  * 2026-12-03 (user: "like the D2C order"): several receivers = ONE sale order PER RECEIVER (its own address, lines, erp_
  * code, PO number <PO>-R<n>, CSV, po_uploads row); body `receivers: [{ receiverNo, customerCode }]` gives each receiver's
  * code (a mother warehouse needs one per receiver; none typed = the code saved for that receiver's address).
+ * 2026-12-04 (user: "each address can go from a separate warehouse"; every receiver gets ALL its own lines, nothing is
+ * split): `receivers[].facilityCode` = that receiver's warehouse (none = the order's facilityCode); mother / child, the
+ * customer code rule and the CSV / Uniware facility follow each receiver's own warehouse.
  */
 export const processBulkOrder = async (actor: ProcessActor, id: string, body: Record<string, unknown>) => {
   const c = new Checker();
@@ -302,9 +309,10 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
   const uniwareChannel = c.text(body[F.UNIWARE_CHANNEL], F.UNIWARE_CHANNEL, BULK_SALE.CODE_MAX);
   const customerCode = c.text(body[F.CUSTOMER_CODE], F.CUSTOMER_CODE, BULK_SALE.CODE_MAX, false) || null;
   const replaceCode = body[F.REPLACE_CODE] === true;
-  // per receiver codes (several receivers): [{ receiverNo, customerCode }]
+  // per receiver codes + warehouses (several receivers): [{ receiverNo, customerCode, facilityCode }]
   const rawReceivers = body[F.RECEIVERS];
   const typedFor = new Map<number, string | null>();
+  const facilityFor = new Map<number, string>();
   if (rawReceivers !== undefined && rawReceivers !== null) {
     if (!Array.isArray(rawReceivers) || rawReceivers.length > BULK_ORDERS.RECEIVERS_MAX) c.add(F.RECEIVERS, `a list of at most ${BULK_ORDERS.RECEIVERS_MAX} { receiverNo, customerCode }`);
     else rawReceivers.forEach((r: unknown, i: number) => {
@@ -312,19 +320,27 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
       const no = Number(row[F.RECEIVER_NO]);
       if (!Number.isInteger(no) || no < 1) return c.add(`${F.RECEIVERS}[${i}].${F.RECEIVER_NO}`, errorMessage(ERROR_CODES.FIELD_REQUIRED, F.RECEIVER_NO));
       typedFor.set(no, c.text(row[F.CUSTOMER_CODE], `${F.RECEIVERS}[${i}].${F.CUSTOMER_CODE}`, BULK_SALE.CODE_MAX, false) || null);
+      const own = c.text(row[F.FACILITY], `${F.RECEIVERS}[${i}].${F.FACILITY}`, BULK_SALE.CODE_MAX, false);
+      if (own) facilityFor.set(no, own);
     });
   }
-  // a mother or child warehouse (MWH / D2C, 2026-11-25), exactly as the facility master spells it (case matters)
-  const facility = facilityCode
-    ? await AppDataSource.getRepository(MasterFacility).findOne({ select: { id: true, code: true, intransitType: true, parentFacilityId: true }, where: { code: facilityCode, ...SHIP_FROM_WHERE } })
-    : null;
-  if (facilityCode && !facility) c.add(F.FACILITY, `${facilityCode} is not an active mother or child warehouse in the facility master (bulk orders ship from MWH / D2C warehouses)`);
+  // mother or child warehouses (MWH / D2C, 2026-11-25), exactly as the facility master spells them (case matters):
+  // the order's + every receiver's own, one query
+  const wanted = [...new Set([facilityCode, ...facilityFor.values()].filter(Boolean))];
+  const found = wanted.length
+    ? await AppDataSource.getRepository(MasterFacility).find({ select: { id: true, code: true, intransitType: true, parentFacilityId: true }, where: { code: In(wanted), ...SHIP_FROM_WHERE } })
+    : [];
+  // MySQL may match another case: only the exact spelling counts
+  const shipFrom = new Map<string, ShipFrom>(found.filter((f) => wanted.includes(f.code)).map((f) => [f.code, f]));
+  const notShipFrom = (code: string) => `${code} is not an active mother or child warehouse in the facility master (bulk orders ship from MWH / D2C warehouses)`;
+  if (facilityCode && !shipFrom.has(facilityCode)) c.add(F.FACILITY, notShipFrom(facilityCode));
+  for (const [no, code] of facilityFor) if (!shipFrom.has(code)) c.add(`${F.RECEIVERS}[${no - 1}].${F.FACILITY}`, notShipFrom(code));
   c.fail();
+  const facility = shipFrom.get(facilityCode)!;
   const first = await loadOrder(id);
   if (!BULK_SALE.TYPES.includes(first.orderType as BulkOrderType)) throw appError(ERROR_CODES.BULK_PROCESS_TYPE_LATER, first.orderType);
   if (!BULK_PROCESSABLE_STATUSES.includes(first.status)) throw appError(ERROR_CODES.BULK_ORDER_NOT_APPROVED, first.poNumber, first.status);
   const type = first.orderType as BulkOrderType;
-  const mother = groupOf(facility!) === BULK_SALE.GROUP.MOTHER;
   const approvedLines = await AppDataSource.getRepository(BulkOrderLine).find({ where: { orderId: String(first.id) }, order: { lineNo: 'ASC' } });
   const lines = atFixedPrice(type, approvedLines);
   const repriced = lines.filter((l, k) => l.unitPrice !== approvedLines[k].unitPrice || l.discountPct !== approvedLines[k].discountPct);
@@ -336,7 +352,7 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
 
   // the sale orders to make: the whole order, or one per receiver (with lines)
   const c2 = new Checker();
-  if (several) for (const no of typedFor.keys()) if (!receivers.some((r) => r.receiverNo === no)) c2.add(F.RECEIVERS, BULK_SALE.RECEIVER_UNKNOWN(no));
+  if (several) for (const no of new Set([...typedFor.keys(), ...facilityFor.keys()])) if (!receivers.some((r) => r.receiverNo === no)) c2.add(F.RECEIVERS, BULK_SALE.RECEIVER_UNKNOWN(no));
   const groups: SaleGroup[] = [];
   const parts = several
     ? receivers.map((r) => ({ r, ls: lines.filter((l) => l.receiverNo === r.receiverNo) })).filter((p) => p.ls.length)
@@ -352,9 +368,11 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
     // one order: the code typed on the panel; one receiver: its own code, else the code saved for its address (auto fill)
     const code = r ? (typedFor.get(r.receiverNo) ?? savedCode) : customerCode;
     const field = r ? `${F.RECEIVERS}[${r.receiverNo - 1}].${F.CUSTOMER_CODE}` : F.CUSTOMER_CODE;
+    // 2026-12-04: the receiver's own warehouse, else the order's
+    const from = (r && shipFrom.get(facilityFor.get(r.receiverNo) ?? '')) || facility;
     // 2026-12-02 (user): the warehouse decides the sale order: mother = B2B, customer code required; child = not needed
-    if (mother && !code) c2.add(field, r ? `${BULK_SALE.CODE_FOR_MOTHER} (receiver ${r.receiverNo}, ${r.receiverName})` : BULK_SALE.CODE_FOR_MOTHER);
-    groups.push({ receiverNo: r?.receiverNo ?? null, view, lines: ls, receiver: r, customerCode: code, book });
+    if (groupOf(from) === BULK_SALE.GROUP.MOTHER && !code) c2.add(field, r ? `${BULK_SALE.CODE_FOR_MOTHER} (receiver ${r.receiverNo}, ${r.receiverName}, ${from.code})` : BULK_SALE.CODE_FOR_MOTHER);
+    groups.push({ receiverNo: r?.receiverNo ?? null, view, lines: ls, receiver: r, customerCode: code, facility: from, book });
   }
   c2.fail();
   // one Uniware customer code per saved address (user 2026-12-02: "no duplicate customer codes"): another code only when
@@ -367,7 +385,7 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
 
   const now = new Date();
   const today = todayIst(now);
-  const made: { receiverNo: number | null; code: string; customerCode: string | null; uploadId: string; poUid: string; customerId: string | null }[] = [];
+  const made: { receiverNo: number | null; code: string; customerCode: string | null; facilityCode: string; uploadId: string; poUid: string; customerId: string | null }[] = [];
   await AppDataSource.transaction(async (m) => {
     const o = await m.getRepository(BulkOrder).findOne({ where: { id: String(first.id) }, lock: { mode: 'pessimistic_write' } });
     if (!o || !BULK_PROCESSABLE_STATUSES.includes(o.status)) throw appError(ERROR_CODES.BULK_ORDER_NOT_APPROVED, first.poNumber, o?.status ?? 'gone');
@@ -387,7 +405,7 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
       const orderUrl = s3UrlOfKey(`${folder}/${BULK_SALE.ORDER_FILE}`);
       const processedUrl = s3UrlOfKey(`${folder}/processed.json`);
       const csvUrl = s3UrlOfKey(`${folder}/${UNIWARE_CSV.FILE_NAME(soPo, today)}`);
-      const f = { facilityCode: facility!.code, facilityId: facility!.id, uniwareChannel, customerCode: g.customerCode };
+      const f = { facilityCode: g.facility.code, facilityId: g.facility.id, uniwareChannel, customerCode: g.customerCode };
 
       const code = saleOrderCode(BULK_SALE_ORDER_TYPE[type], today, await takeSerial(m, today));
       const v = asValidated(sale, g.lines, skus, f);
@@ -433,10 +451,10 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
         poNumber: soPo, poUid, uniwareCsvUrl: csvUrl, poDate, status: UPLOAD_STATUS.COMPLETED, completedAt: now,
       });
       const uploadId = String(up.identifiers[0].id);
-      const set = { receiverStatus: BULK_ORDER_STATUS.PROCESSING, saleOrderCode: code, uploadId, poUid, customerCode: g.customerCode, customerId, processedBy: actor.id, processedAt: now, saleOrderCount: n };
+      const set = { receiverStatus: BULK_ORDER_STATUS.PROCESSING, saleOrderCode: code, uploadId, poUid, facilityCode: g.facility.code, customerCode: g.customerCode, customerId, processedBy: actor.id, processedAt: now, saleOrderCount: n };
       // its receiver (one per sale order), or the order's receiver row(s) for a one-receiver order
       await m.getRepository(BulkOrderReceiver).update(g.receiverNo === null ? { orderId: String(o.id) } : { orderId: String(o.id), receiverNo: g.receiverNo }, set);
-      made.push({ receiverNo: g.receiverNo, code, customerCode: g.customerCode, uploadId, poUid, customerId });
+      made.push({ receiverNo: g.receiverNo, code, customerCode: g.customerCode, facilityCode: g.facility.code, uploadId, poUid, customerId });
 
       // S3 at the very end (below): a failure rolls the rows back (an unused file may stay, never a half-made sale order)
       files.push([orderUrl, `${JSON.stringify(orderJson(sale, g.lines, code, f, g.receiver ? [g.receiver] : receivers), null, 2)}\n`]);
@@ -444,15 +462,15 @@ export const processBulkOrder = async (actor: ProcessActor, id: string, body: Re
       files.push([csvUrl, csvOf(v, poDate, code)]);
     }
 
-    // the order row keeps the first sale order (every receiver has its own: bulk_order_receivers)
+    // the order row keeps the first sale order + its warehouse (every receiver has its own: bulk_order_receivers)
     const lead = made[0];
     await m.getRepository(BulkOrder).update({ id: String(o.id) }, {
-      status: BULK_ORDER_STATUS.PROCESSING, facilityCode: facility!.code, uniwareChannel, customerCode: lead.customerCode, customerId: lead.customerId,
+      status: BULK_ORDER_STATUS.PROCESSING, facilityCode: lead.facilityCode, uniwareChannel, customerCode: lead.customerCode, customerId: lead.customerId,
       processedBy: actor.id, processedAt: now, uploadId: lead.uploadId, poUid: lead.poUid, saleOrderCode: lead.code, saleOrderCount: n, updatedAt: now, totalValue,
     });
     await addEvent(m, String(o.id), BULK_EVENT.PROCESSED, actor.id, null, {
-      saleOrderCode: lead.code, facilityCode: facility!.code, uniwareChannel, customerCode: lead.customerCode, uploadId: lead.uploadId,
-      ...(several ? { saleOrders: made.map((x) => ({ receiverNo: x.receiverNo, saleOrderCode: x.code, customerCode: x.customerCode, uploadId: x.uploadId })) } : {}),
+      saleOrderCode: lead.code, facilityCode: lead.facilityCode, uniwareChannel, customerCode: lead.customerCode, uploadId: lead.uploadId,
+      ...(several ? { saleOrders: made.map((x) => ({ receiverNo: x.receiverNo, saleOrderCode: x.code, facilityCode: x.facilityCode, customerCode: x.customerCode, uploadId: x.uploadId })) } : {}),
       ...(repriced.length ? { repricedLines: repriced.map((l) => l.lineNo), unitPrice: BULK_ORDERS.FIXED_UNIT_PRICE[type] } : {}),
     });
     for (const [url, text] of files) await writeS3Text(url, text);
@@ -517,7 +535,7 @@ export const bulkSendBack = async (uploadId: string, remark: string, by: Process
         status: o.decidedBy ? BULK_ORDER_STATUS.APPROVED : BULK_ORDER_STATUS.SUBMITTED, facilityCode: null, uniwareChannel: null, customerCode: null, customerId: null,
         processedBy: null, processedAt: null, uploadId: null, poUid: null, saleOrderCode: null, updatedAt: new Date(),
       });
-      await m.getRepository(BulkOrderReceiver).update({ orderId: String(o.id) }, { receiverStatus: null, saleOrderCode: null, uploadId: null, poUid: null, customerCode: null, customerId: null, processedBy: null, processedAt: null });
+      await m.getRepository(BulkOrderReceiver).update({ orderId: String(o.id) }, { receiverStatus: null, saleOrderCode: null, uploadId: null, poUid: null, facilityCode: null, customerCode: null, customerId: null, processedBy: null, processedAt: null });
       await addEvent(m, String(o.id), BULK_EVENT.SENT_BACK, by.id, remark, {
         saleOrderCode: codes[0] ?? null, uploadId: String(u.id), ...(others.length ? { saleOrderCodes: codes, uploadIds: [u, ...others].map((x) => String(x.id)) } : {}),
       });

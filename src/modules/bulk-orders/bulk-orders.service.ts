@@ -1406,6 +1406,8 @@ export const orderFull = async (o: BulkOrder) => {
       receiverNo: r.receiverNo, receiverName: r.receiverName, receiverPhone: r.receiverPhone,
       location: { id: r.locationId ? String(r.locationId) : null, label: r.locationLabel, address: { line: r.addressLine, city: r.city, state: r.state, pincode: r.pincode } },
       totalUnits: r.totalUnits, status: r.receiverStatus, saleOrderCode: r.saleOrderCode,
+      // 2026-12-04: the warehouse its sale order ships from (each receiver its own); null until processed
+      facilityCode: r.facilityCode,
       tracking: r.awb || r.dispatchedAt || r.courierStatus ? {
         awb: r.awb, courier: r.courier, courierStatus: r.courierStatus, link: r.trackingLink, dispatchedAt: r.dispatchedAt,
         deliveredAt: r.deliveredAt, invoiceCode: r.invoiceCode, checkedAt: r.trackingCheckedAt,
