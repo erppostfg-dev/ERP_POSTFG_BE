@@ -153,7 +153,7 @@ describe('engine API', () => {
     const b = await seedPo('ENG-B', 40, 4000, { labelsLink: at(9) });
     const res = (await api().post(`${V}/engine/run`).set('Cookie', admin.cookie).expect(200)).body.data;
     expect(res.summary).toMatchObject({ pos: 2, sendUnits: 60 });
-    const [run] = await rows('opw_engine_runs');
+    const [run] = await rows('SELECT * FROM opw_engine_runs ORDER BY id');
     expect(run).toMatchObject({ load_id: load, status: 'done', trigger_source: 'button' });
     expect(await count('opw_engine_pos')).toBe(2);
 
@@ -181,7 +181,7 @@ describe('engine API', () => {
     await seedStock(60);
     await seedPo('ENG-C', 100, 10000);
     await api().post(`${V}/engine/run`).set('Cookie', admin.cookie).expect(200);
-    const [p] = await rows('opw_engine_pos');
+    const [p] = await rows('SELECT * FROM opw_engine_pos ORDER BY id');
     expect(p).toMatchObject({ tag: 'at_risk', send_units: 0 }); // 60 of 100 < 90 %
     expect(Number(p.loss_value)).toBe(10000);
     await seedStock(200);

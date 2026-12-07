@@ -158,6 +158,8 @@
   "GET /po-working/options",
   "GET /po-working/settings",
   "GET /po-working/settings/history",
+  "GET /po-working/sku-short",
+  "GET /po-working/sku-short/pos",
   "GET /po-working/stock",
   "GET /po-working/stock/status",
   "GET /price-differences",

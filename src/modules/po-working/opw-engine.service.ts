@@ -36,6 +36,17 @@ const currentLoad = async (): Promise<{ id: number; dataDay: string | null } | n
   return r ? { id: num(r.id), dataDay: day(r.data_day) } : null;
 };
 
+/** Planners' virtual stock entries (step 5); [] before migration OpwSkuShort. */
+export const virtualStockRows = async (): Promise<{ id: number; warehouse: string; sku: string; qty: number; receivedBy: string; note: string | null; isActive: boolean }[]> => {
+  const [t] = await AppDataSource.query<{ n: number }[]>(
+    'SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [TABLES.OPW_VIRTUAL_STOCK]);
+  if (!num(t?.n)) return [];
+  const rows = await AppDataSource.query<Raw[]>(
+    `SELECT v.id, f.code w, s.pep_code s, v.qty, DATE_FORMAT(v.received_by, '%Y-%m-%d') d, v.note, v.is_active a
+       FROM ${TABLES.OPW_VIRTUAL_STOCK} v JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = v.facility_id JOIN ${TABLES.MASTER_SKUS} s ON s.id = v.sku_id`);
+  return rows.map((r) => ({ id: num(r.id), warehouse: txt(r.w), sku: txt(r.s), qty: num(r.qty), receivedBy: txt(r.d), note: r.note === null ? null : txt(r.note), isActive: num(r.a) === 1 }));
+};
+
 /** Gathers the engine's input (read only). */
 export const gatherEngineInput = async (load: { id: number; dataDay: string | null }, today = istToday()): Promise<{ input: EngineIn; open: OpenPoRow[]; overdue: { units: number; lines: number } }> => {
   const settings = await readOpwSettings();
@@ -85,6 +96,12 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
   const putaway = await AppDataSource.query<Raw[]>(
     `SELECT facility_code w, sku_code s, putaway_pending q FROM ${TABLES.OPW_STOCK_SKUS} WHERE load_id = ? AND putaway_pending > 0`, [load.id]);
   for (const p of putaway) add(txt(p.w), txt(p.s), { day: addDays(today, putawayOf(txt(p.w))), qty: num(p.q), what: 'putaway', ref: null });
+  // planners' virtual stock (step 5): counted from its received-by date (+ putaway) while that date has not passed
+  const virtual = await virtualStockRows();
+  for (const v of virtual) {
+    if (!v.isActive || v.receivedBy < today) continue;
+    add(v.warehouse, v.sku, { day: addDays(v.receivedBy, putawayOf(v.warehouse)), qty: v.qty, what: 'virtual', ref: v.note });
+  }
 
   // Uniware: open sale order lines per PO x facility x SKU, POs whose sale order is closed
   const soRows = await AppDataSource.query<Raw[]>(
@@ -214,6 +231,22 @@ export const runEngineNow = async (opts: { trigger: string; by?: { id: number | 
     await qr.release();
     running = false;
   }
+};
+
+/**
+ * After a virtual stock change (step 5): run again so the plan counts it. A run already going = one more run after it
+ * (never two at once, never lost); no stock load yet = nothing to do.
+ */
+let again = false;
+export const requestEngineRun = (trigger: string = OPW_ENGINE.TRIGGER.VIRTUAL_STOCK): void => {
+  if (running) { again = true; return; }
+  runEngineNow({ trigger })
+    .catch((e: unknown) => {
+      const code = (e as { code?: string }).code;
+      if (code === ERROR_CODES.OPW_ENGINE_BUSY) { again = true; return; }
+      if (code !== ERROR_CODES.OPW_ENGINE_NO_STOCK) log.warn(LOG_SOURCE.APP, `${LOG} run after a virtual stock change failed (Run now tries again)`, { error: e instanceof Error ? e.message : String(e) });
+    })
+    .finally(() => { if (again && !running) { again = false; requestEngineRun(trigger); } });
 };
 
 /** After a new stock load: run the engine (a failure is logged; the screen keeps the last good run). */
