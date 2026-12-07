@@ -196,6 +196,10 @@ export const ERRORS = {
   MASTER_BULK_NOT_SUPPORTED: define(400, (type: string, ok: string) => `Bulk upload is not available for "${type}" yet (now: ${ok})`),
   MASTER_BULK_TOO_MANY: define(400, (rows: number, max: number) => `The file has ${rows} rows: at most ${max} per upload (split it)`),
   MASTER_BULK_HAS_ERRORS: define(422, (n: number) => `${n} row(s) have problems: nothing was saved. Fix them (see the list) and upload again`),
+  // Open PO Working daily stock (2026-12-07, step 2)
+  OPW_STOCK_NO_FILES: define(404, (missing: string) => `No daily Uniware file found in S3 for: ${missing} (the in-transit robot stores them every morning)`),
+  OPW_STOCK_BAD_FILE: define(422, (file: string, why: string) => `${file}: ${why}`),
+  OPW_STOCK_BUSY: define(409, () => 'The daily stock is being loaded right now: wait a minute and look again'),
   USER_ID_NOT_FOUND: define(404, (id: string) => `No user ${id}`),
   // --- Feedback (2026-10-29, constants/feedback.ts) ---
   FEEDBACK_NOT_FOUND: define(404, (id: string) => `No feedback item ${id}`),

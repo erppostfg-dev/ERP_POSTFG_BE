@@ -160,6 +160,10 @@ export const TABLES = {
   OPW_CITY_RATE_CITIES: 'opw_city_rate_cities',
   OPW_SKU_PACKS: 'opw_sku_packs',
   OPW_CHANGE_LOGS: 'opw_change_logs',
+  OPW_STOCK_LOADS: 'opw_stock_loads',
+  OPW_STOCK_BATCHES: 'opw_stock_batches',
+  OPW_STOCK_SKUS: 'opw_stock_skus',
+  OPW_SO_LINES: 'opw_so_lines',
 } as const;
 
 /** master_sku_components.stage: which split file a combo's parts come from (the report splits in two stages). */

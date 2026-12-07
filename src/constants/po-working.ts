@@ -97,6 +97,9 @@ export const OPW_ROUTES = {
   BULK_CHECK: '/masters/:type/bulk/check',
   BULK_APPLY: '/masters/:type/bulk/apply',
   OPTIONS: '/options',
+  STOCK_STATUS: '/stock/status',
+  STOCK: '/stock',
+  STOCK_REFRESH: '/stock/refresh',
 } as const;
 
 /**
@@ -137,4 +140,57 @@ export const OPW_TAT_FILE = {
   SAME_BUILDING: { HYP_B2B_GGN: 'GGN_WAREHOUSE', HYP_B2B_MUM2: 'MUM_WAREHOUSE2' } as Record<string, string>,
   /** Small words kept lower case in a rate city name (REST OF NORTH -> Rest of North). */
   LOWER_WORDS: ['of', 'and'],
+} as const;
+
+/**
+ * Daily stock (step 2, 2026-12-07; modules/po-working/opw-stock.ts). Read from the in-transit robot's daily Uniware
+ * files in S3 (inventory/Daily Inputs/..., stored every morning; read only, Ajay's files are never changed). One load =
+ * the newest copy of the three files on or before a day -> opw_stock_loads + its rows. Only the mother warehouses
+ * (master_facilities intransit_type MWH, no parent, active) are kept for stock; open B2B sale orders for every facility.
+ */
+export const OPW_STOCK = {
+  FILES: {
+    SHELFWISE: 'Export-Shelfwise Inventory.csv',
+    SNAPSHOT: 'Export-Inventory Snapshot.csv',
+    SALE_ORDERS: 'Export-B2B Sale Orders.csv',
+  },
+  /** master_facilities.intransit_type of a mother warehouse (stock the engine allocates). */
+  MOTHER_TYPE: 'MWH',
+  /** Shelfwise: only this inventory type is usable; GOOD shelves switched off for allocation / sync are not. */
+  GOOD_TYPE: 'GOOD_INVENTORY',
+  TRUE: 'true',
+  /** Sale orders done or dropped: not kept (the rest = open). */
+  CLOSED_SO_STATUSES: ['COMPLETE', 'CANCELLED'],
+  /** A shelf row's kind (opw_stock_batches.kind). */
+  KIND: { USABLE: 'usable', BAD: 'bad', QC_REJECTED: 'qc_rejected', ALLOCATION_OFF: 'allocation_off', SYNC_OFF: 'sync_off' },
+  /** Shelf life buckets on the screen (months left at the data day); fresh = the setting b2bMinShelfMonths. */
+  SHORT_MONTHS: 6,
+  /** The server looks for newer files this often (not on a laptop). */
+  CHECK_MINUTES: 60,
+  /** Rows written per INSERT. */
+  INSERT_CHUNK: 1000,
+  /** Load status. */
+  STATUS: { LOADING: 'loading', LOADED: 'loaded', FAILED: 'failed' },
+  TRIGGER: { TIMER: 'timer', BUTTON: 'button', SCRIPT: 'script' },
+  /** GET /stock: rows per page (max). */
+  PAGE_MAX: 500,
+} as const;
+export type OpwStockKind = (typeof OPW_STOCK.KIND)[keyof typeof OPW_STOCK.KIND];
+
+/** Shelfwise / snapshot / sale order columns read (= the robot's export headers, constants/intransit-uniware-exports.ts). */
+export const OPW_STOCK_COLUMNS = {
+  SHELFWISE: {
+    FACILITY: 'Facility', SKU: 'Item Type SKU Code', NAME: 'Item Type Name', TYPE: 'Inventory Type', ALLOCATION: 'Inventory Allocation',
+    SYNC: 'Inventory Sync', QTY: 'Quantity', BLOCKED: 'Quantity Blocked', EXPIRY: 'Expiry',
+  },
+  SNAPSHOT: {
+    FACILITY: 'Facility', SKU: 'Item SkuCode', NAME: 'Item Type Name', INVENTORY: 'Inventory', OPEN_SALE: 'Open Sale',
+    PUTAWAY: 'Putaway Pending', IN_TRANSFER: 'Stock In Transfer', OPEN_PURCHASE: 'Open Purchase',
+  },
+  SALE_ORDERS: {
+    CODE: 'Sale Order Code', PO: 'Display Order Code', SKU: 'Item SKU Code', CHANNEL_PRODUCT: 'Channel Product ID', CHANNEL: 'Channel Name',
+    ORDER_AT: 'Order Date as dd/mm/yyyy hh:MM:ss', STATUS: 'Sale Order Status', TOTAL: 'Total Quantity', UNALLOCATED: 'Unallocated Quantity',
+    UNFULFILLABLE: 'Unfulfillable Quantity', ALLOCATED: 'Allocated Quantity', CANCELLED: 'Cancelled Quantity', IN_PROCESS: 'In Process Quantity',
+    COMPLETE: 'Complete Quantity', FACILITY: 'Facility',
+  },
 } as const;

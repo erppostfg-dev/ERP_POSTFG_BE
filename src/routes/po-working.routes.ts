@@ -7,6 +7,7 @@ import {
   addRow, bulkApply, bulkCheck, editRow, formOptions, listMaster, rowHistory, setRowActive,
 } from '../modules/po-working/opw-masters.service';
 import { getOpwSettings, saveOpwSettings, settingsHistory } from '../modules/po-working/opw-settings.service';
+import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
 import { appError } from '../utils/AppError';
 
 /*
@@ -22,6 +23,9 @@ import { appError } from '../utils/AppError';
  *   GET   /masters/:type/:id/history      viewer -> OpwHistoryItem[]
  *   POST  /masters/:type/bulk/check       editor: { rows: [{ <file keys>, <fields> }], remark? } -> { rows, counts } (nothing saved)
  *   POST  /masters/:type/bulk/apply       editor: same -> { rows, counts }; any row problem -> 422 MASTER_BULK_HAS_ERRORS, nothing saved
+ *   GET   /stock/status                   viewer -> { current load (data day, files, counts), lastAttempt (when newer and not loaded), freshMonths, shortMonths, checkMinutes }
+ *   GET   /stock                          viewer: ?warehouse=&q=&only=leftOut|short&page=&size= -> { load, warehouses, rows (per warehouse x SKU: fresh / aged / short / expired / no expiry, left out by reason, snapshot), total }
+ *   POST  /stock/refresh                  editor -> { loadId, dataDay, counts } (404 OPW_STOCK_NO_FILES, 409 OPW_STOCK_BUSY, 422 OPW_STOCK_BAD_FILE)
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
  * 400 VALIDATION_FAILED [{ field, code, message }] for any bad value / unknown :type.
  */
@@ -49,6 +53,9 @@ router.get(OPW_ROUTES.SETTINGS, ...viewer, answer(() => getOpwSettings()));
 router.put(OPW_ROUTES.SETTINGS, ...editor, answer((req) => saveOpwSettings(req.body, actor(req))));
 router.get(OPW_ROUTES.SETTINGS_HISTORY, ...viewer, answer(() => settingsHistory()));
 router.get(OPW_ROUTES.OPTIONS, ...viewer, answer(() => formOptions()));
+router.get(OPW_ROUTES.STOCK_STATUS, ...viewer, answer(() => stockStatus()));
+router.get(OPW_ROUTES.STOCK, ...viewer, answer((req) => listStock(req.query as Record<string, unknown>)));
+router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
 
 router.post(OPW_ROUTES.BULK_CHECK, ...editor, answer((req) => bulkCheck(req.params.type, req.body, actor(req))));
 router.post(OPW_ROUTES.BULK_APPLY, ...editor, answer((req) => bulkApply(req.params.type, req.body, actor(req))));
