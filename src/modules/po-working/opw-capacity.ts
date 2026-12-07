@@ -1,8 +1,9 @@
 import { AppDataSource } from '../../config/data-source';
-import { ERROR_CODES, OPW_CAPACITY, OPW_ENGINE, OPW_STOCK, TABLES } from '../../constants';
+import { ERROR_CODES, OPW_CAPACITY, OPW_ENGINE, OPW_PACKAGES, OPW_STOCK, TABLES } from '../../constants';
 import { appError } from '../../utils/AppError';
 import { istToday } from '../intransit/input-store';
 import { addDays } from './opw-open-pos';
+import { stageOf, uniwareStates } from './opw-packages';
 
 /*
  * Open PO Working step 8 (2026-12-07): table capacity. READ ONLY. From the engine's newest good run (opw_engine_pos),
@@ -107,10 +108,14 @@ const entriesOf = async (run: RunRow, today: string, days: readonly string[], wa
       `SELECT po_number p, facility_code f, SUM(allocated_qty + in_process_qty) q FROM ${TABLES.OPW_SO_LINES}
         WHERE load_id = ?${warehouse ? ' AND BINARY facility_code = ?' : ''} GROUP BY po_number, facility_code HAVING q > 0`,
       [run.loadId, ...(warehouse ? [warehouse] : [])]);
+    // step 9: the Uniware sync's package state splits it: packed (not RTS) = its own column; RTS / dispatched = off the tables
+    const states = await uniwareStates([...byKey.values()].map((b) => b.uid));
     for (const s of so) {
       const b = byKey.get(k2(txt(s.p), txt(s.f)));
       if (!b) continue;
-      entries.push({ ...b, col: C.ALLOCATED, packDay: null, units: num(s.q), status: null, short: 0, sendUnits: 0, remainingUnits: 0, capacityShort: false });
+      const stage = stageOf(states.get(b.uid), null);
+      if (stage === OPW_PACKAGES.STAGE.RTS || stage === OPW_PACKAGES.STAGE.DISPATCHED || stage === OPW_PACKAGES.STAGE.CANCELLED) continue;
+      entries.push({ ...b, col: stage === OPW_PACKAGES.STAGE.PACKED ? C.PACKED : C.ALLOCATED, packDay: null, units: num(s.q), status: null, short: 0, sendUnits: 0, remainingUnits: 0, capacityShort: false });
     }
   }
   return entries;
@@ -131,7 +136,7 @@ export const capacityGrid = async (query: Record<string, unknown>) => {
   const mothers = await motherWarehouses();
   const codes = mothers.map((m) => m.code);
   const warehouse = warehouseOf(query.warehouse, codes);
-  const columns = [...days, C.LATER, C.NO_CLARITY, C.ALLOCATED, C.PUTAWAY];
+  const columns = [...days, C.LATER, C.NO_CLARITY, C.ALLOCATED, C.PACKED, C.PUTAWAY];
   const picked = warehouse ? mothers.filter((m) => m.code === warehouse) : mothers;
   const set = picked.filter((m) => m.capacity !== null);
   const capacityUnits = set.length ? set.reduce((a, m) => a + m.capacity!, 0) : null;
@@ -157,7 +162,7 @@ export const capacityGrid = async (query: Record<string, unknown>) => {
     const g = groupMap.get(e.group) ?? {};
     groupMap.set(e.group, g);
     add(g, e.col, e.units); add(totals, e.col, e.units);
-    if (e.col === C.ALLOCATED) continue;
+    if (e.col === C.ALLOCATED || e.col === C.PACKED) continue;
     openPos[e.col] = (openPos[e.col] ?? 0) + 1;
     if (e.status === OPW_CAPACITY.STATUS.PLANNED) add(status.planned, e.col, e.units);
     if (e.status === OPW_CAPACITY.STATUS.PARTIAL) add(status.partial, e.col, e.units);
@@ -186,7 +191,7 @@ export const capacityPos = async (query: Record<string, unknown>) => {
   const codes = (await motherWarehouses()).map((m) => m.code);
   const warehouse = warehouseOf(query.warehouse, codes);
   const col = txt(query.col).trim();
-  const okCols: string[] = [...days, C.LATER, C.NO_CLARITY, C.ALLOCATED];
+  const okCols: string[] = [...days, C.LATER, C.NO_CLARITY, C.ALLOCATED, C.PACKED];
   if (!okCols.includes(col)) {
     throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'col', code: 'FIELD_NOT_ONE_OF', message: `col must be one of ${okCols.join(', ')}` }]);
   }

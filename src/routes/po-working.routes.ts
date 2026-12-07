@@ -9,6 +9,7 @@ import {
 import { getOpwSettings, saveOpwSettings, settingsHistory } from '../modules/po-working/opw-settings.service';
 import { enginePo, engineStatus, listOpenPosWithEngine, requestEngineRun, runEngineNow } from '../modules/po-working/opw-engine.service';
 import { capacityGrid, capacityPos } from '../modules/po-working/opw-capacity';
+import { packagesOfPo } from '../modules/po-working/opw-packages';
 import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } from '../modules/po-working/opw-final-actions';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
@@ -38,6 +39,7 @@ import { appError } from '../utils/AppError';
  *   GET   /sku-short/pos                  viewer: ?warehouse=&sku=&window= -> the POs needing that SKU there, in the engine's order
  *   GET   /capacity                       viewer: ?warehouse=all|<mother> -> units to pack per channel group per day vs packing capacity (step 8, newest engine run, read only)
  *   GET   /capacity/pos                   viewer: ?warehouse=&col=<day>|later|no_clarity|allocated&group= -> the POs behind a cell
+ *   GET   /packages/pos/:uid              viewer -> { uid, syncAt, state } what the PO Uniware sync stored (sale order, packages, courier, AWB, invoice); step 9, read only
  *   masters virtual-stock / sku-remarks (step 5) use the /masters/:type routes; a virtual stock write runs the engine again
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
  * 400 VALIDATION_FAILED [{ field, code, message }] for any bad value / unknown :type.
@@ -87,6 +89,8 @@ router.get(OPW_ROUTES.FINAL_ACCURACY, ...viewer, answer((req) => finalAccuracy(r
 // step 8: table capacity (read only)
 router.get(OPW_ROUTES.CAPACITY, ...viewer, answer((req) => capacityGrid(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.CAPACITY_POS, ...viewer, answer((req) => capacityPos(req.query as Record<string, unknown>)));
+// step 9: packages from Uniware (read only; made in Uniware by the warehouse)
+router.get(OPW_ROUTES.PACKAGES_PO, ...viewer, answer((req) => packagesOfPo(req.params.uid)));
 
 /** A write to a master the engine plans with (virtual stock step 5, rules step 6): the engine runs again, so every tab
  * shows the new plan without a Refresh (one at a time; a save during a run = one more run after it). */

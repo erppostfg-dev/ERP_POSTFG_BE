@@ -51,7 +51,7 @@ describe('table capacity', () => {
     const d = await grid();
     expect(d).toMatchObject({ today, warehouse: 'all', run: null, groups: [], warnPct: 80, fullPct: 100 });
     expect(d.days).toEqual([0, 1, 2, 3, 4, 5, 6].map(at));
-    expect(d.columns.slice(7)).toEqual(['later', 'no_clarity', 'allocated', 'putaway']);
+    expect(d.columns.slice(7)).toEqual(['later', 'no_clarity', 'allocated', 'packed', 'putaway']);
     expect(d.capacity).toEqual({ units: null, tables: null, unitsPerTable: null, notSet: [WH] });
     expect(d.warehouses).toEqual([{ code: WH, tables: null, unitsPerTable: null, capacity: null }]);
     await api().get(`${V}/capacity?warehouse=NOPE`).set('Cookie', viewer.cookie).expect(400);

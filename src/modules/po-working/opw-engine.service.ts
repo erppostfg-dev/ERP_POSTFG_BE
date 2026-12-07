@@ -6,6 +6,7 @@ import { log } from '../../utils/logger';
 import { istToday } from '../intransit/input-store';
 import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEngine, WhRules } from './opw-engine';
 import { currentFinals, type OpwFinalBrief } from './opw-final-read';
+import { packBriefOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
 import { addDays, listOpenPos, type OpenPoRow } from './opw-open-pos';
 import { readOpwSettings, tieOrderOf } from './opw-settings.service';
 
@@ -129,6 +130,8 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
 
   // step 7: the planners' current final actions (the engine respects them)
   const finals = await currentFinals(uids);
+  // step 9: what the PO Uniware sync saw (fresher than the daily file): fully dispatched / complete = nothing left to send
+  const states = await uniwareStates(uids);
   const pos: EnginePoIn[] = open.map((r) => {
     const mine = poLines.get(r.uid) ?? [];
     const avg = r.orderedQty > 0 ? r.orderedValue / r.orderedQty : 0;
@@ -141,12 +144,14 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
     } else {
       lines = mine.filter((l) => l.qty > 0).map((l) => ({ sku: l.sku, ordered: l.qty, done: isClosed ? l.qty : 0, cancelled: 0, remaining: isClosed ? 0 : l.qty, unitPrice: l.value / l.qty }));
     }
+    const sent = uniwareSent(states.get(r.uid));
+    if (sent) lines = lines.map((l) => ({ ...l, done: l.done + l.remaining, remaining: 0 }));
     const done = lines.some((l) => l.done > 0) && lines.some((l) => l.remaining > 0);
     return {
       uid: r.uid, poNumber: r.poNumber, warehouse: r.warehouse, isMother: r.isMother, poType: r.poType, priority: r.priority,
       minFillPct: r.minFillPct, partialAllowed: r.partialAllowed, deadline: r.deadline, deadlineSource: r.deadlineSource, lanes: r.lanes,
       orderedValue: r.orderedValue, partialPick: OPW_ENGINE.PARTIAL_PICK_RE.test(r.pickListNo ?? '') || done, closedInUniware: isClosed, lines,
-      finalAction: finals.get(r.uid)?.action ?? null,
+      finalAction: finals.get(r.uid)?.action ?? null, uniwareSent: sent,
     };
   });
   return { input: { today, pos, pools, incoming, warehouses, mothers, settings: {
@@ -326,11 +331,15 @@ export const finalOnRow = (f: OpwFinalBrief | undefined, engine: EngineBrief | n
 export const listOpenPosWithEngine = async () => {
   const list = await listOpenPos();
   const { runId, map } = await engineBriefs();
-  const finals = await currentFinals(list.rows.map((r) => r.uid));
+  const uids = list.rows.map((r) => r.uid);
+  const finals = await currentFinals(uids);
+  const states = await uniwareStates(uids);
   const today = istToday();
-  return { ...list, engineRunId: runId, rows: list.rows.map((r) => {
+  return { ...list, engineRunId: runId, uniwareSyncAt: await uniwareSyncAt(), rows: list.rows.map((r) => {
     const engine = map.get(r.uid) ?? null;
-    return { ...r, engine, final: finalOnRow(finals.get(r.uid), engine, today) };
+    const f = finals.get(r.uid);
+    // step 9: packages + stage from Uniware (read only)
+    return { ...r, engine, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null) };
   }) };
 };
 
