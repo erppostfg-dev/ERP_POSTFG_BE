@@ -272,3 +272,180 @@ export class OpwChangeLog {
   @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
   createdAt: Date;
 }
+
+/*
+ * Daily stock (step 2, 2026-12-07; modules/po-working/opw-stock.ts). One load = one read of the robot's daily Uniware
+ * files; its rows point at it by load_id (no foreign keys: rows are written in chunks; a failed load stays 'failed' and
+ * the screen reads the newest 'loaded' one). Facility / SKU kept as text exactly as Uniware writes them (facility codes:
+ * upper and lower case are different facilities); facility_id filled when the code is in master_facilities.
+ */
+
+/** One read of the daily files: which copies, when, counts, outcome. */
+@Entity({ name: TABLES.OPW_STOCK_LOADS })
+@Index('idx_opw_stock_loads_status', ['status', 'id'])
+export class OpwStockLoad {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** The day of the shelfwise file used (IST): the screen's "data as of". */
+  @Column({ name: 'data_day', type: 'date', nullable: true })
+  dataDay: string | null;
+
+  /** Per file: { day, key } of the S3 copy read. */
+  @Column({ name: 'files', type: 'json', nullable: true })
+  files: Record<string, { day: string; key: string }> | null;
+
+  /** loading | loaded | failed (OPW_STOCK.STATUS). */
+  @Column({ name: 'status', type: 'varchar', length: 20 })
+  status: string;
+
+  /** Rows read / kept / left out (by reason), per warehouse. */
+  @Column({ name: 'counts', type: 'json', nullable: true })
+  counts: Record<string, unknown> | null;
+
+  @Column({ name: 'error', type: 'varchar', length: 1000, nullable: true })
+  error: string | null;
+
+  /** timer | button | script (OPW_STOCK.TRIGGER). */
+  @Column({ name: 'trigger_source', type: 'varchar', length: 20 })
+  triggerSource: string;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'started_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  startedAt: Date;
+
+  @Column({ name: 'finished_at', type: 'datetime', precision: 6, nullable: true })
+  finishedAt: Date | null;
+}
+
+/** Shelfwise stock of a mother warehouse summed per SKU x expiry x kind (usable, or the reason it is left out). */
+@Entity({ name: TABLES.OPW_STOCK_BATCHES })
+@Index('idx_opw_stock_batches_load', ['loadId', 'facilityCode', 'skuCode'])
+export class OpwStockBatch {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
+  id: string;
+
+  @Column({ name: 'load_id', type: 'int' })
+  loadId: number;
+
+  @Column({ name: 'facility_id', type: 'int', nullable: true })
+  facilityId: number | null;
+
+  @Column({ name: 'facility_code', type: 'varchar', length: 100, collation: 'utf8mb4_bin' })
+  facilityCode: string;
+
+  @Column({ name: 'sku_code', type: 'varchar', length: 100 })
+  skuCode: string;
+
+  /** Batch expiry (null = Uniware gave none). */
+  @Column({ name: 'expiry_date', type: 'date', nullable: true })
+  expiryDate: string | null;
+
+  /** usable | bad | qc_rejected | allocation_off | sync_off (OPW_STOCK.KIND). */
+  @Column({ name: 'kind', type: 'varchar', length: 20 })
+  kind: string;
+
+  @Column({ name: 'qty', type: 'int' })
+  qty: number;
+
+  /** Part of qty already blocked (allocated) in Uniware. */
+  @Column({ name: 'blocked_qty', type: 'int', default: 0 })
+  blockedQty: number;
+}
+
+/** Inventory Snapshot of a mother warehouse per SKU (on hand, open sale, putaway, in transfer, open purchase). */
+@Entity({ name: TABLES.OPW_STOCK_SKUS })
+@Index('idx_opw_stock_skus_load', ['loadId', 'facilityCode', 'skuCode'])
+export class OpwStockSku {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
+  id: string;
+
+  @Column({ name: 'load_id', type: 'int' })
+  loadId: number;
+
+  @Column({ name: 'facility_id', type: 'int', nullable: true })
+  facilityId: number | null;
+
+  @Column({ name: 'facility_code', type: 'varchar', length: 100, collation: 'utf8mb4_bin' })
+  facilityCode: string;
+
+  @Column({ name: 'sku_code', type: 'varchar', length: 100 })
+  skuCode: string;
+
+  @Column({ name: 'product_name', type: 'varchar', length: 255, nullable: true })
+  productName: string | null;
+
+  @Column({ name: 'inventory', type: 'int', default: 0 })
+  inventory: number;
+
+  @Column({ name: 'open_sale', type: 'int', default: 0 })
+  openSale: number;
+
+  @Column({ name: 'putaway_pending', type: 'int', default: 0 })
+  putawayPending: number;
+
+  @Column({ name: 'in_transfer', type: 'int', default: 0 })
+  inTransfer: number;
+
+  @Column({ name: 'open_purchase', type: 'int', default: 0 })
+  openPurchase: number;
+}
+
+/** An open Uniware B2B sale order line (status not COMPLETE / CANCELLED): what is still to ship per PO x SKU. */
+@Entity({ name: TABLES.OPW_SO_LINES })
+@Index('idx_opw_so_lines_load_po', ['loadId', 'poNumber'])
+export class OpwSoLine {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
+  id: string;
+
+  @Column({ name: 'load_id', type: 'int' })
+  loadId: number;
+
+  @Column({ name: 'sale_order_code', type: 'varchar', length: 100 })
+  saleOrderCode: string;
+
+  /** Display Order Code = the channel's PO number. */
+  @Column({ name: 'po_number', type: 'varchar', length: 255 })
+  poNumber: string;
+
+  @Column({ name: 'sku_code', type: 'varchar', length: 100 })
+  skuCode: string;
+
+  @Column({ name: 'channel_product_id', type: 'varchar', length: 255, nullable: true })
+  channelProductId: string | null;
+
+  @Column({ name: 'channel', type: 'varchar', length: 100, nullable: true })
+  channel: string | null;
+
+  @Column({ name: 'facility_code', type: 'varchar', length: 100, collation: 'utf8mb4_bin', nullable: true })
+  facilityCode: string | null;
+
+  @Column({ name: 'status', type: 'varchar', length: 30 })
+  status: string;
+
+  @Column({ name: 'order_at', type: 'datetime', nullable: true })
+  orderAt: Date | null;
+
+  @Column({ name: 'total_qty', type: 'int', default: 0 })
+  totalQty: number;
+
+  @Column({ name: 'unallocated_qty', type: 'int', default: 0 })
+  unallocatedQty: number;
+
+  @Column({ name: 'unfulfillable_qty', type: 'int', default: 0 })
+  unfulfillableQty: number;
+
+  @Column({ name: 'allocated_qty', type: 'int', default: 0 })
+  allocatedQty: number;
+
+  @Column({ name: 'cancelled_qty', type: 'int', default: 0 })
+  cancelledQty: number;
+
+  @Column({ name: 'in_process_qty', type: 'int', default: 0 })
+  inProcessQty: number;
+
+  @Column({ name: 'complete_qty', type: 'int', default: 0 })
+  completeQty: number;
+}

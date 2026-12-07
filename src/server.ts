@@ -19,6 +19,7 @@ import { startInvoiceAttach } from './modules/d2c-transfers/uniware-docs/attach.
 import { startD2cSync } from './modules/d2c-transfers/sync.service';
 import { startPoUniwareSync } from './modules/po-uniware-sync/sync.service';
 import { startUniwareOutside } from './modules/uniware-outside/outside.service';
+import { startOpwStockCheck } from './modules/po-working/opw-stock';
 import { startUniwareCreate } from './modules/uniware-create/create.service';
 import { startDataSyncTimer } from './modules/pepims-sync/sync-runner';
 import { resumeManualQueue } from './modules/manual-upload/manual-upload.service';
@@ -136,6 +137,8 @@ const start = async (): Promise<void> => {
   const uniwareOutside = AppDataSource.isInitialized && !env.laptopMode ? startUniwareOutside() : undefined;
   // Create in Uniware (2026-11-09): the queued requests, only with UNIWARE_CREATE_ENABLED=true (never on a laptop).
   const uniwareCreate = AppDataSource.isInitialized && !env.laptopMode ? startUniwareCreate() : undefined;
+  // Open PO Working daily stock (2026-12-07): every hour, newer daily Uniware files in S3 (the robot's, read only) -> opw_* tables. Not on a laptop.
+  const opwStock = AppDataSource.isInitialized && !env.laptopMode ? startOpwStockCheck() : undefined;
   // Data sync (2026-11-17, Admin > Data sync): PEPIMS -> prod + dev -> prod every night 01:00 IST; only on the server
   // whose database is the target (prod), never on a laptop.
   if (AppDataSource.isInitialized && !env.laptopMode) startDataSyncTimer();
@@ -207,6 +210,7 @@ const start = async (): Promise<void> => {
     poUniwareSync?.stop();
     uniwareOutside?.stop();
     uniwareCreate?.stop();
+    opwStock?.stop();
     d2cSync?.stop();
     openSaleMail?.stop();
     invoiceAttach?.stop();
