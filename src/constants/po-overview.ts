@@ -21,6 +21,9 @@ export const PO_OVERVIEW_ROUTES = {
   UNIWARE_SYNC: '/uniware-sync',
   /** On / off switch of the sync (2026-12-01): GET = state, PUT { enabled } = admin / developer. */
   UNIWARE_SYNC_SETTINGS: '/uniware-sync/settings',
+  /** Download every row of the filtered list (2026-12-07): CSV / Excel streamed in small batches (PO_OVERVIEW_EXPORT). */
+  SHIPMENTS_EXPORT: '/shipments/export',
+  LINES_EXPORT: '/lines/export',
 } as const;
 
 /*
@@ -92,6 +95,38 @@ export const PO_OVERVIEW_QUERY = {
   UW_STEP: 'uwStep',
   PAGE: 'page',
   PAGE_SIZE: 'pageSize',
+  /** Download (2026-12-07): format csv | xlsx, col = "field|kind|Label" (repeated, in order), file name, check = 1. */
+  FORMAT: 'format',
+  COL: 'col',
+  NAME: 'name',
+  CHECK: 'check',
+} as const;
+
+/*
+ * Download every row of the filtered list (2026-12-07, user: "all rows after the filter, even if it takes time, no load
+ * on the server or DB"; was: Export saved only the rows the screen had loaded, ~400 of 34,224). The server reads BATCH
+ * rows at a time by key (newest first, never OFFSET, no count per batch), waits PAUSE_MS between batches and writes the
+ * file while it reads (CSV, or Excel through exceljs' streaming writer), so memory and the DB stay quiet. One download
+ * per person, MAX_RUNNING on the server at once. Excel holds at most XLSX_MAX_ROWS rows (CSV has no limit).
+ */
+export const PO_OVERVIEW_EXPORT = {
+  BATCH: 1000,
+  PAUSE_MS: 250,
+  MAX_RUNNING: 2,
+  MAX_COLS: 200,
+  LABEL_MAX: 120,
+  XLSX_MAX_ROWS: 1_048_575,
+  FORMATS: ['csv', 'xlsx'] as readonly string[],
+  /** Column kinds whose numbers stay numbers in Excel (the screen's ColKind). */
+  NUMERIC_KINDS: ['num', 'money'] as readonly string[],
+  KINDS: ['text', 'mono', 'date', 'num', 'money', 'link', 'status'] as readonly string[],
+  FIELD_PATTERN: /^[A-Za-z][A-Za-z0-9_]{0,60}$/,
+  NAME_PATTERN: /^[A-Za-z0-9_-]{1,60}$/,
+  DEFAULT_NAME: { shipments: 'shipment_status', lines: 'po_format_data' },
+  CONTENT_TYPE: {
+    csv: 'text/csv; charset=utf-8',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  } as Record<string, string>,
 } as const;
 
 /**
