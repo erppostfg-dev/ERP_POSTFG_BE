@@ -78,7 +78,7 @@ describe('SKU short', () => {
     const b = await seedPo('SS-B', 40, 4000, at(10)); // next week
     await run();
     const all = (await api().get(`${V}/sku-short`).set('Cookie', viewer.cookie).expect(200)).body.data;
-    expect(all.counts).toEqual({ all: 1, week: 1, next: 1 });
+    expect(all.counts).toEqual({ all: 1, week: 0, next: 1 }); // SS-A alone is covered by the shelf
     expect(all.warehouses).toEqual([{ code: 'MUM_WAREHOUSE2', count: 1 }]);
     expect(all.rows).toHaveLength(1);
     expect(all.rows[0]).toMatchObject({
@@ -97,8 +97,8 @@ describe('SKU short', () => {
     expect(p.pos.map((x: { uid: number }) => x.uid)).toEqual([a, b]); // engine order: earlier date first
     expect(p.pos[1]).toMatchObject({ remaining: 40, fromShelf: 10, short: 30, shortValue: 3000 });
     await api().get(`${V}/sku-short/pos?warehouse=MUM_WAREHOUSE2`).set('Cookie', viewer.cookie).expect(400);
-    // an unknown window = all
-    expect((await api().get(`${V}/sku-short?window=zzz`).set('Cookie', viewer.cookie).expect(200)).body.data.window).toBe('all');
+    // an unknown window = 400 (a typo must not quietly show every row)
+    await api().get(`${V}/sku-short?window=zzz`).set('Cookie', viewer.cookie).expect(400);
   });
 });
 
