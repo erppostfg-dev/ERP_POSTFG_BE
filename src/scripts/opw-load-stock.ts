@@ -35,6 +35,7 @@ const main = async () => {
   if (c) {
     console.log(`  mother warehouses: ${c.warehouses.join(', ')}${c.warehousesWithoutStock.length ? ` (no stock rows: ${c.warehousesWithoutStock.join(', ')})` : ''}`);
     console.log(`  shelfwise ${c.shelfwise.rows} rows (${c.shelfwise.keptRows} of the mother warehouses), snapshot ${c.snapshot.rows} (${c.snapshot.keptRows}), sale orders ${c.saleOrders.rows} (open lines ${c.saleOrders.openLines}, POs ${c.saleOrders.openPos})`);
+    console.log(`  closed sale orders (POs) ${c.saleOrders.closedPos}; purchase orders ${c.purchases.missing ? 'file missing' : `${c.purchases.rows} rows, open lines ${c.purchases.openLines}, units ${c.purchases.units}`}`);
     for (const [w, v] of Object.entries(c.byWarehouse)) console.log(`  ${w}: ${Object.entries(v).map(([k, n]) => `${k} ${n}`).join(', ')}`);
   }
 };

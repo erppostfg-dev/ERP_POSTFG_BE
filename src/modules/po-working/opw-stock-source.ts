@@ -16,7 +16,10 @@ import { fetchInput, resolveStored } from '../intransit/s3/inputs';
 
 export interface OpwDailyFile { name: string; day: string; key: string }
 export interface OpwStockSource {
-  /** The newest copy of each of the three files on or before `day` (IST). Throws OPW_STOCK_NO_FILES when one is missing. */
+  /**
+   * The newest copy of each of the three files on or before `day` (IST) + the purchase orders file when there is one
+   * (optional, step 4). Throws OPW_STOCK_NO_FILES when one of the three is missing.
+   */
   find(day: string): Promise<OpwDailyFile[]>;
   /** The file's text (UTF-8, BOM dropped). */
   read(file: OpwDailyFile): Promise<string>;
@@ -34,6 +37,8 @@ export const s3StockSource: OpwStockSource = {
     }
     const missing = NAMES.filter((n) => !found.some((f) => f.name === n));
     if (missing.length) throw appError(ERROR_CODES.OPW_STOCK_NO_FILES, missing.join(', '));
+    const po = files.find((x) => x.name === OPW_STOCK.PURCHASE_FILE);
+    if (po?.key && po.date) found.push({ name: OPW_STOCK.PURCHASE_FILE, day: po.date, key: po.key });
     return found;
   },
   read: async (file) => {

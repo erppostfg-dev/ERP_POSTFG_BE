@@ -1,0 +1,408 @@
+import { OPW_ENGINE, OPW_OPEN, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
+import { addDays, daysBetween } from './opw-open-pos';
+
+/*
+ * Open PO Working step 4 (2026-12-07): the engine, PURE (no DB; opw-engine.service.ts gathers the inputs and stores the
+ * answer). Goal (user): MINIMISE LOSS = the value we cannot send. Per open PO of a mother warehouse:
+ *   1. what is still to send per SKU (Uniware's open sale order: unallocated + unfulfillable; else the PO's lines),
+ *   2. stock is shared in the agreed order (earliest last-dispatch day -> partial picklist first -> channel priority ->
+ *      bigger PO value) in three rounds: stock NOW at its warehouse (free = on shelf - blocked; B2B only fresh stock,
+ *      others aged first), then stock COMING in time (Uniware purchase orders by delivery date, putaway pending; + the
+ *      warehouse's putaway days), then a TRANSFER from another mother warehouse when it still arrives in time and the
+ *      unit is worth more than the recall cost,
+ *   3. a PO that cannot reach its channel's minimum fill % (100 % when the channel takes no partial) by its date is lost
+ *      anyway: it gets NOTHING and its stock goes to the next POs (repeated until nothing changes); then each such PO is
+ *      tried again with stock taken from later POs: kept only when the TOTAL loss goes down (rescue),
+ *   4. options per PO with their loss: send now / hold until stock comes / hold + transfer / change the appointment
+ *      (booked appointments only; loss unknown = never picked by itself); recommended = the feasible one with the lowest
+ *      loss (tie: send now, hold, transfer),
+ *   5. packing capacity per warehouse per day (tables x units per table) in the same order: a full day moves later while
+ *      it still meets the last dispatch day.
+ * Rules missing in the masters are listed per PO (`missing`) and the engine works on without them (no minimum fill,
+ * partial allowed, no capacity limit, buffer / putaway 0, unknown PO type = B2B shelf life = the strict one).
+ */
+
+export interface EngineLineIn { sku: string; ordered: number; done: number; cancelled: number; remaining: number; unitPrice: number }
+export interface EnginePoIn {
+  uid: number; poNumber: string; warehouse: string | null; isMother: boolean;
+  poType: string | null; priority: number | null; minFillPct: number | null; partialAllowed: boolean | null;
+  deadline: string | null; deadlineSource: OpwDeadlineSource;
+  /** Modes the lane has, cheapest first; empty = no lane. */
+  lanes: { mode: string; days: number }[];
+  orderedValue: number; partialPick: boolean; closedInUniware: boolean;
+  lines: EngineLineIn[];
+}
+/** Free usable stock of one warehouse x SKU now. */
+export interface Pool { fresh: number; aged: number }
+/** Stock coming to a warehouse x SKU (day = when it can be picked, putaway days included). */
+export interface Incoming { day: string; qty: number; what: 'purchase' | 'putaway'; ref: string | null }
+export interface WhRules { bufferDays: number | null; putawayDays: number | null; capacity: number | null }
+export interface EngineIn {
+  today: string;
+  pos: EnginePoIn[];
+  pools: Map<string, Pool>;
+  incoming: Map<string, Incoming[]>;
+  warehouses: Map<string, WhRules>;
+  mothers: string[];
+  settings: { transferDays: number; recallCostPerUnit: number };
+}
+
+export interface TimelinePoint { day: string; units: number; value: number; loss: number; note: string }
+export interface OptionOut { option: OpwOption; feasible: boolean; dispatchDay: string | null; mode: string | null; units: number; value: number; loss: number | null; note: string }
+interface Coming { day: string; qty: number; what: string; ref: string | null }
+interface Transfer { from: string; qty: number }
+export interface LineOut extends EngineLineIn { now: number; coming: Coming[]; transfers: Transfer[]; short: number }
+export interface EnginePoOut {
+  uid: number; poNumber: string; warehouse: string | null; tag: OpwTag; recommended: OpwOption | null;
+  dispatchDay: string | null; mode: string | null; lastDispatch: string | null; packDay: string | null;
+  remainingUnits: number; remainingValue: number; sendUnits: number; sendValue: number; lossValue: number;
+  fillPct: number | null; missing: string[]; reasons: string[]; capacityShort: boolean; rescued: boolean;
+  lines: LineOut[]; timeline: TimelinePoint[]; options: OptionOut[];
+}
+export interface EngineOut {
+  pos: EnginePoOut[];
+  /** Per warehouse per pack day: units planned / capacity (null = not set). */
+  capacity: Record<string, { day: string; units: number; capacity: number | null }[]>;
+}
+
+const T = OPW_ENGINE.TAG;
+const O = OPW_ENGINE.OPTION;
+const M = OPW_ENGINE.MISSING;
+const key = (wh: string, sku: string) => `${wh}\u0001${sku}`;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const isB2bStock = (poType: string | null) => poType === null || poType === 'B2B';
+const EPS = 1e-9;
+
+/** Take up to `qty` from a pool: B2B only fresh; others aged first (the design's rule). Returns what was taken. */
+const take = (p: Pool | undefined, qty: number, b2b: boolean): number => {
+  if (!p || qty <= 0) return 0;
+  if (b2b) { const t = Math.min(qty, p.fresh); p.fresh -= t; return t; }
+  const a = Math.min(qty, p.aged); p.aged -= a;
+  const f = Math.min(qty - a, p.fresh); p.fresh -= f;
+  return a + f;
+};
+const usable = (p: Pool | undefined, b2b: boolean) => (p ? (b2b ? p.fresh : p.fresh + p.aged) : 0);
+
+interface Work {
+  po: EnginePoIn;
+  buffer: number;
+  putaway: number;
+  /** Last day it can leave the warehouse (deadline - fastest lane mode); null = no deadline. */
+  lastDispatch: string | null;
+  /** Last day stock may arrive and still be packed in time. */
+  readyBy: string;
+  missing: string[];
+}
+
+/** The last dispatch day by the fastest mode; null = no deadline. */
+const lastDispatchOf = (po: EnginePoIn): string | null => {
+  if (!po.deadline) return null;
+  const fastest = po.lanes.length ? Math.min(...po.lanes.map((l) => l.days)) : 0;
+  return addDays(po.deadline, -fastest);
+};
+/** The cheapest mode that still meets the deadline when leaving on `day` (lanes are cheapest first). */
+const modeFor = (po: EnginePoIn, day: string): string | null => {
+  if (!po.deadline) return po.lanes[0]?.mode ?? null;
+  return po.lanes.find((l) => addDays(day, l.days) <= po.deadline!)?.mode ?? null;
+};
+const fillOf = (po: EnginePoIn, sendUnits: number): number => {
+  const ordered = po.lines.reduce((a, l) => a + l.ordered - l.cancelled, 0);
+  const done = po.lines.reduce((a, l) => a + l.done, 0);
+  return ordered > 0 ? Math.min(100, ((done + sendUnits) / ordered) * 100) : 100;
+};
+/** The fill the channel needs (null = none). No partial = 100 %. */
+const neededFill = (po: EnginePoIn): number | null => (po.partialAllowed === false ? 100 : po.minFillPct);
+const remainingValueOf = (po: EnginePoIn) => po.lines.reduce((s, l) => s + l.remaining * l.unitPrice, 0);
+/** Loss when sending `units` worth `value` (+ recall cost): the rest, or the whole PO when below the channel's fill. */
+const lossOf = (po: EnginePoIn, units: number, value: number, recall = 0): number => {
+  const need = neededFill(po);
+  return (need !== null && fillOf(po, units) + EPS < need ? po.orderedValue : remainingValueOf(po) - value) + recall;
+};
+
+interface Alloc { now: number[]; coming: Coming[][]; transfers: Transfer[][] }
+interface Pass { out: Map<number, Alloc>; pools: Map<string, Pool>; incoming: Map<string, (Incoming & { left: number })[]> }
+
+/** One allocation over the POs not skipped (in order) on fresh copies of the stock: now, then coming, then transfers. */
+const allocate = (input: EngineIn, works: Work[], skip: Set<number>): Pass => {
+  const pools = new Map([...input.pools].map(([k, v]) => [k, { ...v }]));
+  const incoming = new Map([...input.incoming].map(([k, v]) => [k, v.map((x) => ({ ...x, left: x.qty })).sort((a, b) => a.day.localeCompare(b.day))]));
+  const out = new Map<number, Alloc>();
+  const live = works.filter((w) => !skip.has(w.po.uid));
+  // 1 stock now (a later PO never takes today's stock from an earlier one)
+  for (const w of live) {
+    const b2b = isB2bStock(w.po.poType);
+    out.set(w.po.uid, { now: w.po.lines.map((l) => take(pools.get(key(w.po.warehouse!, l.sku)), l.remaining, b2b)), coming: w.po.lines.map(() => []), transfers: w.po.lines.map(() => []) });
+  }
+  // 2 stock coming in time
+  for (const w of live) {
+    const a = out.get(w.po.uid)!;
+    w.po.lines.forEach((l, i) => {
+      let short = l.remaining - a.now[i];
+      for (const inc of incoming.get(key(w.po.warehouse!, l.sku)) ?? []) {
+        if (short <= 0) break;
+        if (inc.left <= 0 || inc.day > w.readyBy) continue;
+        const t = Math.min(short, inc.left);
+        inc.left -= t; short -= t;
+        a.coming[i].push({ day: inc.day, qty: t, what: inc.what, ref: inc.ref });
+      }
+    });
+  }
+  // 3 transfers from the other mother warehouses' stock left over, when they arrive in time and pay for themselves
+  for (const w of live) {
+    const arrive = addDays(input.today, input.settings.transferDays + w.putaway);
+    if (arrive > w.readyBy) continue;
+    const a = out.get(w.po.uid)!;
+    const b2b = isB2bStock(w.po.poType);
+    w.po.lines.forEach((l, i) => {
+      if (l.unitPrice <= input.settings.recallCostPerUnit) return;
+      let short = l.remaining - a.now[i] - a.coming[i].reduce((s, c) => s + c.qty, 0);
+      const froms = input.mothers.filter((m) => m !== w.po.warehouse)
+        .sort((x, y) => usable(pools.get(key(y, l.sku)), b2b) - usable(pools.get(key(x, l.sku)), b2b));
+      for (const from of froms) {
+        if (short <= 0) break;
+        const t = take(pools.get(key(from, l.sku)), short, b2b);
+        if (t > 0) { a.transfers[i].push({ from, qty: t }); short -= t; }
+      }
+    });
+  }
+  return { out, pools, incoming };
+};
+
+/** Units / value one PO gets from a pass (now + coming + transfers) and its recall cost. */
+const reach = (input: EngineIn, w: Work, a: Alloc | undefined) => {
+  if (!a) return { units: 0, value: 0, recall: 0 };
+  let units = 0, value = 0, moved = 0;
+  w.po.lines.forEach((l, i) => {
+    const q = a.now[i] + a.coming[i].reduce((s, c) => s + c.qty, 0) + a.transfers[i].reduce((s, t) => s + t.qty, 0);
+    units += q; value += q * l.unitPrice; moved += a.transfers[i].reduce((s, t) => s + t.qty, 0);
+  });
+  return { units, value, recall: moved * input.settings.recallCostPerUnit };
+};
+/** Total loss of a plan: POs left out lose their whole value when their channel needs a minimum fill, else what is left. */
+const totalLoss = (input: EngineIn, works: Work[], pass: Pass, skip: Set<number>) => works.reduce((s, w) => {
+  if (skip.has(w.po.uid)) return s + lossOf(w.po, 0, 0);
+  const r = reach(input, w, pass.out.get(w.po.uid));
+  return s + lossOf(w.po, r.units, r.value, r.recall);
+}, 0);
+const reachesFill = (input: EngineIn, w: Work, a: Alloc | undefined) => {
+  const need = neededFill(w.po);
+  return need === null || fillOf(w.po, reach(input, w, a).units) + EPS >= need;
+};
+
+/** Leaves out POs that cannot reach their channel's fill (never the pinned ones) until nothing changes. */
+const settle = (input: EngineIn, works: Work[], skip0: Set<number>, pinned: Set<number>): { pass: Pass; skip: Set<number> } => {
+  const skip = new Set(skip0);
+  let pass = allocate(input, works, skip);
+  for (let i = 0; i <= works.length; i++) {
+    const drop = works.filter((w) => !skip.has(w.po.uid) && !pinned.has(w.po.uid) && !reachesFill(input, w, pass.out.get(w.po.uid)));
+    if (!drop.length) break;
+    for (const w of drop) skip.add(w.po.uid);
+    pass = allocate(input, works, skip);
+  }
+  return { pass, skip };
+};
+
+/** Runs the engine. */
+export const runEngine = (input: EngineIn): EngineOut => {
+  const { today } = input;
+  const mothers = new Set(input.mothers);
+  const results: EnginePoOut[] = [];
+  const works: Work[] = [];
+
+  for (const po of input.pos) {
+    const rules = po.warehouse ? input.warehouses.get(po.warehouse) : undefined;
+    const missing: string[] = [];
+    if (!po.poType) missing.push(M.PO_TYPE);
+    if (po.priority === null) missing.push(M.PRIORITY);
+    if (po.minFillPct === null) missing.push(M.MIN_FILL);
+    if (po.partialAllowed === null) missing.push(M.PARTIAL);
+    if (!rules || rules.capacity === null) missing.push(M.CAPACITY);
+    if (!rules || rules.bufferDays === null) missing.push(M.BUFFER);
+    if (!rules || rules.putawayDays === null) missing.push(M.PUTAWAY);
+    if (!po.lanes.length) missing.push(M.LANE);
+    if (!po.deadline) missing.push(M.DEADLINE);
+    const remainingUnits = po.lines.reduce((a, l) => a + l.remaining, 0);
+    const base = (tag: OpwTag, reasons: string[]): EnginePoOut => ({
+      uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag, recommended: null, dispatchDay: null, mode: null, lastDispatch: lastDispatchOf(po), packDay: null,
+      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, reasons, capacityShort: false, rescued: false,
+      lines: po.lines.map((l) => ({ ...l, now: 0, coming: [], transfers: [], short: l.remaining })), timeline: [], options: [],
+    });
+    if (!po.warehouse || !po.isMother || !mothers.has(po.warehouse)) { results.push(base(T.NOT_MOTHER, ['The PO\'s warehouse is not a mother warehouse: B2B POs go from the mother warehouses only'])); continue; }
+    if (remainingUnits <= 0) {
+      results.push(base(T.DONE, [po.closedInUniware ? 'Uniware shows its sale order as complete / cancelled' : 'Nothing left to send: Uniware has everything allocated / in process / complete']));
+      continue;
+    }
+    const buffer = rules?.bufferDays ?? 0;
+    const lastDispatch = lastDispatchOf(po);
+    const readyBy = lastDispatch ? addDays(lastDispatch, -buffer) : addDays(today, OPW_ENGINE.HORIZON_DAYS);
+    works.push({ po, buffer, putaway: rules?.putawayDays ?? 0, lastDispatch, readyBy, missing });
+  }
+
+  // the agreed order (user 2026-12-07)
+  works.sort((a, b) => (a.lastDispatch ?? '9999').localeCompare(b.lastDispatch ?? '9999')
+    || Number(b.po.partialPick) - Number(a.po.partialPick)
+    || (a.po.priority ?? 99) - (b.po.priority ?? 99)
+    || b.po.orderedValue - a.po.orderedValue
+    || a.po.uid - b.po.uid);
+
+  // leave out POs that are lost anyway, then try to rescue each one (kept only when the total loss goes down)
+  const pinned = new Set<number>();
+  let { pass, skip } = settle(input, works, new Set(), pinned);
+  const rescued = new Set<number>();
+  for (const w of works) {
+    if (!skip.has(w.po.uid)) continue;
+    const tryPinned = new Set([...pinned, w.po.uid]);
+    const trySkip = new Set(skip); trySkip.delete(w.po.uid);
+    const cand = settle(input, works, trySkip, tryPinned);
+    if (!reachesFill(input, w, cand.pass.out.get(w.po.uid))) continue;
+    if (totalLoss(input, works, cand.pass, cand.skip) + 0.005 < totalLoss(input, works, pass, skip)) {
+      pass = cand.pass; skip = cand.skip; pinned.add(w.po.uid); rescued.add(w.po.uid);
+    }
+  }
+
+  const capUse = new Map<string, Map<string, number>>();
+  const capOf = (wh: string) => input.warehouses.get(wh)?.capacity ?? null;
+
+  for (const w of works) {
+    const { po, buffer, lastDispatch } = w;
+    const risk = skip.has(po.uid);
+    const a = pass.out.get(po.uid) ?? { now: po.lines.map(() => 0), coming: po.lines.map(() => []), transfers: po.lines.map(() => []) };
+    const price = (i: number) => po.lines[i].unitPrice;
+    const lines: LineOut[] = po.lines.map((l, i) => ({
+      ...l, now: a.now[i], coming: a.coming[i], transfers: a.transfers[i],
+      short: l.remaining - a.now[i] - a.coming[i].reduce((x, c) => x + c.qty, 0) - a.transfers[i].reduce((x, t) => x + t.qty, 0),
+    }));
+    const remainingUnits = po.lines.reduce((s, l) => s + l.remaining, 0);
+    const nowUnits = lines.reduce((s, l) => s + l.now, 0);
+    const nowValue = lines.reduce((s, l, i) => s + l.now * price(i), 0);
+    const reasons: string[] = [];
+    const eff = (d: string) => (d < today ? today : d);
+
+    // timeline: today = stock now; then every day stock comes in (cumulative), up to the last pack day
+    const days = [...new Set(lines.flatMap((l) => l.coming.map((c) => eff(c.day))))].sort();
+    const timeline: TimelinePoint[] = [{ day: today, units: nowUnits, value: r2(nowValue), loss: r2(lossOf(po, nowUnits, nowValue)), note: 'Stock in the warehouse now' }];
+    let cu = nowUnits, cv = nowValue;
+    for (const d of days) {
+      const what = new Set<string>();
+      lines.forEach((l, i) => { for (const c of l.coming) if (eff(c.day) === d) { cu += c.qty; cv += c.qty * price(i); what.add(c.what === 'purchase' ? `purchase ${c.ref ?? ''}`.trim() : 'putaway'); } });
+      timeline.push({ day: d, units: cu, value: r2(cv), loss: r2(lossOf(po, cu, cv)), note: `Coming in: ${[...what].join(', ')}` });
+    }
+    const moved = lines.reduce((s, l) => s + l.transfers.reduce((x, t) => x + t.qty, 0), 0);
+    const movedValue = lines.reduce((s, l, i) => s + l.transfers.reduce((x, t) => x + t.qty, 0) * price(i), 0);
+    const arrive = addDays(today, input.settings.transferDays + w.putaway);
+    if (moved) timeline.push({ day: arrive, units: cu + moved, value: r2(cv + movedValue), loss: r2(lossOf(po, cu + moved, cv + movedValue, moved * input.settings.recallCostPerUnit)), note: `Transfer in: ${[...new Set(lines.flatMap((l) => l.transfers.map((t) => t.from)))].join(', ')}` });
+    timeline.sort((x, y) => x.day.localeCompare(y.day));
+    if (lastDispatch && w.readyBy > today && !timeline.some((t) => t.day === w.readyBy)) {
+      const last = timeline[timeline.length - 1];
+      timeline.push({ ...last, day: w.readyBy, note: 'Last day to pack (last dispatch day - buffer)' });
+    }
+
+    const options: OptionOut[] = [];
+    const sendNowDay = addDays(today, buffer);
+    const late = !!lastDispatch && sendNowDay > lastDispatch;
+    const fits = (d: string) => !late && (!lastDispatch || d <= lastDispatch);
+    options.push({
+      option: O.SEND_NOW, feasible: !late && nowUnits > 0, dispatchDay: sendNowDay, mode: modeFor(po, sendNowDay), units: nowUnits, value: r2(nowValue),
+      loss: r2(lossOf(po, nowUnits, nowValue)),
+      note: late ? 'Too late: packing today still misses the last dispatch day' : nowUnits ? `${nowUnits} of ${remainingUnits} units are on the shelf now` : 'Nothing on the shelf now',
+    });
+    if (days.length) {
+      const holdDay = days[days.length - 1];
+      const d = addDays(holdDay, buffer);
+      options.push({
+        option: O.HOLD, feasible: fits(d), dispatchDay: d, mode: modeFor(po, d), units: cu, value: r2(cv), loss: r2(lossOf(po, cu, cv)),
+        note: `Wait ${daysBetween(today, holdDay)} day(s) for stock coming in: ${cu} of ${remainingUnits} units by ${holdDay}`,
+      });
+    }
+    if (moved) {
+      const last = [days[days.length - 1] ?? today, arrive].sort()[1];
+      const d = addDays(last, buffer);
+      const froms = [...new Set(lines.flatMap((l) => l.transfers.map((t) => t.from)))].join(', ');
+      options.push({
+        option: O.TRANSFER, feasible: fits(d), dispatchDay: d, mode: modeFor(po, d), units: cu + moved, value: r2(cv + movedValue),
+        loss: r2(lossOf(po, cu + moved, cv + movedValue, moved * input.settings.recallCostPerUnit)),
+        note: `${moved} units from ${froms} (${input.settings.transferDays} day transfer, Rs ${input.settings.recallCostPerUnit} a unit)`,
+      });
+    }
+    // appointment change: only a booked appointment can move; stock coming AFTER the last pack day that nobody took
+    const shortLines = lines.filter((l) => l.short > 0);
+    if ((po.deadlineSource === OPW_OPEN.DEADLINE.APPOINTMENT || po.deadlineSource === OPW_OPEN.DEADLINE.FIRST_APPOINTMENT) && (late || shortLines.length || risk)) {
+      const later = { units: 0, last: '' };
+      for (const l of risk ? lines : shortLines) {
+        let s = risk ? l.remaining : l.short;
+        for (const inc of pass.incoming.get(key(po.warehouse!, l.sku)) ?? []) {
+          if (s <= 0) break;
+          if (inc.left <= 0) continue;
+          const t = Math.min(s, inc.left);
+          s -= t; later.units += t; if (inc.day > later.last) later.last = inc.day;
+        }
+      }
+      if (later.units || late) {
+        const from = later.last && later.last > today ? later.last : today;
+        const d = addDays(from, buffer);
+        const newDate = addDays(d, po.lanes[0]?.days ?? 0);
+        options.push({
+          option: O.APPOINTMENT, feasible: true, dispatchDay: d, mode: po.lanes[0]?.mode ?? null, units: (risk ? 0 : cu + moved) + later.units, value: r2(risk ? 0 : cv), loss: null,
+          note: `Ask the channel to move the appointment to ${newDate} (${later.units} more units by then); the loss depends on the channel`,
+        });
+      }
+    }
+
+    // recommendation: feasible + known loss + sends something, lowest loss, tie order
+    const tie = OPW_ENGINE.OPTION_TIE as readonly string[];
+    const pick = risk ? null : options.filter((o) => o.feasible && o.loss !== null && o.units > 0)
+      .sort((x, y) => (x.loss! - y.loss!) || tie.indexOf(x.option) - tie.indexOf(y.option))[0] ?? null;
+    const need = neededFill(po);
+    let tag: OpwTag;
+    if (risk) {
+      tag = T.AT_RISK;
+      reasons.push(need === 100 ? 'The channel takes no partial dispatch and the full PO cannot be covered in time: its stock goes to POs it can save'
+        : `Cannot reach the channel's minimum fill ${need ?? 0}% in time: the whole PO is at risk, its stock goes to POs it can save`);
+    } else if (late) { tag = T.LATE; reasons.push(`The last dispatch day ${lastDispatch} has passed (or is closer than the ${buffer} buffer day(s))`); }
+    else if (!pick) { tag = T.SHORT; reasons.push('Nothing of this PO is on the shelf or coming in time'); }
+    else if (pick.option === O.TRANSFER) tag = T.TRANSFER;
+    else if (pick.option === O.HOLD) tag = T.HOLD;
+    else tag = lines.every((l) => l.now >= l.remaining) ? T.READY : T.SHORT;
+    if (!po.deadline && tag !== T.READY) { tag = T.NO_DEADLINE; reasons.push('No deadline: no appointment, expiry or closing TAT'); }
+    if (rescued.has(po.uid)) reasons.push('Saved by taking stock from POs with a later date: the total loss is lower this way');
+    if (moved && pick?.option !== O.TRANSFER) {
+      // transfer stock was set aside for this PO but another option is better: say so (it stays reserved this run)
+      reasons.push(`${moved} units could come from another warehouse; the recommended option does not need them`);
+    }
+
+    // packing capacity: the pack day = dispatch - buffer; a full day moves later while it still meets the last dispatch
+    const plan = pick ? { ...pick } : null;
+    let packDay = plan?.dispatchDay ? addDays(plan.dispatchDay, -buffer) : null;
+    let capacityShort = false;
+    if (plan && packDay) {
+      const cap = capOf(po.warehouse!);
+      const use = capUse.get(po.warehouse!) ?? new Map<string, number>();
+      capUse.set(po.warehouse!, use);
+      if (cap !== null) {
+        let d = packDay;
+        const lastPack = lastDispatch ? addDays(lastDispatch, -buffer) : addDays(today, OPW_ENGINE.HORIZON_DAYS);
+        while ((use.get(d) ?? 0) + plan.units > cap && d < lastPack) d = addDays(d, 1);
+        if ((use.get(d) ?? 0) + plan.units > cap) { capacityShort = true; d = packDay; reasons.push(`Packing capacity at ${po.warehouse!} is full up to the last pack day`); }
+        else if (d !== packDay) { reasons.push(`Packing moved to ${d}: the tables are full on ${packDay}`); plan.dispatchDay = addDays(d, buffer); plan.mode = modeFor(po, plan.dispatchDay); }
+        packDay = d;
+      }
+      use.set(packDay, (use.get(packDay) ?? 0) + plan.units);
+    }
+    const appointment = options.find((o) => o.option === O.APPOINTMENT);
+    results.push({
+      uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag,
+      recommended: plan?.option ?? ((risk || late) && appointment ? O.APPOINTMENT : null),
+      dispatchDay: plan?.dispatchDay ?? null, mode: plan?.mode ?? null, lastDispatch, packDay,
+      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: plan?.units ?? 0, sendValue: r2(plan?.value ?? 0),
+      lossValue: r2(plan ? plan.loss! : lossOf(po, 0, 0)),
+      fillPct: Math.round(fillOf(po, plan?.units ?? 0) * 10) / 10, missing: w.missing, reasons, capacityShort, rescued: rescued.has(po.uid), lines, timeline, options,
+    });
+  }
+
+  const capacity: EngineOut['capacity'] = {};
+  for (const [wh, use] of capUse) capacity[wh] = [...use].sort(([a], [b]) => a.localeCompare(b)).map(([day, units]) => ({ day, units, capacity: capOf(wh) }));
+  // worked POs in the engine's order, then the ones not worked (not mother / done)
+  const order = new Map(works.map((w, i) => [w.po.uid, i]));
+  results.sort((a, b) => (order.get(a.uid) ?? 1e9) - (order.get(b.uid) ?? 1e9));
+  return { pos: results, capacity };
+};

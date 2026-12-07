@@ -37,6 +37,10 @@ export const OPW_LOG_SOURCE = { SCREEN: 'screen', BULK: 'bulk_upload', EXCEL_LOA
 /** Limits of the master fields. */
 export const OPW_LIMITS = {
   PRIORITY: { min: 1, max: 9 },
+  /** Minimum fill % of a channel (below it the channel cancels the whole PO). */
+  FILL_PCT: { min: 1, max: 100 },
+  /** Buffer / putaway days of a warehouse. */
+  WH_DAYS: { min: 0, max: 30 },
   TAT_DAYS: { min: 0, max: 60 },
   TABLES: { min: 0, max: 500 },
   UNITS_PER_TABLE: { min: 1, max: 100_000 },
@@ -101,6 +105,9 @@ export const OPW_ROUTES = {
   STOCK: '/stock',
   STOCK_REFRESH: '/stock/refresh',
   OPEN_POS: '/open-pos',
+  ENGINE_STATUS: '/engine/status',
+  ENGINE_RUN: '/engine/run',
+  ENGINE_PO: '/engine/pos/:uid',
 } as const;
 
 /**
@@ -155,6 +162,13 @@ export const OPW_STOCK = {
     SNAPSHOT: 'Export-Inventory Snapshot.csv',
     SALE_ORDERS: 'Export-B2B Sale Orders.csv',
   },
+  /**
+   * Optional 4th file (step 4, 2026-12-07): Uniware purchase orders (90 days) = stock coming in with its delivery date.
+   * A day without it still loads (incoming purchases then unknown, counts.purchases.missing = true).
+   */
+  PURCHASE_FILE: 'Purchase_Order.csv',
+  /** Purchase orders still to arrive (pending qty > 0). */
+  OPEN_PURCHASE_STATUSES: ['CREATED', 'APPROVED'],
   /** master_facilities.intransit_type of a mother warehouse (stock the engine allocates). */
   MOTHER_TYPE: 'MWH',
   /** Shelfwise: only this inventory type is usable; GOOD shelves switched off for allocation / sync are not. */
@@ -194,6 +208,9 @@ export const OPW_STOCK_COLUMNS = {
     UNFULFILLABLE: 'Unfulfillable Quantity', ALLOCATED: 'Allocated Quantity', CANCELLED: 'Cancelled Quantity', IN_PROCESS: 'In Process Quantity',
     COMPLETE: 'Complete Quantity', FACILITY: 'Facility',
   },
+  PURCHASE: {
+    CODE: 'PO Code', DELIVERY: 'Delivery Date', SKU: 'Item SkuCode', PENDING: 'Pending Quantity', FACILITY: 'Facility', STATUS: 'Purchase Order Status',
+  },
 } as const;
 
 /**
@@ -225,3 +242,48 @@ export const OPW_OPEN = {
   IN_CHUNK: 1000,
 } as const;
 export type OpwDeadlineSource = (typeof OPW_OPEN.DEADLINE)[keyof typeof OPW_OPEN.DEADLINE];
+
+/**
+ * Open PO Working step 4 (2026-12-07): the engine = MINIMISE LOSS (user). Loss = value we cannot send (short units x the
+ * PO's unit price; the WHOLE PO when the channel's minimum fill % is not reached or it takes no partial dispatch). Every
+ * rule comes from the masters (channel rules: PO type, priority, closing TAT, minimum fill %, partial allowed; warehouses:
+ * tables, units per table per day, buffer days, putaway days; settings: B2B shelf life, transfer days, recall cost):
+ * nothing is guessed; an empty rule is listed as missing on the PO and the engine works on without it (no minimum fill,
+ * partial allowed, no capacity limit, buffer / putaway 0) and says so. Read only: never writes PO Overview or Uniware.
+ * Order (user 2026-12-07): earliest critical dispatch -> partial picklist first (started in Uniware) -> channel priority ->
+ * bigger PO value. DRR / days of cover = backlog C15 (B2C loss = cancelled PO value until then).
+ */
+export const OPW_ENGINE = {
+  /** What the engine says about a PO (opw_engine_pos.tag). */
+  TAG: {
+    READY: 'ready', // everything still to send is in stock now
+    HOLD: 'hold', // short now, incoming stock covers more by the critical date: wait
+    SHORT: 'short', // short now and nothing more comes in time: send what we have, the rest is lost
+    TRANSFER: 'transfer', // another mother warehouse can cover it in time
+    AT_RISK: 'at_risk', // below the channel's minimum fill / no partial: the whole PO is lost unless something changes
+    LATE: 'late', // the critical dispatch date has passed
+    DONE: 'done', // nothing left to send (Uniware: allocated / packed / complete, or closed)
+    NOT_MOTHER: 'not_mother', // the PO's warehouse is not a mother warehouse: not worked here
+    NO_DEADLINE: 'no_deadline', // no date to work against
+  },
+  /** Options (the recommendation is the feasible one with the lowest loss; on a tie in this order: no waiting first). */
+  OPTION: { SEND_NOW: 'send_now', HOLD: 'hold', TRANSFER: 'transfer', APPOINTMENT: 'appointment_change' },
+  OPTION_TIE: ['send_now', 'hold', 'transfer', 'appointment_change'],
+  /** What a missing rule is called on the PO (masters to fill). */
+  MISSING: {
+    PO_TYPE: 'PO type', PRIORITY: 'Priority', MIN_FILL: 'Minimum fill %', PARTIAL: 'Partial dispatch allowed',
+    CAPACITY: 'Packing capacity', BUFFER: 'Buffer days', PUTAWAY: 'Putaway days', LANE: 'Lane', DEADLINE: 'Deadline',
+  },
+  /** Partial picklist marker in PO Overview's Pick List No ("PKV211876 / PP"). */
+  PARTIAL_PICK_RE: /\/\s*PP\s*$/i,
+  /** Days looked ahead in a PO's timeline (incoming after this is not counted). */
+  HORIZON_DAYS: 60,
+  /** Runs (and their PO rows) older than this are removed at the next run (user 2026-12-07: kept 30 days). */
+  KEEP_DAYS: 30,
+  STATUS: { RUNNING: 'running', DONE: 'done', FAILED: 'failed' },
+  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script' },
+  /** PO rows written per INSERT. */
+  INSERT_CHUNK: 500,
+} as const;
+export type OpwTag = (typeof OPW_ENGINE.TAG)[keyof typeof OPW_ENGINE.TAG];
+export type OpwOption = (typeof OPW_ENGINE.OPTION)[keyof typeof OPW_ENGINE.OPTION];

@@ -29,7 +29,8 @@ interface Field {
   col: string;
   label: string;
   /** ref = a name in another master (rate city), checked against it (any case) and saved as spelt there. */
-  kind: 'int' | 'oneOf' | 'text' | 'ref';
+  /** yesNo = Yes / No (also true / false, 1 / 0), saved as 1 / 0. */
+  kind: 'int' | 'oneOf' | 'text' | 'ref' | 'yesNo';
   range?: { min: number; max: number };
   allowed?: readonly string[];
   max?: number;
@@ -99,11 +100,15 @@ export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
       priority: { col: 'priority', label: 'Priority', kind: 'int', range: OPW_LIMITS.PRIORITY },
       closingTatDays: { col: 'closing_tat_days', label: 'Closing TAT (days)', kind: 'int', range: TAT },
       channelGroup: { col: 'channel_group', label: 'Channel group', kind: 'text', max: OPW_LIMITS.GROUP_MAX },
+      // step 4 (2026-12-07): the rules team decides; empty = not set (the engine flags it)
+      minFillPct: { col: 'min_fill_pct', label: 'Minimum fill %', kind: 'int', range: OPW_LIMITS.FILL_PCT },
+      partialAllowed: { col: 'partial_allowed', label: 'Partial dispatch allowed', kind: 'yesNo' },
     },
     // every channel of ours (bulk-only channels left out), with its rule when it has one (id null = not set yet)
     list: (m) => m.query(
       `SELECT r.id, c.id channelId, c.display_name channel, c.channel_type masterChannelType, c.is_active channelActive,
-              r.po_type poType, r.priority, r.closing_tat_days closingTatDays, r.channel_group channelGroup, r.is_active isActive, r.updated_at updatedAt
+              r.po_type poType, r.priority, r.closing_tat_days closingTatDays, r.channel_group channelGroup,
+              r.min_fill_pct minFillPct, r.partial_allowed partialAllowed, r.is_active isActive, r.updated_at updatedAt
          FROM ${TABLES.MASTER_CHANNELS} c LEFT JOIN ${TABLES.OPW_CHANNEL_RULES} r ON r.channel_id = c.id
         WHERE c.id NOT IN (${FK_ONLY_CHANNEL_IDS.join(',')}) AND (c.is_active = 1 OR r.id IS NOT NULL)
         ORDER BY c.display_name`),
@@ -114,10 +119,12 @@ export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
     fields: {
       packingTables: { col: 'packing_tables', label: 'Packing tables', kind: 'int', range: OPW_LIMITS.TABLES },
       unitsPerTableDay: { col: 'units_per_table_day', label: 'Units per table per day', kind: 'int', range: OPW_LIMITS.UNITS_PER_TABLE },
+      bufferDays: { col: 'buffer_days', label: 'Buffer days (pack -> dispatch)', kind: 'int', range: OPW_LIMITS.WH_DAYS },
+      putawayDays: { col: 'putaway_days', label: 'Putaway days (arrived -> pickable)', kind: 'int', range: OPW_LIMITS.WH_DAYS },
     },
     list: (m) => m.query(
       `SELECT w.id, f.id facilityId, f.code warehouse, f.is_active facilityActive, w.packing_tables packingTables,
-              w.units_per_table_day unitsPerTableDay, w.is_active isActive, w.updated_at updatedAt
+              w.units_per_table_day unitsPerTableDay, w.buffer_days bufferDays, w.putaway_days putawayDays, w.is_active isActive, w.updated_at updatedAt
          FROM ${TABLES.OPW_WAREHOUSES} w JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = w.facility_id ORDER BY f.code`),
     rowKey: (m, id) => one<{ k: string }>(m, `SELECT f.code k FROM ${TABLES.OPW_WAREHOUSES} w JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = w.facility_id WHERE w.id = ?`, [id]).then((r) => r?.k ?? id),
   },
@@ -199,6 +206,12 @@ const parse = (f: Field, key: string, raw: unknown, problems: Problem[]): Value 
     if (!Number.isInteger(n) || n < r.min || n > r.max) return void problems.push(problem(key, 'FIELD_NOT_INT_RANGE', f.label, r.min, r.max));
     return n;
   }
+  if (f.kind === 'yesNo') {
+    const v = s.toLowerCase();
+    if (['yes', 'y', 'true', '1'].includes(v)) return 1;
+    if (['no', 'n', 'false', '0'].includes(v)) return 0;
+    return void problems.push(problem(key, 'FIELD_NOT_ONE_OF', f.label, 'Yes, No'));
+  }
   if (f.kind === 'oneOf') {
     const hit = f.allowed!.find((a) => a.toLowerCase() === s.toLowerCase());
     return hit ?? void problems.push(problem(key, 'FIELD_NOT_ONE_OF', f.label, f.allowed!.join(', ')));
@@ -255,7 +268,7 @@ export const listMaster = async (type: unknown): Promise<Row[]> => {
   const rows = await spec.list(AppDataSource.manager);
   return rows.map((r) => {
     const out: Row = { ...r, id: r.id === null || r.id === undefined ? null : Number(r.id) };
-    for (const k of ['isActive', 'channelActive', 'facilityActive']) if (k in out) out[k] = out[k] === null ? null : bool(out[k]);
+    for (const k of ['isActive', 'channelActive', 'facilityActive', 'partialAllowed']) if (k in out) out[k] = out[k] === null || out[k] === undefined ? null : bool(out[k]);
     if ('skuId' in out) out.skuId = String(out.skuId);
     for (const k of ['locations', 'lanes', 'pincodes', 'cities']) if (k in out) out[k] = Number(out[k]);
     return out;

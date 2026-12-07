@@ -1,0 +1,299 @@
+import { AppDataSource } from '../../config/data-source';
+import { ERROR_CODES, OPW_ENGINE, OPW_OPEN, OPW_STOCK, TABLES } from '../../constants';
+import { LOG_SOURCE } from '../../constants/logging';
+import { appError } from '../../utils/AppError';
+import { log } from '../../utils/logger';
+import { istToday } from '../intransit/input-store';
+import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEngine, WhRules } from './opw-engine';
+import { addDays, listOpenPos, type OpenPoRow } from './opw-open-pos';
+import { readOpwSettings } from './opw-settings.service';
+
+/*
+ * Open PO Working step 4 (2026-12-07): runs the engine (opw-engine.ts) on the newest daily stock load and keeps the
+ * answer per PO (opw_engine_runs + opw_engine_pos). READ ONLY on everything else: PO Overview, the stock tables, the
+ * masters. When: after every new stock load (timer / Refresh now) and on "Run now" (editors). One run at a time (MySQL
+ * lock); a failed run keeps the previous good one on the screen. Runs older than OPW_ENGINE.KEEP_DAYS are removed at the
+ * next run (user 2026-12-07: kept 30 days).
+ */
+
+const LOG = 'OPW_ENGINE';
+const LOCK = 'opw:engine_run';
+type Raw = Record<string, unknown>;
+const num = (v: unknown): number => Number(v ?? 0) || 0;
+const txt = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'bigint' ? String(v) : '');
+const day = (v: unknown): string | null => (v instanceof Date ? v.toISOString().slice(0, 10) : txt(v) ? txt(v).slice(0, 10) : null);
+const k2 = (a: string, b: string) => `${a}\u0001${b}`;
+const placeholders = (n: number) => Array.from({ length: n }, () => '?').join(',');
+const jsonOf = <T>(v: unknown, fallback: T): T => {
+  if (v === null || v === undefined) return fallback;
+  if (typeof v === 'string') { try { return JSON.parse(v) as T; } catch { return fallback; } }
+  return v as T;
+};
+
+/** The newest good stock load (null = none yet). */
+const currentLoad = async (): Promise<{ id: number; dataDay: string | null } | null> => {
+  const [r] = await AppDataSource.query<Raw[]>(`SELECT id, data_day FROM ${TABLES.OPW_STOCK_LOADS} WHERE status = ? ORDER BY id DESC LIMIT 1`, [OPW_STOCK.STATUS.LOADED]);
+  return r ? { id: num(r.id), dataDay: day(r.data_day) } : null;
+};
+
+/** Gathers the engine's input (read only). */
+export const gatherEngineInput = async (load: { id: number; dataDay: string | null }, today = istToday()): Promise<{ input: EngineIn; open: OpenPoRow[]; overdue: { units: number; lines: number } }> => {
+  const settings = await readOpwSettings();
+  const open = (await listOpenPos()).rows;
+  const dataDay = load.dataDay ?? today;
+
+  const mothers = (await AppDataSource.query<Raw[]>(
+    `SELECT code FROM ${TABLES.MASTER_FACILITIES} WHERE intransit_type = ? AND parent_facility_id IS NULL AND is_active = 1`, [OPW_STOCK.MOTHER_TYPE])).map((r) => txt(r.code));
+
+  // warehouse rules (packing capacity = tables x units per table; both needed)
+  const whRows = await AppDataSource.query<Raw[]>(
+    `SELECT f.code, w.packing_tables, w.units_per_table_day, w.buffer_days, w.putaway_days
+       FROM ${TABLES.OPW_WAREHOUSES} w JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = w.facility_id WHERE w.is_active = 1`);
+  const nul = (v: unknown) => (v === null || v === undefined ? null : num(v));
+  const warehouses = new Map<string, WhRules>(whRows.map((r) => {
+    const t = nul(r.packing_tables), u = nul(r.units_per_table_day);
+    return [txt(r.code), { capacity: t === null || u === null ? null : t * u, bufferDays: nul(r.buffer_days), putawayDays: nul(r.putaway_days) }];
+  }));
+  const putawayOf = (wh: string) => warehouses.get(wh)?.putawayDays ?? 0;
+
+  // stock now: usable batches, free = qty - blocked, fresh = shelf life >= the B2B setting (no expiry = fresh), aged = the rest not expired
+  const freshFrom = (() => { const t = new Date(`${dataDay}T00:00:00Z`); t.setUTCMonth(t.getUTCMonth() + settings.b2bMinShelfMonths); return t.toISOString().slice(0, 10); })();
+  const batches = await AppDataSource.query<Raw[]>(
+    `SELECT facility_code w, sku_code s, expiry_date e, qty, blocked_qty b FROM ${TABLES.OPW_STOCK_BATCHES} WHERE load_id = ? AND kind = ?`, [load.id, OPW_STOCK.KIND.USABLE]);
+  const pools = new Map<string, Pool>();
+  for (const b of batches) {
+    const free = Math.max(0, num(b.qty) - num(b.b));
+    if (!free) continue;
+    const e = day(b.e);
+    if (e && e < dataDay) continue; // expired
+    const p = pools.get(k2(txt(b.w), txt(b.s))) ?? { fresh: 0, aged: 0 };
+    if (!e || e >= freshFrom) p.fresh += free; else p.aged += free;
+    pools.set(k2(txt(b.w), txt(b.s)), p);
+  }
+
+  // stock coming: open purchase lines by delivery date (+ putaway days), putaway pending (+ putaway days); overdue = listed only
+  const incoming = new Map<string, Incoming[]>();
+  const add = (wh: string, sku: string, x: Incoming) => { const k = k2(wh, sku); incoming.set(k, [...(incoming.get(k) ?? []), x]); };
+  const overdue = { units: 0, lines: 0 };
+  const purchases = await AppDataSource.query<Raw[]>(
+    `SELECT facility_code w, sku_code s, po_code c, delivery_date d, pending_qty q FROM ${TABLES.OPW_PURCHASE_LINES} WHERE load_id = ?`, [load.id]);
+  for (const p of purchases) {
+    const d = day(p.d);
+    if (!d || d < dataDay) { overdue.units += num(p.q); overdue.lines++; continue; }
+    add(txt(p.w), txt(p.s), { day: addDays(d < today ? today : d, putawayOf(txt(p.w))), qty: num(p.q), what: 'purchase', ref: txt(p.c) || null });
+  }
+  const putaway = await AppDataSource.query<Raw[]>(
+    `SELECT facility_code w, sku_code s, putaway_pending q FROM ${TABLES.OPW_STOCK_SKUS} WHERE load_id = ? AND putaway_pending > 0`, [load.id]);
+  for (const p of putaway) add(txt(p.w), txt(p.s), { day: addDays(today, putawayOf(txt(p.w))), qty: num(p.q), what: 'putaway', ref: null });
+
+  // Uniware: open sale order lines per PO x facility x SKU, POs whose sale order is closed
+  const soRows = await AppDataSource.query<Raw[]>(
+    `SELECT po_number p, facility_code f, sku_code s, SUM(total_qty) t, SUM(unallocated_qty + unfulfillable_qty) r, SUM(allocated_qty + in_process_qty + complete_qty) d,
+            SUM(cancelled_qty) c FROM ${TABLES.OPW_SO_LINES} WHERE load_id = ? GROUP BY po_number, facility_code, sku_code`, [load.id]);
+  const so = new Map<string, { sku: string; total: number; remaining: number; done: number; cancelled: number }[]>();
+  for (const r of soRows) {
+    const k = k2(txt(r.p), txt(r.f));
+    so.set(k, [...(so.get(k) ?? []), { sku: txt(r.s), total: num(r.t), remaining: num(r.r), done: num(r.d), cancelled: num(r.c) }]);
+  }
+  const closed = new Set((await AppDataSource.query<Raw[]>(
+    `SELECT po_number p, facility_code f FROM ${TABLES.OPW_SO_CLOSED_POS} WHERE load_id = ?`, [load.id])).map((r) => k2(txt(r.p), txt(r.f))));
+
+  // PO lines (updated qty / value win) -> unit price per SKU
+  const poLines = new Map<number, { sku: string; qty: number; value: number }[]>();
+  const uids = open.map((r) => r.uid);
+  for (let i = 0; i < uids.length; i += OPW_OPEN.IN_CHUNK) {
+    const ids = uids.slice(i, i + OPW_OPEN.IN_CHUNK);
+    const rows = await AppDataSource.query<Raw[]>(
+      `SELECT shipmentOrderId id, skuCode s, SUM(COALESCE(updatedQty, qty, 0)) q, SUM(COALESCE(updatedPoValue, poValue, 0)) v
+         FROM ${TABLES.DETAILS_PURCHASE_ORDERS} WHERE shipmentOrderId IN (${placeholders(ids.length)}) GROUP BY shipmentOrderId, skuCode`, ids);
+    for (const r of rows) poLines.set(num(r.id), [...(poLines.get(num(r.id)) ?? []), { sku: txt(r.s), qty: num(r.q), value: num(r.v) }]);
+  }
+
+  const pos: EnginePoIn[] = open.map((r) => {
+    const mine = poLines.get(r.uid) ?? [];
+    const avg = r.orderedQty > 0 ? r.orderedValue / r.orderedQty : 0;
+    const priceOf = new Map(mine.filter((l) => l.qty > 0).map((l) => [l.sku, l.value / l.qty]));
+    const soLines = r.warehouse ? so.get(k2(r.poNumber, r.warehouse)) : undefined;
+    const isClosed = !!r.warehouse && closed.has(k2(r.poNumber, r.warehouse));
+    let lines: EngineLineIn[];
+    if (soLines?.length) {
+      lines = soLines.map((l) => ({ sku: l.sku, ordered: l.total, done: l.done, cancelled: l.cancelled, remaining: l.remaining, unitPrice: priceOf.get(l.sku) ?? avg }));
+    } else {
+      lines = mine.filter((l) => l.qty > 0).map((l) => ({ sku: l.sku, ordered: l.qty, done: isClosed ? l.qty : 0, cancelled: 0, remaining: isClosed ? 0 : l.qty, unitPrice: l.value / l.qty }));
+    }
+    const done = lines.some((l) => l.done > 0) && lines.some((l) => l.remaining > 0);
+    return {
+      uid: r.uid, poNumber: r.poNumber, warehouse: r.warehouse, isMother: r.isMother, poType: r.poType, priority: r.priority,
+      minFillPct: r.minFillPct, partialAllowed: r.partialAllowed, deadline: r.deadline, deadlineSource: r.deadlineSource, lanes: r.lanes,
+      orderedValue: r.orderedValue, partialPick: OPW_ENGINE.PARTIAL_PICK_RE.test(r.pickListNo ?? '') || done, closedInUniware: isClosed, lines,
+    };
+  });
+  return { input: { today, pos, pools, incoming, warehouses, mothers, settings: { transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit } }, open, overdue };
+};
+
+const summaryOf = (pos: EnginePoOut[], capacity: Record<string, unknown>, overdue: { units: number; lines: number }) => {
+  const byTag: Record<string, { pos: number; remainingValue: number; lossValue: number }> = {};
+  const missing: Record<string, number> = {};
+  const recommended: Record<string, number> = {};
+  let send = 0, sendValue = 0, loss = 0, remaining = 0;
+  for (const p of pos) {
+    const t = byTag[p.tag] ?? { pos: 0, remainingValue: 0, lossValue: 0 };
+    t.pos++; t.remainingValue += p.remainingValue; t.lossValue += p.lossValue;
+    byTag[p.tag] = t;
+    for (const m of p.missing) missing[m] = (missing[m] ?? 0) + 1;
+    if (p.recommended) recommended[p.recommended] = (recommended[p.recommended] ?? 0) + 1;
+    send += p.sendUnits; sendValue += p.sendValue; loss += p.lossValue; remaining += p.remainingValue;
+  }
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  for (const t of Object.values(byTag)) { t.remainingValue = r2(t.remainingValue); t.lossValue = r2(t.lossValue); }
+  return { pos: pos.length, byTag, recommended, missing, sendUnits: send, sendValue: r2(sendValue), lossValue: r2(loss), remainingValue: r2(remaining), capacity, overduePurchases: overdue };
+};
+
+let running = false;
+
+/** Runs the engine now and stores the answer. Throws OPW_ENGINE_BUSY / OPW_ENGINE_NO_STOCK. */
+export const runEngineNow = async (opts: { trigger: string; by?: { id: number | null } }) => {
+  if (running) throw appError(ERROR_CODES.OPW_ENGINE_BUSY);
+  running = true;
+  const qr = AppDataSource.createQueryRunner();
+  let runId: number | null = null;
+  try {
+    await qr.connect();
+    const [got] = (await qr.query('SELECT GET_LOCK(?, 0) AS got', [LOCK])) as { got: number | string | null }[];
+    if (Number(got?.got) !== 1) throw appError(ERROR_CODES.OPW_ENGINE_BUSY);
+    const load = await currentLoad();
+    if (!load) throw appError(ERROR_CODES.OPW_ENGINE_NO_STOCK);
+    const today = istToday();
+    const ins = (await qr.query(`INSERT INTO ${TABLES.OPW_ENGINE_RUNS} (load_id, data_day, run_day, status, trigger_source, user_id) VALUES (?, ?, ?, ?, ?, ?)`,
+      [load.id, load.dataDay, today, OPW_ENGINE.STATUS.RUNNING, opts.trigger, opts.by?.id ?? null])) as { insertId: number };
+    runId = ins.insertId;
+    const t0 = Date.now();
+    const { input, overdue } = await gatherEngineInput(load, today);
+    const out = runEngine(input);
+    const summary = summaryOf(out.pos, out.capacity, overdue);
+    const id = runId;
+    await qr.startTransaction();
+    try {
+      const cols = ['run_id', 'po_uid', 'po_number', 'facility_code', 'tag', 'recommended', 'dispatch_day', 'mode', 'remaining_units', 'remaining_value',
+        'send_units', 'send_value', 'loss_value', 'detail'];
+      const one = `(${cols.map((c) => (c === 'detail' ? 'CAST(? AS JSON)' : '?')).join(', ')})`;
+      for (let i = 0; i < out.pos.length; i += OPW_ENGINE.INSERT_CHUNK) {
+        const part = out.pos.slice(i, i + OPW_ENGINE.INSERT_CHUNK);
+        await qr.query(`INSERT INTO ${TABLES.OPW_ENGINE_POS} (${cols.join(', ')}) VALUES ${part.map(() => one).join(', ')}`, part.flatMap((p) => [
+          id, p.uid, p.poNumber.slice(0, 255), p.warehouse?.slice(0, 100) ?? null, p.tag, p.recommended, p.dispatchDay, p.mode, p.remainingUnits, p.remainingValue,
+          p.sendUnits, p.sendValue, p.lossValue,
+          JSON.stringify({ lastDispatch: p.lastDispatch, packDay: p.packDay, fillPct: p.fillPct, missing: p.missing, reasons: p.reasons, capacityShort: p.capacityShort, rescued: p.rescued,
+            lines: p.lines, timeline: p.timeline, options: p.options }),
+        ]));
+      }
+      await qr.query(`UPDATE ${TABLES.OPW_ENGINE_RUNS} SET status = ?, summary = CAST(? AS JSON), finished_at = CURRENT_TIMESTAMP(6) WHERE id = ?`,
+        [OPW_ENGINE.STATUS.DONE, JSON.stringify(summary), id]);
+      await qr.commitTransaction();
+    } catch (e) {
+      await qr.rollbackTransaction();
+      throw e;
+    }
+    // runs older than KEEP_DAYS (and their PO rows) go; the newest good run always stays
+    const cutoff = addDays(today, -OPW_ENGINE.KEEP_DAYS);
+    const old = (await qr.query(`SELECT id FROM ${TABLES.OPW_ENGINE_RUNS} WHERE run_day < ? AND id <> ?`, [cutoff, id]) as Raw[]).map((r) => num(r.id));
+    if (old.length) {
+      await qr.query(`DELETE FROM ${TABLES.OPW_ENGINE_POS} WHERE run_id IN (${placeholders(old.length)})`, old);
+      await qr.query(`DELETE FROM ${TABLES.OPW_ENGINE_RUNS} WHERE id IN (${placeholders(old.length)})`, old);
+    }
+    log.info(LOG_SOURCE.APP, `${LOG} run done`, { runId: id, trigger: opts.trigger, pos: out.pos.length, ms: Date.now() - t0, lossValue: summary.lossValue, removedOldRuns: old.length });
+    return { runId: id, summary };
+  } catch (e) {
+    if (runId !== null) {
+      const msg = e instanceof Error ? e.message : String(e);
+      await qr.query(`UPDATE ${TABLES.OPW_ENGINE_RUNS} SET status = ?, error = ?, finished_at = CURRENT_TIMESTAMP(6) WHERE id = ?`,
+        [OPW_ENGINE.STATUS.FAILED, msg.slice(0, 1000), runId]).catch(() => undefined);
+    }
+    throw e;
+  } finally {
+    await qr.query('SELECT RELEASE_LOCK(?)', [LOCK]).catch(() => undefined);
+    await qr.release();
+    running = false;
+  }
+};
+
+/** After a new stock load: run the engine (a failure is logged; the screen keeps the last good run). */
+export const runEngineAfterStock = (): void => {
+  runEngineNow({ trigger: OPW_ENGINE.TRIGGER.AFTER_STOCK })
+    .catch((e: unknown) => log.warn(LOG_SOURCE.APP, `${LOG} run after the stock load failed (the screen keeps the last good run; Run now tries again)`, { error: e instanceof Error ? e.message : String(e) }));
+};
+
+interface RunRow { id: number; load_id: number | null; data_day: unknown; run_day: unknown; status: string; trigger_source: string; summary: unknown; error: string | null; started_at: Date; finished_at: Date | null }
+const runOut = (r: RunRow | undefined) => (r ? {
+  id: r.id, loadId: r.load_id, dataDay: day(r.data_day), runDay: day(r.run_day), status: r.status, trigger: r.trigger_source, error: r.error,
+  summary: jsonOf<Record<string, unknown> | null>(r.summary, null), startedAt: r.started_at, finishedAt: r.finished_at,
+} : null);
+
+const latestDoneRun = async (): Promise<RunRow | undefined> =>
+  (await AppDataSource.query<RunRow[]>(`SELECT * FROM ${TABLES.OPW_ENGINE_RUNS} WHERE status = ? ORDER BY id DESC LIMIT 1`, [OPW_ENGINE.STATUS.DONE]))[0];
+
+/** GET /po-working/engine/status: the run on screen (newest good) + the newest attempt when it is not that one + recent runs. */
+export const engineStatus = async () => {
+  const good = await latestDoneRun();
+  const recent = await AppDataSource.query<RunRow[]>(
+    `SELECT id, load_id, data_day, run_day, status, trigger_source, NULL summary, error, started_at, finished_at FROM ${TABLES.OPW_ENGINE_RUNS} ORDER BY id DESC LIMIT 20`);
+  const last = recent[0];
+  const load = await currentLoad();
+  return {
+    current: runOut(good),
+    lastAttempt: last && last.id !== good?.id ? runOut(last) : null,
+    recent: recent.map(runOut),
+    stock: load,
+    /** A newer stock load than the run used: run again. */
+    stale: !!good && !!load && good.load_id !== load.id,
+    keepDays: OPW_ENGINE.KEEP_DAYS,
+  };
+};
+
+export interface EngineBrief { tag: string; recommended: string | null; dispatchDay: string | null; mode: string | null; sendUnits: number; sendValue: number;
+  lossValue: number; remainingUnits: number; remainingValue: number; fillPct: number | null; missing: number }
+
+/** The latest good run's answer per PO uid (for the PO level list). */
+export const engineBriefs = async (): Promise<{ runId: number | null; map: Map<number, EngineBrief> }> => {
+  const map = new Map<number, EngineBrief>();
+  const [t] = await AppDataSource.query<{ n: number }[]>(
+    'SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [TABLES.OPW_ENGINE_RUNS]);
+  if (!num(t?.n)) return { runId: null, map };
+  const run = await latestDoneRun();
+  if (!run) return { runId: null, map };
+  const rows = await AppDataSource.query<Raw[]>(
+    `SELECT po_uid, tag, recommended, dispatch_day, mode, send_units, send_value, loss_value, remaining_units, remaining_value,
+            JSON_EXTRACT(detail, '$.fillPct') fill, JSON_LENGTH(JSON_EXTRACT(detail, '$.missing')) missing
+       FROM ${TABLES.OPW_ENGINE_POS} WHERE run_id = ?`, [run.id]);
+  for (const r of rows) {
+    map.set(num(r.po_uid), {
+      tag: txt(r.tag), recommended: r.recommended === null ? null : txt(r.recommended), dispatchDay: day(r.dispatch_day), mode: r.mode === null ? null : txt(r.mode),
+      sendUnits: num(r.send_units), sendValue: num(r.send_value), lossValue: num(r.loss_value), remainingUnits: num(r.remaining_units), remainingValue: num(r.remaining_value),
+      fillPct: r.fill === null || r.fill === undefined ? null : num(r.fill), missing: num(r.missing),
+    });
+  }
+  return { runId: run.id, map };
+};
+
+/** GET /po-working/open-pos: step 3's list + each PO's answer of the latest good run (engine null = not run yet). */
+export const listOpenPosWithEngine = async () => {
+  const list = await listOpenPos();
+  const { runId, map } = await engineBriefs();
+  return { ...list, engineRunId: runId, rows: list.rows.map((r) => ({ ...r, engine: map.get(r.uid) ?? null })) };
+};
+
+/** GET /po-working/engine/pos/:uid: one PO's full answer from the latest good run. */
+export const enginePo = async (rawUid: unknown) => {
+  const uid = txt(rawUid);
+  if (!/^[1-9]\d{0,9}$/.test(uid)) throw appError(ERROR_CODES.OPW_ENGINE_PO_NOT_FOUND, uid);
+  const run = await latestDoneRun();
+  if (!run) throw appError(ERROR_CODES.OPW_ENGINE_PO_NOT_FOUND, uid);
+  const [r] = await AppDataSource.query<Raw[]>(`SELECT * FROM ${TABLES.OPW_ENGINE_POS} WHERE run_id = ? AND po_uid = ?`, [run.id, uid]);
+  if (!r) throw appError(ERROR_CODES.OPW_ENGINE_PO_NOT_FOUND, uid);
+  return {
+    runId: run.id, runDay: day(run.run_day), dataDay: day(run.data_day),
+    uid: num(r.po_uid), poNumber: txt(r.po_number), warehouse: r.facility_code === null ? null : txt(r.facility_code), tag: txt(r.tag),
+    recommended: r.recommended === null ? null : txt(r.recommended), dispatchDay: day(r.dispatch_day), mode: r.mode === null ? null : txt(r.mode),
+    remainingUnits: num(r.remaining_units), remainingValue: num(r.remaining_value), sendUnits: num(r.send_units), sendValue: num(r.send_value), lossValue: num(r.loss_value),
+    ...jsonOf<Record<string, unknown>>(r.detail, {}),
+  };
+};

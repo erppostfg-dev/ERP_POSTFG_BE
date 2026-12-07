@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response, Router } from 'express';
-import { ACCESS_LEVEL, ERROR_CODES, OPW_ROUTES, PAGE } from '../constants';
+import { ACCESS_LEVEL, ERROR_CODES, OPW_ENGINE, OPW_ROUTES, PAGE } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
 import { accessFrom, allows, loadAccess } from '../modules/auth/access.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
@@ -7,7 +7,7 @@ import {
   addRow, bulkApply, bulkCheck, editRow, formOptions, listMaster, rowHistory, setRowActive,
 } from '../modules/po-working/opw-masters.service';
 import { getOpwSettings, saveOpwSettings, settingsHistory } from '../modules/po-working/opw-settings.service';
-import { listOpenPos } from '../modules/po-working/opw-open-pos';
+import { enginePo, engineStatus, listOpenPosWithEngine, runEngineNow } from '../modules/po-working/opw-engine.service';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
 import { appError } from '../utils/AppError';
 
@@ -27,7 +27,10 @@ import { appError } from '../utils/AppError';
  *   GET   /stock/status                   viewer -> { current load (data day, files, counts), lastAttempt (when newer and not loaded), freshMonths, shortMonths, checkMinutes }
  *   GET   /stock                          viewer: ?warehouse=&q=&only=leftOut|short&page=&size= -> { load, warehouses, rows (per warehouse x SKU: fresh / aged / short / expired / no expiry, left out by reason, snapshot), total }
  *   POST  /stock/refresh                  editor -> { loadId, dataDay, counts } (404 OPW_STOCK_NO_FILES, 409 OPW_STOCK_BUSY, 422 OPW_STOCK_BAD_FILE)
- *   GET   /open-pos                       viewer -> { today, maxAgeDays, stock, truncated, warehouses, rows } open POs from PO Overview + deadline / critical dispatch (step 3, read only)
+ *   GET   /open-pos                       viewer -> { today, maxAgeDays, stock, truncated, warehouses, rows, engine } open POs from PO Overview + deadline / critical dispatch (step 3, read only) + each row's engine answer (step 4)
+ *   GET   /engine/status                  viewer -> { current run (summary), lastAttempt, recent, stock, stale, keepDays } (step 4)
+ *   POST  /engine/run                     editor -> { runId, summary } (409 OPW_ENGINE_BUSY / OPW_ENGINE_NO_STOCK)
+ *   GET   /engine/pos/:uid                viewer -> one PO's answer: tag, recommended, lines, timeline, options, missing rules (404 OPW_ENGINE_PO_NOT_FOUND)
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
  * 400 VALIDATION_FAILED [{ field, code, message }] for any bad value / unknown :type.
  */
@@ -57,7 +60,10 @@ router.get(OPW_ROUTES.SETTINGS_HISTORY, ...viewer, answer(() => settingsHistory(
 router.get(OPW_ROUTES.OPTIONS, ...viewer, answer(() => formOptions()));
 router.get(OPW_ROUTES.STOCK_STATUS, ...viewer, answer(() => stockStatus()));
 router.get(OPW_ROUTES.STOCK, ...viewer, answer((req) => listStock(req.query as Record<string, unknown>)));
-router.get(OPW_ROUTES.OPEN_POS, ...viewer, answer(() => listOpenPos()));
+router.get(OPW_ROUTES.OPEN_POS, ...viewer, answer(() => listOpenPosWithEngine()));
+router.get(OPW_ROUTES.ENGINE_STATUS, ...viewer, answer(() => engineStatus()));
+router.post(OPW_ROUTES.ENGINE_RUN, ...editor, answer((req) => runEngineNow({ trigger: OPW_ENGINE.TRIGGER.BUTTON, by: { id: req.auth!.user.id } })));
+router.get(OPW_ROUTES.ENGINE_PO, ...viewer, answer((req) => enginePo(req.params.uid)));
 router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
 
 router.post(OPW_ROUTES.BULK_CHECK, ...editor, answer((req) => bulkCheck(req.params.type, req.body, actor(req))));
