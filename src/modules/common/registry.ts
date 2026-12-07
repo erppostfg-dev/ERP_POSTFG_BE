@@ -44,6 +44,10 @@ export const isExcludedSkuCode = (code: string): boolean => {
  * The common_skus id of `code`, registering it (postfg_has = 1) when new. An existing row (made by Pre-FG, Uniware or
  * us) is only marked postfg_has; its values are not changed (Uniware owns them, modules/uniware-sku-sync). Excluded test
  * codes: null, nothing written.
+ * Release B (owner, 2026-12-07): kept for LINKING a master_skus row that already exists. No app path creates a SKU any
+ * more (Masters Add / bulk Add, the in-transit writers, intransit:masters --apply and masters:replace all refuse): a
+ * brand-new code reaches the registry and master_skus only through the Uniware sync (its own bulk insert). Do not call
+ * this with a code master_skus does not have.
  */
 export const ensureCommonSku = async (m: EntityManager, code: string, init: { productName?: string | null } = {}): Promise<number | null> => {
   const c = code.trim();

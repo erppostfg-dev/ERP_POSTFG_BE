@@ -3,6 +3,7 @@
   "DELETE /feedback/:id/members/:userId",
   "DELETE /intransit/inputs/:name",
   "DELETE /intransit/runs/:id",
+  "GET /admin/control-tower",
   "GET /admin/data-sync",
   "GET /admin/data-sync/uniware-skus",
   "GET /admin/data-sync/uniware-skus/runs/:id",

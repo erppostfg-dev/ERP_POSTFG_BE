@@ -46,3 +46,14 @@ export const COMMON_OBJECTS: readonly string[] = [
 
 /** Where a facility / SKU code rename is done (owner, 2026-11-30): only the erp-common-db script, never the app. */
 export const COMMON_RENAME_SCRIPT = 'erp-common-db/rename_code.sql';
+
+/*
+ * Release B (owner, 2026-12-07): who owns the shared fields. This app shows them and never writes them; new SKUs come
+ * only from Uniware (modules/uniware-sku-sync, the Item Master sync), entity / state / GSTINs of a facility from Pre-FG
+ * (common_facility_entities, read through master_facilities.common_facility_id).
+ */
+export const COMMON_FIELD_OWNER = { UNIWARE: 'Uniware (the nightly Uniware sync)', PREFG: "Pre-FG (the facility's entities)" } as const;
+/** PEP SKU form / bulk keys Uniware owns (its "enabled" = is_active, switched by the sync only). */
+export const UNIWARE_OWNED_SKU_FIELDS: readonly string[] = ['productName', 'brand', 'mrp', 'gstTaxType', 'eanCode', 'hsnCode'];
+/** Warehouse form / bulk keys (= masters:load facility CSV columns) Pre-FG owns. */
+export const PREFG_OWNED_FACILITY_FIELDS: readonly string[] = ['entity', 'state', 'billToGstin', 'shipToGstin'];

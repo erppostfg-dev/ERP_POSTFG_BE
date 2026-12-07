@@ -15,7 +15,8 @@ import { openRun, runUniwareSkuSync, SyncRunResult } from './sync.service';
  *   - nightly ~07:30 IST (after the 01:00-07:00 data sync; it waits while one runs), a server down then catches up until
  *     11:00 IST; only with UNIWARE_SKU_SYNC_ENABLED=true and only on the server whose database is DATA_SYNC_TARGET_DB
  *     (prod); in the mode of UNIWARE_SKU_SYNC_MODE (report by default);
- *   - "Sync now" (admins): report mode anywhere (dev included); apply only where the nightly run may apply.
+ *   - "Sync now" (admins): report mode anywhere (dev included); apply where the nightly run may apply, or on the one
+ *     extra database UNIWARE_SKU_SYNC_APPLY_DB names (Release B, 2026-12-07: dev). The nightly timer stays prod-only.
  * One run at a time: this server's own flag, and a run row still "running" (another server, younger than
  * STALE_RUNNING_MS) also counts. The IST day of the last nightly run is in app_state (NIGHTLY_KEY).
  */
@@ -26,7 +27,8 @@ let timer: NodeJS.Timeout | null = null;
 
 const where = () => {
   const database = String(AppDataSource.options.database);
-  return { database, targetDb: env.pepimsSync.targetDb, isTarget: database === env.pepimsSync.targetDb };
+  const applyDb = env.uniwareSkuSync.applyDb || null;
+  return { database, targetDb: env.pepimsSync.targetDb, isTarget: database === env.pepimsSync.targetDb, applyDb };
 };
 
 /** Why apply may not run here (null = it may). */
@@ -34,7 +36,9 @@ const applyBlocked = (): string | null => {
   const w = where();
   if (!env.uniwareSkuSync.enabled) return 'UNIWARE_SKU_SYNC_ENABLED is not true';
   if (env.uniwareSkuSync.mode !== UNIWARE_SKU_SYNC_MODE.APPLY) return 'UNIWARE_SKU_SYNC_MODE is not apply';
-  if (!w.isTarget) return `this server's database is ${w.database}; the sync writes only into ${w.targetDb}`;
+  if (!(w.isTarget || (w.applyDb && w.database === w.applyDb))) {
+    return `this server's database is ${w.database}; the sync writes only into ${w.targetDb}${w.applyDb ? ` or ${w.applyDb} (UNIWARE_SKU_SYNC_APPLY_DB)` : ''}`;
+  }
   return null;
 };
 

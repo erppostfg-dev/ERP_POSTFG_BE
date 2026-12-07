@@ -1,8 +1,9 @@
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
-  ERROR_CODES, MARGIN_APPROVAL, MARGIN_REQUEST_SOURCE, MarginRequestSource, MASTER_ADD, MASTER_LOG_ACTION, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, MasterLogSource,
-  MasterLogType, REVIEW_RECHECK, STOCK_BUCKETS, STOCK_EDIT_KEYS, STOCK_FEEDS, STOCK_FORMULAS, STOCK_NOT_COUNTED, TABLES,
+  COMMON_FIELD_OWNER, ERROR_CODES, MARGIN_APPROVAL, MARGIN_REQUEST_SOURCE, MarginRequestSource, MASTER_ADD, MASTER_LOG_ACTION, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, MasterLogSource,
+  MasterLogType, PREFG_OWNED_FACILITY_FIELDS, REVIEW_RECHECK, STOCK_BUCKETS, STOCK_EDIT_KEYS, STOCK_FEEDS, STOCK_FORMULAS, STOCK_NOT_COUNTED, TABLES,
+  UNIWARE_OWNED_SKU_FIELDS,
 } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { D2C_ALLOW, D2C_EDIT_KEYS, D2C_PO_PREFIX_MAX, D2C_UNIWARE_CODE_MAX } from '../../constants/d2c-transfers';
@@ -31,6 +32,10 @@ import { assertTestMasterEdit } from '../d2c-transfers/test-mode';
  *     deleted (switch off instead);
  *   - afterwards the POs in review are re-checked in the background (that channel, or all for a PEP SKU / warehouse).
  * Switched-off rows are skipped by the PO checks (master-data.ts / validate-po.ts).
+ * Release B (owner, 2026-12-07; constants/common-registry.ts): fields another system owns are locked too (FIELD_LOCKED,
+ * saying who owns them) but still READ (lists, bulk "current data"): a PEP SKU's name, brand, MRP, GST, EAN and HSN
+ * come from Uniware (the nightly Uniware sync), and so does its on / off (Enabled): switching a PEP SKU is refused
+ * (PEP_SKU_ACTIVE_FROM_UNIWARE); a warehouse's entity, state and bill-to / ship-to GSTIN come from Pre-FG.
  * A channel SKU's margin % / rate after margin (2026-11-06, two-layer approval): NOT changed here; saved as a margin
  * change request (margin-requests.ts) that layer 1 and layer 2 approve (margin-approval.service.ts applies it with
  * direct: true). The other fields of the same edit are saved at once as before.
@@ -57,6 +62,8 @@ interface MasterSpec {
   keyCols: string[];
   /** Form keys that are keys: refused with FIELD_LOCKED. */
   locked: string[];
+  /** Fields another system owns (Release B): read like the others, refused with FIELD_LOCKED naming the owner. */
+  owned?: { fields: readonly string[]; by: string };
   fields: Record<string, FieldSpec>;
   hasUpdatedAt: boolean;
   /** What the row is to people (master_change_logs.row_key). */
@@ -85,6 +92,8 @@ const col = (c: string, check: FieldSpec['check'], more: Partial<FieldSpec> = {}
 const SPECS: Record<MasterLogType, MasterSpec> = {
   [MASTER_LOG_TYPE.PEP_SKU]: {
     table: TABLES.MASTER_SKUS, keyCols: ['pep_code'], locked: ['pepCode'], hasUpdatedAt: true, rowKey: (r) => String(r.pep_code),
+    // Uniware owns these six (Release B): shown, never edited here
+    owned: { fields: UNIWARE_OWNED_SKU_FIELDS, by: COMMON_FIELD_OWNER.UNIWARE },
     fields: {
       productName: col('product_name', text()), brand: col('brand_name', text()), productType: col('product_type', text()),
       mrp: col('mrp', num), gstTaxType: col('gst_tax_type', (c, k) => c.oneOf(k, MASTER_ADD.GST_RATES)),
@@ -136,6 +145,8 @@ const SPECS: Record<MasterLogType, MasterSpec> = {
   },
   [MASTER_LOG_TYPE.FACILITY]: {
     table: TABLES.MASTER_FACILITIES, keyCols: ['code'], locked: ['code', 'facilityCode'], hasUpdatedAt: true, rowKey: (r) => String(r.code),
+    // Pre-FG owns entity / state / GSTINs (Release B; common_facility_entities): shown, never edited here
+    owned: { fields: PREFG_OWNED_FACILITY_FIELDS, by: COMMON_FIELD_OWNER.PREFG },
     fields: {
       name: col('name', text()), entity: col('entity', text()), pickupLocation: col('pickup_location', text()), state: col('state', text()),
       facilityType: col('facility_type', text()), billToGstin: col('bill_to_gstin', (c, k) => c.format(k, MASTER_ADD.GSTIN, true)),
@@ -168,6 +179,12 @@ const SPECS: Record<MasterLogType, MasterSpec> = {
     },
   },
 };
+const ownedBy = (spec: MasterSpec, k: string): string | null => (spec.owned?.fields.includes(k) ? spec.owned.by : null);
+/** A PEP SKU's on / off is Uniware's (Enabled), switched by the Uniware sync only (Release B). */
+const refuseUniwareSwitch = (type: MasterLogType): void => {
+  if (type === MASTER_LOG_TYPE.PEP_SKU) throw appError(ERROR_CODES.PEP_SKU_ACTIVE_FROM_UNIWARE);
+};
+
 const rowKeyOf = (m: EntityManager, spec: MasterSpec, row: Row): Promise<string> => (spec.keyOf ? spec.keyOf(m, row) : Promise.resolve(spec.rowKey(row)));
 
 const typeOf = (t: unknown): MasterLogType => {
@@ -316,11 +333,12 @@ export const editRowIn = async (
   if (!keys.length) c.bad('changes', 'FIELD_REQUIRED', 'changes');
   for (const k of keys) {
     if (spec.locked.includes(k)) c.bad(k, 'FIELD_LOCKED', k);
+    else if (ownedBy(spec, k)) c.bad(k, 'FIELD_LOCKED', k, ownedBy(spec, k));
     else if (!spec.fields[k]) c.bad(k, 'FIELD_NOT_EDITABLE', k);
   }
   // the same rules as the Add forms, for the fields sent only
   const next: Record<string, unknown> = {};
-  for (const k of keys.filter((k) => spec.fields[k])) next[k] = spec.fields[k].check(c, k);
+  for (const k of keys.filter((k) => spec.fields[k] && !ownedBy(spec, k))) next[k] = spec.fields[k].check(c, k);
 
   const row = await lockRow(m, spec, type, id);
   // local test mode (env.d2c.testOnly): D2C master fields only on TEST_FACILITY rows
@@ -371,6 +389,7 @@ export const editRowIn = async (
 export const setActiveIn = async (
   m: EntityManager, type: MasterLogType, id: string, active: boolean, remark: string | null, by: Actor,
 ): Promise<{ changed: boolean; channels: string[] | null }> => {
+  refuseUniwareSwitch(type);
   const spec = SPECS[type];
   const row = await lockRow(m, spec, type, id);
   // local test mode: a transfer route is switched only when it is a TEST_FACILITY route
@@ -391,6 +410,7 @@ export const setActiveIn = async (
 /** POST /masters/active/:type/:id { active: boolean, remark? } -> { active, changed } (false = it already was). */
 export const setActive = async (rawType: unknown, rawId: unknown, body: unknown, by: Actor) => {
   const type = typeOf(rawType);
+  refuseUniwareSwitch(type);
   const id = idOf(rawId);
   const spec = SPECS[type];
   const b = obj(body);
@@ -425,7 +445,9 @@ export const readFormRows = async (m: EntityManager | typeof AppDataSource, type
   });
 };
 
-/** Editable form keys per master (the frontend's Edit form uses the same keys as the Add form). */
+/** Editable form keys per master (the frontend's Edit form uses the same keys as the Add form); owned fields are locked. */
 export const editableFields = (): Record<MasterLogType, { locked: string[]; fields: string[] }> =>
-  Object.fromEntries(Object.entries(SPECS).map(([t, s]) => [t, { locked: s.locked, fields: Object.keys(s.fields) }])) as Record<MasterLogType, { locked: string[]; fields: string[] }>;
+  Object.fromEntries(Object.entries(SPECS).map(([t, s]) => [t, {
+    locked: [...s.locked, ...(s.owned?.fields ?? [])], fields: Object.keys(s.fields).filter((k) => !s.owned?.fields.includes(k)),
+  }])) as Record<MasterLogType, { locked: string[]; fields: string[] }>;
 

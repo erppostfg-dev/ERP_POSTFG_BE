@@ -5,15 +5,12 @@ import { ERROR_CODES, MASTER_CHANGE_ACTION, MASTER_CHANGE_SOURCE, MasterChangeSo
 import { IntransitMasterChange } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { storageOn } from './s3/scope';
-import { skuRowFrom } from './masters-import';
-import { getItem, uniwareCatalog, UniwareItem } from './sources/uniware';
-import { ensureCommonSku } from '../common/registry';
 
 /*
  * Changing the in-transit masters in the database (user, 2026-10-25; they live there once INTRANSIT_MASTERS_SOURCE=db):
  *   - only the production server may change them (laptops share the database: a change there would change production);
  *   - only add and update, never remove;
- *   - a SKU the product master lacks is added from Uniware; refused when Uniware does not know it or cannot be asked;
+ *   - a SKU the product master lacks refuses the change (Release B, 2026-12-07: SKUs come only from the Uniware sync);
  *   - every value gained or changed is a row of intransit_master_changes, written in the same transaction.
  */
 
@@ -94,14 +91,10 @@ export const updateMany = async (m: EntityManager, table: string, keyCol: string
 };
 
 /**
- * Make sure every SKU is a master_skus row (the combo parts' foreign keys need them): the missing ones are added from
- * Uniware. Refused, listing them, when Uniware does not know them or cannot be asked. Returns lower-case -> pep_code
- * and the SKUs added. dryRun: Uniware is asked but nothing is inserted. lenient (a new SKU answered at a build,
- * 2026-11-02): one Uniware does not know - or when Uniware cannot be asked - is added as a bare code (inactive).
+ * The master_skus codes of `skus` (lower-case -> pep_code as stored) and the ones master_skus does not have (as asked).
+ * Nothing is ever added (Release B, owner 2026-12-07): a SKU arrives only with the Uniware sync (modules/uniware-sku-sync).
  */
-export const ensureSkus = async (
-  m: EntityManager, skus: string[], who: Who, master: string, source: MasterChangeSource, dryRun = false, lenient = false,
-): Promise<{ map: Map<string, string>; added: string[] }> => {
+const skusInMaster = async (m: EntityManager, skus: string[]): Promise<{ map: Map<string, string>; missing: string[] }> => {
   const wanted = [...new Map(skus.filter((s) => s && s.trim()).map((s) => [lc(s), s.trim()])).entries()];
   const have = new Map<string, string>();
   for (let i = 0; i < wanted.length; i += 500) {
@@ -109,50 +102,18 @@ export const ensureSkus = async (
     const rows = (await m.query(`SELECT pep_code FROM ${TABLES.MASTER_SKUS} WHERE pep_code IN (${chunk.map(() => '?').join(', ')})`, chunk)) as { pep_code: string }[];
     for (const r of rows) have.set(lc(r.pep_code), r.pep_code);
   }
-  const missing = wanted.filter(([k]) => !have.has(k)).map(([, s]) => s);
-  if (!missing.length) return { map: have, added: [] };
+  return { map: have, missing: wanted.filter(([k]) => !have.has(k)).map(([, s]) => s) };
+};
 
-  const u = env.intransit.uniware;
-  const found: UniwareItem[] = [];
-  const unknown: string[] = [];
-  if (!u.tenant || !u.username || !u.password) {
-    if (!lenient) throw appError(ERROR_CODES.INTRANSIT_UNIWARE_NEEDED, missing.join(', '), 'no Uniware login in .env');
-    unknown.push(...missing);
-  } else {
-    const api = uniwareCatalog(u);
-    for (const sku of missing) {
-      let it: UniwareItem | null;
-      try {
-        it = await getItem(api, sku);
-      } catch (err) {
-        if (!lenient) throw appError(ERROR_CODES.INTRANSIT_UNIWARE_NEEDED, missing.join(', '), err instanceof Error ? err.message.slice(0, 200) : String(err));
-        it = null;
-      }
-      // stored as asked (Uniware may answer in other letter case: the masters name it the way the file does)
-      if (it) found.push({ ...it, sku: lc(it.sku) === lc(sku) ? it.sku : sku });
-      else unknown.push(sku);
-    }
-  }
-  if (unknown.length && !lenient) throw appError(ERROR_CODES.INTRANSIT_SKU_UNKNOWN, unknown.join(', ')).withDetails({ unknown });
-  const rows = [...found.map((it) => skuRowFrom(it, it.sku, null)), ...(lenient ? unknown.map((sku) => skuRowFrom(null, sku, null)) : [])];
-  if (dryRun) {
-    for (const r of rows) have.set(lc(r.pep_code), r.pep_code);
-    return { map: have, added: rows.map((r) => r.pep_code) };
-  }
-  // shared registry first (2026-12-02, Release A): each new code's common_skus id, in the caller's transaction
-  const registered: Record<string, unknown>[] = [];
-  for (const r of rows) registered.push({ ...r, common_sku_id: await ensureCommonSku(m, r.pep_code, { productName: r.product_name }) });
-  const cols = Object.keys(registered[0]);
-  await m.query(`INSERT INTO ${TABLES.MASTER_SKUS} (${cols.map((c) => `\`${c}\``).join(', ')}) VALUES ${registered.map(() => `(${cols.map(() => '?').join(', ')})`).join(', ')}`,
-    registered.flatMap((r) => cols.map((c) => r[c])));
-  const bare = new Set(lenient ? unknown : []);
-  await logChanges(m, rows.map((r) => ({
-    master, table: TABLES.MASTER_SKUS, rowKey: r.pep_code, field: null, oldValue: null,
-    newValue: bare.has(r.pep_code) ? 'added as a code only (not in Uniware)' : `added from Uniware: ${r.product_name ?? ''}`,
-  })), who, source);
-  for (const r of rows) have.set(lc(r.pep_code), r.pep_code);
-  for (const s of missing) if (!have.has(lc(s))) have.set(lc(s), s); // whatever Uniware's spelling, the asked key resolves
-  return { map: have, added: rows.map((r) => r.pep_code) };
+/**
+ * Every SKU must already be a master_skus row (the combo parts' foreign keys need them): lower-case -> pep_code. Codes
+ * master_skus lacks refuse the whole change with the list (SKU_NOT_IN_MASTER_YET, details.missing): they arrive with
+ * the next Uniware sync. Was: added from Uniware here (or as a bare code), until Release B.
+ */
+export const requireSkus = async (m: EntityManager, skus: string[]): Promise<Map<string, string>> => {
+  const { map, missing } = await skusInMaster(m, skus);
+  if (missing.length) throw appError(ERROR_CODES.SKU_NOT_IN_MASTER_YET, missing.join(', ')).withDetails({ missing });
+  return map;
 };
 
 // ---- combos (Split1 / Split2) and variant maps, as the page edits them -----------------------------------------
@@ -176,7 +137,7 @@ export interface NewCombo {
 
 /** Add Split1 combos not there yet (inside `m`); returns the combos added with their part count. */
 export const addCombos = async (m: EntityManager, combos: NewCombo[], who: Who, source: MasterChangeSource): Promise<{ combo: string; rows: number }[]> => {
-  const { map: skus } = await ensureSkus(m, combos.flatMap((c) => [c.combo, ...c.components.map((p) => p.sku)]), who, 'Split1', source);
+  const skus = await requireSkus(m, combos.flatMap((c) => [c.combo, ...c.components.map((p) => p.sku)]));
   const rows: unknown[][] = [];
   const changes: Change[] = [];
   const added: { combo: string; rows: number }[] = [];
@@ -198,7 +159,7 @@ export const addCombos = async (m: EntityManager, combos: NewCombo[], who: Who, 
 
 /** Give each variant its base as Final SKU (variants already mapped are left as they are); inside `m`. */
 export const mapToBases = async (m: EntityManager, pairs: { variant: string; base: string }[], who: Who): Promise<{ variant: string; base: string }[]> => {
-  const { map: skus } = await ensureSkus(m, pairs.flatMap((p) => [p.variant, p.base]), who, 'Final SKU Mapping', MASTER_CHANGE_SOURCE.VARIANT_MAP);
+  const skus = await requireSkus(m, pairs.flatMap((p) => [p.variant, p.base]));
   const out: { variant: string; base: string }[] = [];
   for (const p of pairs) {
     const variant = skus.get(lc(p.variant)) as string;

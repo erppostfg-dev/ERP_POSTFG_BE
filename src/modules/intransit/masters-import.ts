@@ -1,21 +1,20 @@
 import fs from 'fs';
 import fsp from 'fs/promises';
-import { forgetMasters } from '../masters/masters.cache';
 import path from 'path';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
-import { defaultFacilityStock, FACILITY_GROUPS, INTRANSIT_FOLDERS, SKU_COMPONENT_STAGE, SkuComponentStage, TABLES } from '../../constants';
+import { ERROR_CODES, FACILITY_GROUPS, INTRANSIT_FOLDERS, SKU_COMPONENT_STAGE, SkuComponentStage, TABLES } from '../../constants';
 import { mastersDir } from './input-store';
 import { decodeText, tokenizeCsv } from './io';
 import { readXlsxSheet, textXlsx, TextSheet } from './sources/files';
 import { Log } from './sources/http';
 import { getItem, uniwareCatalog, UniwareItem } from './sources/uniware';
-import { ensureCommonSku } from '../common/registry';
+import { appError } from '../../utils/AppError';
 
 /*
  * npm run intransit:masters: the in-transit masters move from files into the database (user, 2026-10-22/23; plan
  * ~/.claude/plans/intransit-data-plan-v2.md, Parts B, C, D). DRY RUN by default: nothing is written, a change log
- * workbook is saved for review; --apply writes everything in ONE transaction.
+ * workbook is saved for review. --apply (it wrote everything in ONE transaction) is refused since Release B (2026-12-07).
  *
  * Rules (user):
  *   - existing rows only get values in the NEW columns; existing values are never changed;
@@ -37,7 +36,6 @@ const DAY_MS = 86_400_000;
 const CACHE_FILE = 'uniware_item_master.json';
 const CACHE_MAX_AGE_MS = DAY_MS;
 const UNIWARE_PARALLEL = 4;
-const CHUNK = 500;
 const CHANNEL_SKU_WORKBOOK = 'Channel SKU Mapping - SKU Channel Code.xlsx';
 /** Location Master channels that are not sales channels: added to master_channels inactive (slug, display name). */
 const PSEUDO_CHANNELS: [string, string][] = [['website', 'Website'], ['hyp-website', 'HYP_Website'], ['darkstore', 'DarkStore']];
@@ -143,7 +141,13 @@ export const skuRowFrom = (it: UniwareItem | null, spelling: string, name: strin
   determine_expiry_from: it?.determineExpiryFrom ?? null, shelf_life: it?.shelfLife ?? null,
 });
 
+/**
+ * The dry run only (Release B, owner 2026-12-07): --apply is refused (INTRANSIT_MASTERS_APPLY_REFUSED) because it would
+ * create master_skus rows, and SKUs now come only from the Uniware sync. skuRowFrom / uniwareBundleParts / partsText
+ * stay: the Uniware sync uses them.
+ */
 export const importIntransitMasters = async (opts: { apply: boolean; log: Log; outDir: string; uniware?: boolean }): Promise<ImportResult> => {
+  if (opts.apply) throw appError(ERROR_CODES.INTRANSIT_MASTERS_APPLY_REFUSED);
   const { log } = opts;
   const useUniware = opts.uniware !== false;
   if (!useUniware) log('Uniware NOT checked (--no-uniware): combos keep the files\' parts, missing SKUs are added code-only and inactive');
@@ -302,7 +306,7 @@ export const importIntransitMasters = async (opts: { apply: boolean; log: Log; o
   // ---- change log
   const counts = { skuCols: [...cols.keys()].filter((k) => skuCase.has(k)).length, parts: parts.reduce((n, c) => n + c.parts.length, 0) };
   const summary: [string, string][] = [
-    ['Mode', opts.apply ? 'APPLIED (one transaction)' : 'DRY RUN: nothing written'],
+    ['Mode', 'DRY RUN: nothing written (--apply is refused since Release B: SKUs come from the Uniware sync)'],
     ['master_skus: new SKUs', String(newSkus.length)],
     ['  from Uniware (active / inactive)', `${newSkus.filter((n) => n._from === 'Uniware').length} / ${newSkus.filter((n) => n._from.startsWith('Uniware (')).length}`],
     ['  not in Uniware (code only, inactive)', String(newSkus.filter((n) => n._from.startsWith('not')).length)],
@@ -330,54 +334,8 @@ export const importIntransitMasters = async (opts: { apply: boolean; log: Log; o
     { name: 'Channel SKU map', rows: [['SKU', 'Channel', 'Channel SKU Code', 'Final SKU', 'Source', 'Review note'], ...csm.map((r) => [r.sku, r.channel ?? '', r.code, r.final ?? '', r.source, r.note ?? ''])], widths: [22, 18, 40, 22, 18, 40] },
   ];
   await fsp.mkdir(opts.outDir, { recursive: true });
-  const logFile = path.join(opts.outDir, `masters-import-${opts.apply ? 'applied' : 'dry-run'}-${new Date().toISOString().replace(/[:.]/g, '-')}.xlsx`);
+  const logFile = path.join(opts.outDir, `masters-import-dry-run-${new Date().toISOString().replace(/[:.]/g, '-')}.xlsx`);
   await fsp.writeFile(logFile, textXlsx(sheets));
 
-  if (!opts.apply) return { logFile, summary, applied: false };
-
-  // ---- apply, one transaction
-  const now = new Date();
-  await AppDataSource.transaction(async (m) => {
-    const insert = async (table: string, rows: Record<string, unknown>[]) => {
-      for (let i = 0; i < rows.length; i += CHUNK) {
-        const chunk = rows.slice(i, i + CHUNK);
-        const colsOf = Object.keys(chunk[0]);
-        await m.query(`INSERT INTO ${table} (${colsOf.map((c) => `\`${c}\``).join(', ')}) VALUES ${chunk.map(() => `(${colsOf.map(() => '?').join(', ')})`).join(', ')}`,
-          chunk.flatMap((r) => colsOf.map((c) => r[c])));
-      }
-    };
-    for (const [slug, dn] of newChannels) {
-      const res = (await m.query(`INSERT INTO ${TABLES.MASTER_CHANNELS} (slug, display_name, db_aliases, has_processor, is_active) VALUES (?, ?, ?, 0, 0)`, [slug, dn, JSON.stringify([dn, slug, dn.toLowerCase()])])) as { insertId: number };
-      chIdx.set(key(dn), { id: res.insertId, name: dn });
-    }
-    if (newSkus.length) {
-      // shared registry first (2026-12-02, Release A): each new code's common_skus id, in this transaction
-      const rows: Record<string, unknown>[] = [];
-      for (const { _from, ...r } of newSkus) rows.push({ ...r, common_sku_id: await ensureCommonSku(m, r.pep_code, { productName: r.product_name }), created_at: now, updated_at: now });
-      await insert(TABLES.MASTER_SKUS, rows);
-    }
-    for (const [k, v] of cols) {
-      const pep = skuCase.get(k);
-      if (!pep) continue;
-      const entries = Object.entries(v);
-      if (entries.length) await m.query(`UPDATE ${TABLES.MASTER_SKUS} SET ${entries.map(([c]) => `\`${c}\` = ?`).join(', ')} WHERE pep_code = ?`, [...entries.map(([, x]) => x), pep]);
-    }
-    await m.query(`DELETE FROM ${TABLES.MASTER_SKU_COMPONENTS}`);
-    await insert(TABLES.MASTER_SKU_COMPONENTS, parts.flatMap((c) => c.parts.map((p, i) => ({ stage: c.stage, combo_pep_code: skuCase.get(lc(c.combo)) ?? c.combo, component_pep_code: skuCase.get(lc(p.sku)) ?? p.sku, qty: p.qty, position: i + 1 }))));
-    for (const u of locUpdates) await m.query(`UPDATE ${TABLES.DETAILS_CHANNELS} SET intransit_location = ? WHERE id = ?`, [u.loc, u.id]);
-    if (locInserts.length) {
-      await insert(TABLES.DETAILS_CHANNELS, locInserts.map((l) => {
-        const ch = chIdx.get(key(l.channel)) as { id: number; name: string };
-        return { channel_id: ch.id, channel_name: ch.name, channel_location_code: l.code, intransit_location: l.loc, is_active: 0, created_at: now, updated_at: now };
-      }));
-    }
-    for (const u of facUpdates) {
-      const st = defaultFacilityStock(u.group, u.code);
-      await m.query(`UPDATE ${TABLES.MASTER_FACILITIES} SET intransit_group = ?, intransit_type = ?, intransit_feed = ?, stock_formula = ? WHERE id = ?`, [u.group, u.type, st?.feed ?? null, st?.formula ?? null, u.id]);
-    }
-    await m.query(`DELETE FROM ${TABLES.INTRANSIT_CHANNEL_SKU_MAP}`);
-    await insert(TABLES.INTRANSIT_CHANNEL_SKU_MAP, csm.map((r) => ({ sku_code: r.sku, channel: r.channel, channel_sku_code: r.code, final_sku: r.final, source: r.source, review_note: r.note, is_active: 1 })));
-  });
-  void forgetMasters(); // the shared cached masters (PEP SKU list etc.) are dropped after the commit (2026-11-11, POST_FG Bulk Orders / PO panels)
-  return { logFile, summary, applied: true };
+  return { logFile, summary, applied: false };
 };

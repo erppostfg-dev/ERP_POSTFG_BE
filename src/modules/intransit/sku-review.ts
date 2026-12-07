@@ -3,7 +3,7 @@ import { env } from '../../config/env';
 import { forgetMasters } from '../masters/masters.cache';
 import { ERROR_CODES, MASTER_CHANGE_SOURCE, TABLES } from '../../constants';
 import { appError } from '../../utils/AppError';
-import { assertMastersWritable, Change, ensureSkus, logChanges, mastersInDb, Who } from './masters-db';
+import { assertMastersWritable, Change, logChanges, mastersInDb, requireSkus, Who } from './masters-db';
 import { importMasterUpload } from './masters-upload';
 import { NewSku, newSkuKey, SkuFill, SkuReviewSettings } from './sku-fill';
 import { addToSplit1, mapVariants } from './split1.service';
@@ -139,7 +139,8 @@ export const applyIssueAnswers = async (items: NewSku[], answers: IssueAnswer[],
 const saveSkuDecisions = async (items: NewSku[], answered: Map<string, boolean>, who: Who): Promise<void> => {
   await AppDataSource.transaction(async (m) => {
     const skuItems = items.filter((n) => n.kind === 'sku');
-    const { map } = await ensureSkus(m, skuItems.map((n) => n.sku), who, SHEET35, MASTER_CHANGE_SOURCE.SKU_REVIEW, false, true);
+    // Release B (2026-12-07): no bare code is added any more; a SKU not in master_skus waits for the Uniware sync
+    const map = await requireSkus(m, skuItems.map((n) => n.sku));
     const changes: Change[] = [];
     for (const n of skuItems) {
       const consider = answered.get(newSkuKey(n)) as boolean;
