@@ -232,6 +232,60 @@ export const findLinePage = async (f: PoOverviewFilters, p: Paging): Promise<{ r
   return { rows: found.sort((a, b) => (at.get(String(a.id)) ?? 0) - (at.get(String(b.id)) ?? 0)), total };
 };
 
+/*
+ * Download chunks (2026-12-07, PO_OVERVIEW_EXPORT): the next rows AFTER the last one written, by key, so every batch is a
+ * short index range (never OFFSET, which re-reads every skipped row) and no count is taken per batch.
+ */
+
+/** The next `size` shipments (newest first) after shipment `afterUid` (null = from the newest). */
+export const findShipmentChunk = async (f: PoOverviewFilters, afterUid: string | null, size: number): Promise<MasterPurchaseOrder[]> => {
+  const qb = AppDataSource.getRepository(MasterPurchaseOrder).createQueryBuilder('po');
+  await applyFilters(qb, f);
+  if (afterUid) qb.andWhere('po.uid < :afterUid', { afterUid });
+  return qb.orderBy('po.uid', 'DESC').take(size).getMany();
+};
+
+/**
+ * The next lines (newest shipment first, lines in their order) of the shipments after `afterShipment` (null = from the
+ * newest): about `size` lines, a shipment never split between two chunks (the range stays on the index's first column:
+ * shipmentOrderId < x). A single shipment with more than `size` lines comes whole on its own. Empty = done.
+ */
+export const findLineChunk = async (f: PoOverviewFilters, afterShipment: string | null, size: number): Promise<DetailsPurchaseOrder[]> => {
+  const repo = AppDataSource.getRepository(DetailsPurchaseOrder);
+  const base = repo.createQueryBuilder('d').innerJoin('d.purchaseOrder', 'po');
+  await applyFilters(base, f, 'd');
+  if (afterShipment) base.andWhere('d.shipmentOrderId < :afterShipment', { afterShipment });
+  const idsOf = async (qb: SelectQueryBuilder<DetailsPurchaseOrder>) => {
+    const [sql, params] = qb.select('d.id', 'id').addSelect('d.shipmentOrderId', 's').orderBy('d.shipmentOrderId', 'DESC').addOrderBy('d.id', 'ASC').getQueryAndParameters();
+    return AppDataSource.query<{ id: string | number; s: string | number }[]>(sql.replace(/^SELECT /, 'SELECT STRAIGHT_JOIN '), params);
+  };
+  let idRows = await idsOf(base.clone().limit(size));
+  if (idRows.length === size) {
+    // the last shipment may go on past the limit: leave it for the next chunk ...
+    const last = String(idRows[idRows.length - 1].s);
+    const rest = idRows.filter((r) => String(r.s) !== last);
+    // ... unless it is the only one: then all its lines now
+    idRows = rest.length ? rest : await idsOf(base.clone().andWhere('d.shipmentOrderId = :lastShipment', { lastShipment: last }));
+  }
+  const ids = idRows.map((r) => String(r.id));
+  if (!ids.length) return [];
+  const found = await repo.find({ where: { id: In(ids) }, relations: { purchaseOrder: true } });
+  const at = new Map(ids.map((id, i) => [id, i]));
+  return found.sort((a, b) => (at.get(String(a.id)) ?? 0) - (at.get(String(b.id)) ?? 0));
+};
+
+/** How many shipments / lines match (the same cached total as the lists). */
+export const countShipments = async (f: PoOverviewFilters): Promise<number> => {
+  const qb = AppDataSource.getRepository(MasterPurchaseOrder).createQueryBuilder('po');
+  await applyFilters(qb, f);
+  return cached(CACHE_NS.PO_OVERVIEW_COUNTS, countKey('shipments', f), () => qb.getCount(), LIST_COUNT_SECONDS);
+};
+export const countLines = async (f: PoOverviewFilters): Promise<number> => {
+  const base = AppDataSource.getRepository(DetailsPurchaseOrder).createQueryBuilder('d').innerJoin('d.purchaseOrder', 'po');
+  await applyFilters(base, f, 'd');
+  return cached(CACHE_NS.PO_OVERVIEW_COUNTS, countKey('lines', f), () => base.getCount(), LIST_COUNT_SECONDS);
+};
+
 export const findLinesOfShipment = (uid: string): Promise<DetailsPurchaseOrder[]> =>
   AppDataSource.getRepository(DetailsPurchaseOrder).find({ where: { shipmentOrderId: uid }, order: { id: 'ASC' } });
 

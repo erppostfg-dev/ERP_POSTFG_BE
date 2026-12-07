@@ -180,11 +180,16 @@ const withoutHidden = <T extends object>(item: T, hidden: Set<string>): T =>
 
 export type ShipmentForUser = ShipmentItem & { /** May this person edit this shipment (team + facility)? */ canEdit: boolean };
 
-export const listShipments = async (f: PoOverviewFilters, p: Paging, a: PoOverviewAccess): Promise<{ items: ShipmentForUser[]; total: number }> => {
-  const { rows, total } = await findShipmentPage(f, p);
+/** Shipments as this person sees them (the list and the download, 2026-12-07). */
+export const shipmentItemsFor = async (rows: MasterPurchaseOrder[], a: PoOverviewAccess): Promise<ShipmentForUser[]> => {
   const c = await contextFor(rows);
   const hidden = hiddenFields(a);
-  return { items: rows.map((po) => ({ ...withoutHidden(toShipmentItem(po, c), hidden), canEdit: canEditShipment(a, po.facilityId) })), total };
+  return rows.map((po) => ({ ...withoutHidden(toShipmentItem(po, c), hidden), canEdit: canEditShipment(a, po.facilityId) }));
+};
+
+export const listShipments = async (f: PoOverviewFilters, p: Paging, a: PoOverviewAccess): Promise<{ items: ShipmentForUser[]; total: number }> => {
+  const { rows, total } = await findShipmentPage(f, p);
+  return { items: await shipmentItemsFor(rows, a), total };
 };
 
 export interface LineItem {
@@ -265,10 +270,15 @@ const toLineItems = async (lines: DetailsPurchaseOrder[], shipmentOf: (l: Detail
   });
 };
 
+/** Lines (with their shipment loaded) as this person sees them (the list and the download, 2026-12-07). */
+export const lineItemsFor = async (rows: DetailsPurchaseOrder[], a: PoOverviewAccess): Promise<LineItem[]> => {
+  const hidden = hiddenFields(a);
+  return (await toLineItems(rows, (l) => l.purchaseOrder)).map((i) => withoutHidden(i, hidden));
+};
+
 export const listLines = async (f: PoOverviewFilters, p: Paging, a: PoOverviewAccess): Promise<{ items: LineItem[]; total: number }> => {
   const { rows, total } = await findLinePage(f, p);
-  const hidden = hiddenFields(a);
-  return { items: (await toLineItems(rows, (l) => l.purchaseOrder)).map((i) => withoutHidden(i, hidden)), total };
+  return { items: await lineItemsFor(rows, a), total };
 };
 
 /** One shipment with its lines (the details drawer). */
