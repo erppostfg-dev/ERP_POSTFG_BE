@@ -212,14 +212,18 @@ describe('bulk upload', () => {
 describe('settings', () => {
   it('defaults with nothing stored; save checks every value; history', async () => {
     const s = (await get(viewer, '/settings').expect(200)).body.data;
-    expect(s.settings).toEqual({ b2bMinShelfMonths: 18, b2cReplenishDays: 15, recallCostPerUnit: 6, transferDays: 2, ftlMinKg: 400, dailyRunTime: '08:00' });
-    const bad = await send(admin, 'put', '/settings', { changes: { b2bMinShelfMonths: 18.5, dailyRunTime: '25:00', nope: 1 } }).expect(400);
-    expect((bad.body.error.details as { field: string }[]).map((d) => d.field).sort()).toEqual(['b2bMinShelfMonths', 'dailyRunTime', 'nope']);
-    const ok = (await send(admin, 'put', '/settings', { changes: { b2bMinShelfMonths: 12, dailyRunTime: '07:30', transferDays: 2 }, remark: 'planning' }).expect(200)).body.data;
-    expect(ok.changed.sort()).toEqual(['b2bMinShelfMonths', 'dailyRunTime']);
+    expect(s.settings).toEqual({
+      b2bMinShelfMonths: 18, b2cReplenishDays: 15, recallCostPerUnit: 6, transferDays: 2, ftlMinKg: 400, dailyRunTime: '08:00',
+      tieOrderB2b: 'hold,transfer,appointment_change,cancel_short', tieOrderB2c: 'cancel_short,hold,transfer,appointment_change',
+    });
+    const bad = await send(admin, 'put', '/settings', { changes: { b2bMinShelfMonths: 18.5, dailyRunTime: '25:00', nope: 1, tieOrderB2b: 'hold,hold,transfer,cancel_short' } }).expect(400);
+    expect((bad.body.error.details as { field: string }[]).map((d) => d.field).sort()).toEqual(['b2bMinShelfMonths', 'dailyRunTime', 'nope', 'tieOrderB2b']);
+    const ok = (await send(admin, 'put', '/settings', { changes: { b2bMinShelfMonths: 12, dailyRunTime: '07:30', transferDays: 2, tieOrderB2c: ' Hold, cancel_short,transfer ,appointment_change' }, remark: 'planning' }).expect(200)).body.data;
+    expect(ok.changed.sort()).toEqual(['b2bMinShelfMonths', 'dailyRunTime', 'tieOrderB2c']);
+    expect(ok.settings.tieOrderB2c).toBe('hold,cancel_short,transfer,appointment_change');
     expect((await get(viewer, '/settings').expect(200)).body.data.settings).toMatchObject({ b2bMinShelfMonths: 12, dailyRunTime: '07:30', b2cReplenishDays: 15 });
     const hist = (await get(viewer, '/settings/history').expect(200)).body.data as { field: string; oldValue: string; newValue: string; remark: string }[];
-    expect(hist).toHaveLength(2);
+    expect(hist).toHaveLength(3); // B2B shelf life, run time, B2C tie order
     expect(hist.find((h) => h.field.startsWith('B2B'))).toMatchObject({ oldValue: '18', newValue: '12', remark: 'planning' });
   });
 });

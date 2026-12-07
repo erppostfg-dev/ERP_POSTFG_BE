@@ -174,3 +174,19 @@ describe('virtual stock + SKU remarks', () => {
     expect(ss2.rows[0].action).toMatch(/date has passed/);
   });
 });
+
+describe('step 6: a rules / settings save runs the engine again', () => {
+  it('settings change and a channel rule save start a run; a remark does not; an unchanged setting does not', async () => {
+    await seedStock(30);
+    await seedPo('RR-A', 20, 2000, at(3));
+    await run();
+    await api().put(`${V}/settings`).set('Cookie', admin.cookie).send({ changes: { tieOrderB2b: 'cancel_short,hold,transfer,appointment_change' } }).expect(200);
+    expect(await waitForRun('settings')).toMatchObject({ status: 'done' });
+    await api().put(`${V}/settings`).set('Cookie', admin.cookie).send({ changes: { tieOrderB2b: 'cancel_short,hold,transfer,appointment_change' } }).expect(200);
+    await api().post(`${V}/masters/sku-remarks`).set('Cookie', admin.cookie).send({ warehouse: 'MUM_WAREHOUSE2', pepCode: m.pepCode, remark: 'noted' }).expect(201);
+    await api().post(`${V}/masters/channel-rules`).set('Cookie', admin.cookie).send({ channelId: m.channelId, poType: 'B2B', minFillPct: 50 }).expect(201);
+    expect(await waitForRun('masters')).toMatchObject({ status: 'done' });
+    const triggers = (await rows('SELECT trigger_source FROM opw_engine_runs ORDER BY id')).map((r) => r.trigger_source);
+    expect(triggers).toEqual(['button', 'settings', 'masters']);
+  });
+});

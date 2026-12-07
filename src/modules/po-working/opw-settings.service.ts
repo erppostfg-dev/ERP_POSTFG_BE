@@ -1,7 +1,7 @@
 import { AppDataSource } from '../../config/data-source';
 import {
   ERROR_CODES, errorMessage, OPW_DEFAULT_SETTINGS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_SETTING_RANGE, OPW_SETTINGS_KEY,
-  OPW_TIME_RE, OpwSettings, TABLES,
+  OPW_TEXT_SETTINGS, OPW_TIE_OPTIONS, OPW_TIME_RE, OpwSettings, TABLES,
 } from '../../constants';
 import { appError } from '../../utils/AppError';
 import { jsonOf } from '../d2c-transfers/settings';
@@ -15,8 +15,24 @@ import { historyOf, OpwActor, OpwHistoryItem, writeLog } from './opw-masters.ser
 const LABELS: Record<keyof OpwSettings, string> = {
   b2bMinShelfMonths: 'B2B minimum shelf life (months)', b2cReplenishDays: 'B2C replenish days', recallCostPerUnit: 'Recall cost per unit (Rs)',
   transferDays: 'Transfer days between warehouses', ftlMinKg: 'FTL minimum (kg)', dailyRunTime: 'Daily run time (IST)',
+  tieOrderB2b: 'Same loss: order for B2B POs', tieOrderB2c: 'Same loss: order for B2C / D2C POs',
 };
 const KEYS = Object.keys(OPW_DEFAULT_SETTINGS) as (keyof OpwSettings)[];
+type TextKey = (typeof OPW_TEXT_SETTINGS)[number];
+const isText = (k: string): k is TextKey => (OPW_TEXT_SETTINGS as readonly string[]).includes(k);
+
+/** A tie order (step 6): every option of OPW_TIE_OPTIONS exactly once, comma-separated; null = not valid. */
+export const tieOrderOf = (raw: unknown): string[] | null => {
+  if (typeof raw !== 'string') return null;
+  const list = raw.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const all = OPW_TIE_OPTIONS as readonly string[];
+  return list.length === all.length && new Set(list).size === all.length && list.every((x) => all.includes(x)) ? list : null;
+};
+/** A text setting cleaned, or null when not valid. */
+const textValue = (k: TextKey, raw: unknown): string | null => {
+  if (k === 'dailyRunTime') return typeof raw === 'string' && OPW_TIME_RE.test(raw.trim()) ? raw.trim() : null;
+  return tieOrderOf(raw)?.join(',') ?? null;
+};
 
 export const readOpwSettings = async (): Promise<OpwSettings> => {
   const [row] = await AppDataSource.query<{ value: unknown }[]>(`SELECT value FROM ${TABLES.APP_STATE} WHERE state_key = ?`, [OPW_SETTINGS_KEY]);
@@ -24,7 +40,7 @@ export const readOpwSettings = async (): Promise<OpwSettings> => {
   const out = { ...OPW_DEFAULT_SETTINGS } as OpwSettings;
   for (const k of KEYS) {
     const v = stored[k];
-    if (k === 'dailyRunTime') { if (typeof v === 'string' && OPW_TIME_RE.test(v)) out.dailyRunTime = v; continue; }
+    if (isText(k)) { const t = textValue(k, v); if (t !== null) out[k] = t; continue; }
     if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
   }
   return out;
@@ -43,12 +59,13 @@ export const saveOpwSettings = async (body: unknown, by: OpwActor): Promise<{ se
   const next: Partial<OpwSettings> = {};
   for (const [k, raw] of Object.entries(changes)) {
     if (!(KEYS as string[]).includes(k)) { bad(k, 'FIELD_NOT_ONE_OF', 'setting', KEYS.join(', ')); continue; }
-    if (k === 'dailyRunTime') {
-      if (typeof raw === 'string' && OPW_TIME_RE.test(raw.trim())) next.dailyRunTime = raw.trim();
-      else bad(k, 'FIELD_BAD_FORMAT', LABELS.dailyRunTime, 'a time as HH:MM (24 h)');
+    if (isText(k)) {
+      const t = textValue(k, raw);
+      if (t !== null) next[k] = t;
+      else bad(k, 'FIELD_BAD_FORMAT', LABELS[k], k === 'dailyRunTime' ? 'a time as HH:MM (24 h)' : `each of ${OPW_TIE_OPTIONS.join(', ')} once, comma-separated`);
       continue;
     }
-    const key = k as Exclude<keyof OpwSettings, 'dailyRunTime'>;
+    const key = k as Exclude<keyof OpwSettings, TextKey>;
     const r = OPW_SETTING_RANGE[key];
     const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw.trim()) : NaN;
     if (!Number.isFinite(n) || n < r.min || n > r.max || (r.int && !Number.isInteger(n))) {

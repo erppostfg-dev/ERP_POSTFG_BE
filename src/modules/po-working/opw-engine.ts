@@ -13,9 +13,12 @@ import { addDays, daysBetween } from './opw-open-pos';
  *   3. a PO that cannot reach its channel's minimum fill % (100 % when the channel takes no partial) by its date is lost
  *      anyway: it gets NOTHING and its stock goes to the next POs (repeated until nothing changes); then each such PO is
  *      tried again with stock taken from later POs: kept only when the TOTAL loss goes down (rescue),
- *   4. options per PO with their loss: send now / hold until stock comes / hold + transfer / change the appointment
- *      (booked appointments only; loss unknown = never picked by itself); recommended = the feasible one with the lowest
- *      loss (tie: send now, hold, transfer),
+ *   4. options per PO with their loss (step 6 = the design's actions): Allocate (the shelf covers it all) / Cancel short
+ *      qty (send what is on the shelf, cancel the rest) / Hold N days (stock coming) / Recall (+ stock from another
+ *      mother warehouse) / Appointment change (booked appointments only; loss unknown = never picked by itself);
+ *      recommended = the feasible one with the lowest loss; same loss = Allocate, then the PO type's order from the
+ *      settings (tieOrderB2b / tieOrderB2c). Every option says how its loss is worked out (`basis`) and why it was not
+ *      picked (`whyNot`); the PO says why the winner won (`decision`),
  *   5. packing capacity per warehouse per day (tables x units per table) in the same order: a full day moves later while
  *      it still meets the last dispatch day.
  * Rules missing in the masters are listed per PO (`missing`) and the engine works on without them (no minimum fill,
@@ -44,11 +47,16 @@ export interface EngineIn {
   incoming: Map<string, Incoming[]>;
   warehouses: Map<string, WhRules>;
   mothers: string[];
-  settings: { transferDays: number; recallCostPerUnit: number };
+  /** tieB2b / tieB2c: option order on the same loss (settings tieOrderB2b / tieOrderB2c; Allocate always first). */
+  settings: { transferDays: number; recallCostPerUnit: number; tieB2b?: string[]; tieB2c?: string[] };
 }
 
 export interface TimelinePoint { day: string; units: number; value: number; loss: number; note: string }
-export interface OptionOut { option: OpwOption; feasible: boolean; dispatchDay: string | null; mode: string | null; units: number; value: number; loss: number | null; note: string }
+/** days = Hold: days waited; from = Recall: the warehouses; basis = how the loss is worked out; whyNot = why it lost. */
+export interface OptionOut {
+  option: OpwOption; feasible: boolean; dispatchDay: string | null; mode: string | null; units: number; value: number; loss: number | null; note: string;
+  days: number | null; from: string[]; basis: string; whyNot: string | null;
+}
 interface Coming { day: string; qty: number; what: string; ref: string | null }
 interface Transfer { from: string; qty: number }
 export interface LineOut extends EngineLineIn { now: number; coming: Coming[]; transfers: Transfer[]; short: number }
@@ -57,6 +65,8 @@ export interface EnginePoOut {
   dispatchDay: string | null; mode: string | null; lastDispatch: string | null; packDay: string | null;
   remainingUnits: number; remainingValue: number; sendUnits: number; sendValue: number; lossValue: number;
   fillPct: number | null; missing: string[]; reasons: string[]; capacityShort: boolean; rescued: boolean;
+  /** Step 6: in plain words, why the recommendation (or why none). */
+  decision: string;
   lines: LineOut[]; timeline: TimelinePoint[]; options: OptionOut[];
 }
 export interface EngineOut {
@@ -118,6 +128,27 @@ const lossOf = (po: EnginePoIn, units: number, value: number, recall = 0): numbe
   const need = neededFill(po);
   return (need !== null && fillOf(po, units) + EPS < need ? po.orderedValue : remainingValueOf(po) - value) + recall;
 };
+const rs = (n: number) => `Rs ${Math.round(n).toLocaleString('en-IN')}`;
+/** How lossOf got its number, in words (the "How is this recommended?" panel). */
+const basisOf = (po: EnginePoIn, units: number, value: number, recallUnits = 0, recallCost = 0): string => {
+  const need = neededFill(po);
+  const fill = Math.round(fillOf(po, units) * 10) / 10;
+  const recall = recallUnits ? ` + ${recallUnits} units x ${rs(recallCost)} recall = ${rs(recallUnits * recallCost)}` : '';
+  if (need !== null && fillOf(po, units) + EPS < need) {
+    return `Sends ${fill}% of the PO, below the channel's ${need === 100 ? 'no-partial rule (100%)' : `minimum fill ${need}%`}: the whole PO ${rs(po.orderedValue)} is lost${recall}`;
+  }
+  const left = remainingValueOf(po);
+  return `Value not sent: ${rs(left)} still to send - ${rs(value)} sent = ${rs(left - value)}${recall}`;
+};
+const labelOf = (o: OptionOut) => {
+  const name = OPW_ENGINE.OPTION_LABEL[o.option] ?? o.option;
+  if (o.option === O.HOLD && o.days === 0) return `${name} for today's putaway`;
+  if (o.option === O.HOLD && o.days !== null) return `${name} ${o.days} day${o.days === 1 ? '' : 's'}`;
+  if (o.option === O.TRANSFER && o.from.length) return `${name} from ${o.from.join(', ')}`;
+  return name;
+};
+const DEFAULT_TIE_B2B = ['hold', 'transfer', 'appointment_change', 'cancel_short'];
+const DEFAULT_TIE_B2C = ['cancel_short', 'hold', 'transfer', 'appointment_change'];
 
 interface Alloc { now: number[]; coming: Coming[][]; transfers: Transfer[][] }
 interface Pass { out: Map<number, Alloc>; pools: Map<string, Pool>; incoming: Map<string, (Incoming & { left: number })[]> }
@@ -224,7 +255,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const remainingUnits = po.lines.reduce((a, l) => a + l.remaining, 0);
     const base = (tag: OpwTag, reasons: string[]): EnginePoOut => ({
       uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag, recommended: null, dispatchDay: null, mode: null, lastDispatch: lastDispatchOf(po), packDay: null,
-      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, reasons, capacityShort: false, rescued: false,
+      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '',
       lines: po.lines.map((l) => ({ ...l, now: 0, coming: [], transfers: [], short: l.remaining })), timeline: [], options: [],
     });
     if (!po.warehouse || !po.isMother || !mothers.has(po.warehouse)) { results.push(base(T.NOT_MOTHER, ['The PO\'s warehouse is not a mother warehouse: B2B POs go from the mother warehouses only'])); continue; }
@@ -298,31 +329,46 @@ export const runEngine = (input: EngineIn): EngineOut => {
     }
 
     const options: OptionOut[] = [];
+    const recallCost = input.settings.recallCostPerUnit;
     const sendNowDay = addDays(today, buffer);
     const late = !!lastDispatch && sendNowDay > lastDispatch;
     const fits = (d: string) => !late && (!lastDispatch || d <= lastDispatch);
-    options.push({
-      option: O.SEND_NOW, feasible: !late && nowUnits > 0, dispatchDay: sendNowDay, mode: modeFor(po, sendNowDay), units: nowUnits, value: r2(nowValue),
-      loss: r2(lossOf(po, nowUnits, nowValue)),
-      note: late ? 'Too late: packing today still misses the last dispatch day' : nowUnits ? `${nowUnits} of ${remainingUnits} units are on the shelf now` : 'Nothing on the shelf now',
-    });
+    const tooLate = `Too late: packing today still misses the last dispatch day ${lastDispatch ?? ''}`.trim();
+    const misses = (d: string) => (late ? tooLate : `Dispatch on ${d} misses the last dispatch day ${lastDispatch}`);
+    const opt = (o: Omit<OptionOut, 'whyNot' | 'days' | 'from'> & Partial<Pick<OptionOut, 'days' | 'from'>>, blocked: string | null): OptionOut =>
+      ({ days: null, from: [], ...o, whyNot: o.feasible ? null : blocked });
+    // Allocate = the shelf covers everything still to send; Cancel short qty = send what is on the shelf, cancel the rest
+    const covered = nowUnits >= remainingUnits;
+    options.push(opt({
+      option: O.ALLOCATE, feasible: !late && covered, dispatchDay: sendNowDay, mode: modeFor(po, sendNowDay), units: covered ? nowUnits : 0, value: r2(covered ? nowValue : 0),
+      loss: covered ? r2(lossOf(po, nowUnits, nowValue)) : null, basis: covered ? basisOf(po, nowUnits, nowValue) : '-',
+      note: covered ? `All ${remainingUnits} units are on the shelf now` : `${nowUnits} of ${remainingUnits} units are on the shelf now`,
+    }, late ? tooLate : `Only ${nowUnits} of ${remainingUnits} units are on the shelf`));
+    if (!covered) {
+      options.push(opt({
+        option: O.CANCEL_SHORT, feasible: !late && nowUnits > 0, dispatchDay: sendNowDay, mode: modeFor(po, sendNowDay), units: nowUnits, value: r2(nowValue),
+        loss: r2(lossOf(po, nowUnits, nowValue)), basis: basisOf(po, nowUnits, nowValue),
+        note: `Send the ${nowUnits} units on the shelf now, cancel ${remainingUnits - nowUnits}`,
+      }, late ? tooLate : 'Nothing on the shelf to send now'));
+    }
     if (days.length) {
       const holdDay = days[days.length - 1];
       const d = addDays(holdDay, buffer);
-      options.push({
-        option: O.HOLD, feasible: fits(d), dispatchDay: d, mode: modeFor(po, d), units: cu, value: r2(cv), loss: r2(lossOf(po, cu, cv)),
-        note: `Wait ${daysBetween(today, holdDay)} day(s) for stock coming in: ${cu} of ${remainingUnits} units by ${holdDay}`,
-      });
+      const n = daysBetween(today, holdDay);
+      options.push(opt({
+        option: O.HOLD, feasible: fits(d), dispatchDay: d, mode: modeFor(po, d), units: cu, value: r2(cv), loss: r2(lossOf(po, cu, cv)), basis: basisOf(po, cu, cv), days: n,
+        note: `Wait ${n} day(s) for stock coming in: ${cu} of ${remainingUnits} units by ${holdDay}`,
+      }, misses(d)));
     }
     if (moved) {
       const last = [days[days.length - 1] ?? today, arrive].sort()[1];
       const d = addDays(last, buffer);
-      const froms = [...new Set(lines.flatMap((l) => l.transfers.map((t) => t.from)))].join(', ');
-      options.push({
+      const froms = [...new Set(lines.flatMap((l) => l.transfers.map((t) => t.from)))];
+      options.push(opt({
         option: O.TRANSFER, feasible: fits(d), dispatchDay: d, mode: modeFor(po, d), units: cu + moved, value: r2(cv + movedValue),
-        loss: r2(lossOf(po, cu + moved, cv + movedValue, moved * input.settings.recallCostPerUnit)),
-        note: `${moved} units from ${froms} (${input.settings.transferDays} day transfer, Rs ${input.settings.recallCostPerUnit} a unit)`,
-      });
+        loss: r2(lossOf(po, cu + moved, cv + movedValue, moved * recallCost)), basis: basisOf(po, cu + moved, cv + movedValue, moved, recallCost), from: froms,
+        note: `${moved} units from ${froms.join(', ')} (${input.settings.transferDays} day transfer, ${rs(recallCost)} a unit)`,
+      }, misses(d)));
     }
     // appointment change: only a booked appointment can move; stock coming AFTER the last pack day that nobody took
     const shortLines = lines.filter((l) => l.short > 0);
@@ -341,17 +387,31 @@ export const runEngine = (input: EngineIn): EngineOut => {
         const from = later.last && later.last > today ? later.last : today;
         const d = addDays(from, buffer);
         const newDate = addDays(d, po.lanes[0]?.days ?? 0);
-        options.push({
+        options.push(opt({
           option: O.APPOINTMENT, feasible: true, dispatchDay: d, mode: po.lanes[0]?.mode ?? null, units: (risk ? 0 : cu + moved) + later.units, value: r2(risk ? 0 : cv), loss: null,
-          note: `Ask the channel to move the appointment to ${newDate} (${later.units} more units by then); the loss depends on the channel`,
-        });
+          basis: 'Depends on the channel (needs its DRR / days of cover, backlog C15)',
+          note: `Ask the channel to move the appointment to ${newDate} (${later.units} more units by then)`,
+        }, null));
       }
     }
 
-    // recommendation: feasible + known loss + sends something, lowest loss, tie order
-    const tie = OPW_ENGINE.OPTION_TIE as readonly string[];
-    const pick = risk ? null : options.filter((o) => o.feasible && o.loss !== null && o.units > 0)
-      .sort((x, y) => (x.loss! - y.loss!) || tie.indexOf(x.option) - tie.indexOf(y.option))[0] ?? null;
+    // recommendation: feasible + known loss + sends something, lowest loss; same loss = Allocate, then the PO type's order
+    const b2b = isB2bStock(po.poType);
+    const tie: string[] = [O.ALLOCATE, ...((b2b ? input.settings.tieB2b : input.settings.tieB2c) ?? (b2b ? DEFAULT_TIE_B2B : DEFAULT_TIE_B2C))];
+    const tieName = b2b ? 'B2B' : 'B2C / D2C';
+    const rank = (o: OptionOut) => { const i = tie.indexOf(o.option); return i < 0 ? 99 : i; };
+    const candidates = risk ? [] : options.filter((o) => o.feasible && o.loss !== null && o.units > 0)
+      .sort((x, y) => (x.loss! - y.loss!) || rank(x) - rank(y));
+    const pick = candidates[0] ?? null;
+    // why each other option lost (infeasible ones already say why)
+    for (const o of options) {
+      if (o === pick || !o.feasible) continue;
+      if (risk) o.whyNot = 'The PO is at risk: its stock went to POs it can save';
+      else if (o.loss === null) o.whyNot = 'Its loss depends on the channel (DRR, backlog C15): shown, never picked by itself';
+      else if (o.units <= 0) o.whyNot = 'Sends nothing';
+      else if (pick && o.loss > pick.loss! + 0.005) o.whyNot = `Loses ${rs(o.loss - pick.loss!)} more than ${labelOf(pick)}`;
+      else if (pick) o.whyNot = `Same loss as ${labelOf(pick)}; the ${tieName} order in Masters & settings puts ${labelOf(pick)} first`;
+    }
     const need = neededFill(po);
     let tag: OpwTag;
     if (risk) {
@@ -369,6 +429,17 @@ export const runEngine = (input: EngineIn): EngineOut => {
       // transfer stock was set aside for this PO but another option is better: say so (it stays reserved this run)
       reasons.push(`${moved} units could come from another warehouse; the recommended option does not need them`);
     }
+    const appointment = options.find((o) => o.option === O.APPOINTMENT);
+    let decision: string;
+    if (pick) {
+      const second = candidates[1];
+      decision = pick.option === O.ALLOCATE && pick.loss! <= 0.005 ? `${labelOf(pick)}: everything is on the shelf, nothing is lost`
+        : `${labelOf(pick)}: loss ${rs(pick.loss!)}, the lowest of ${candidates.length} possible option${candidates.length === 1 ? '' : 's'}`
+          + (second && Math.abs(second.loss! - pick.loss!) <= 0.005 ? ` (same loss as ${labelOf(second)}: the ${tieName} order picks it)` : '');
+    } else if ((risk || late) && appointment) decision = `${OPW_ENGINE.OPTION_LABEL[O.APPOINTMENT]}: no option sends enough in time; ask the channel for a later appointment`;
+    else if (risk) decision = 'No option: the PO cannot reach the channel\'s minimum fill in time';
+    else if (late) decision = 'No option: the last dispatch day has passed';
+    else decision = 'No option: nothing of this PO is on the shelf or coming in time';
 
     // packing capacity: the pack day = dispatch - buffer; a full day moves later while it still meets the last dispatch
     const plan = pick ? { ...pick } : null;
@@ -388,14 +459,13 @@ export const runEngine = (input: EngineIn): EngineOut => {
       }
       use.set(packDay, (use.get(packDay) ?? 0) + plan.units);
     }
-    const appointment = options.find((o) => o.option === O.APPOINTMENT);
     results.push({
       uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag,
       recommended: plan?.option ?? ((risk || late) && appointment ? O.APPOINTMENT : null),
       dispatchDay: plan?.dispatchDay ?? null, mode: plan?.mode ?? null, lastDispatch, packDay,
       remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: plan?.units ?? 0, sendValue: r2(plan?.value ?? 0),
       lossValue: r2(plan ? plan.loss! : lossOf(po, 0, 0)),
-      fillPct: Math.round(fillOf(po, plan?.units ?? 0) * 10) / 10, missing: w.missing, reasons, capacityShort, rescued: rescued.has(po.uid), lines, timeline, options,
+      fillPct: Math.round(fillOf(po, plan?.units ?? 0) * 10) / 10, missing: w.missing, reasons, capacityShort, rescued: rescued.has(po.uid), decision, lines, timeline, options,
     });
   }
 
