@@ -60,8 +60,9 @@ describe('engine (pure)', () => {
     expect(r[2]).toMatchObject({ tag: 'transfer', recommended: 'transfer', sendUnits: 300 });
     expect(r[2].lines[0].transfers).toEqual([{ from: 'MUM', qty: 50 }]);
     expect(r[2].lossValue).toBe(300); // 50 units x recall cost 6
-    expect(r[3].lossValue).toBe(20000);
-    expect(out.pos.reduce((s, p) => s + p.lossValue, 0)).toBe(20300); // was 30,000 with PO2 dropped
+    // PO3 takes the other 50 MUM units too (loss 15,000 + 50 x 6 = 15,300 beats 20,000 with nothing sent)
+    expect(r[3]).toMatchObject({ tag: 'transfer', sendUnits: 50, lossValue: 15300 });
+    expect(out.pos.reduce((s, p) => s + p.lossValue, 0)).toBe(15600); // was 30,000 with PO2 dropped
   });
 
   it('no partial dispatch + not enough in time = at risk, its stock goes to the next PO', () => {
