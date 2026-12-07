@@ -100,6 +100,7 @@ export const OPW_ROUTES = {
   STOCK_STATUS: '/stock/status',
   STOCK: '/stock',
   STOCK_REFRESH: '/stock/refresh',
+  OPEN_POS: '/open-pos',
 } as const;
 
 /**
@@ -194,3 +195,33 @@ export const OPW_STOCK_COLUMNS = {
     COMPLETE: 'Complete Quantity', FACILITY: 'Facility',
   },
 } as const;
+
+/**
+ * Open PO Working step 3 (2026-12-07): the PO level list = open POs from PO Overview (read only).
+ * Open = Active, no dispatch date, no team status saying cancelled / dispatched / delivered / lost, PO date within
+ * MAX_AGE_DAYS, group in GROUPS. Deadline (user 2026-12-07, in this order): Current Appointment Date -> First Appointment
+ * Date (COPT) -> PO Expiry Date (labelsLink, a clean yyyy-mm-dd only) -> PO date + the channel's closing TAT.
+ * Critical dispatch = deadline - lane days of the first mode in MODES the lane has (step 4 picks the cheapest mode
+ * that meets the date; until then PTL first).
+ */
+export const OPW_OPEN = {
+  MAX_AGE_DAYS: 180,
+  GROUPS: ['Channel', 'D2C', 'Marketing', 'Institutional'],
+  CANCELLED_PREFIX: 'Cancelled',
+  CLOSED_WAREHOUSE: ['Dispatched', 'RTO Received', 'Shipment Lost', 'Internal Transfer'],
+  CLOSED_LOGISTICS: ['Dispatched', 'OFD', 'Delivered POD Pending', 'Delivered', 'RTO Initiated', 'RTO Delivered', 'Shipment Lost', 'Partner Pickup', 'Internal Transfer'],
+  /** Planning statuses shown instead of the warehouse one (the PO is not being worked). */
+  PLANNING_FIRST: ['Hold', 'Not Confirmed'],
+  DEADLINE: { APPOINTMENT: 'appointment', FIRST_APPOINTMENT: 'first_appointment', EXPIRY: 'expiry', CLOSING_TAT: 'closing_tat', NONE: 'none' },
+  MODES: [
+    { key: 'ptl', label: 'PTL', col: 'ptl_days' },
+    { key: 'train', label: 'Train', col: 'train_days' },
+    { key: 'ftl', label: 'FTL', col: 'ftl_days' },
+    { key: 'air', label: 'Air', col: 'air_days' },
+  ],
+  /** Max rows in one answer (the screen filters in the browser); more = truncated true. */
+  MAX_ROWS: 5000,
+  /** PO uids per lines query. */
+  IN_CHUNK: 1000,
+} as const;
+export type OpwDeadlineSource = (typeof OPW_OPEN.DEADLINE)[keyof typeof OPW_OPEN.DEADLINE];
