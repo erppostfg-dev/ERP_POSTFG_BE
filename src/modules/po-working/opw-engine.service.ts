@@ -5,6 +5,7 @@ import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { istToday } from '../intransit/input-store';
 import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEngine, WhRules } from './opw-engine';
+import { currentFinals, type OpwFinalBrief } from './opw-final-read';
 import { addDays, listOpenPos, type OpenPoRow } from './opw-open-pos';
 import { readOpwSettings, tieOrderOf } from './opw-settings.service';
 
@@ -126,6 +127,8 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
     for (const r of rows) poLines.set(num(r.id), [...(poLines.get(num(r.id)) ?? []), { sku: txt(r.s), qty: num(r.q), value: num(r.v) }]);
   }
 
+  // step 7: the planners' current final actions (the engine respects them)
+  const finals = await currentFinals(uids);
   const pos: EnginePoIn[] = open.map((r) => {
     const mine = poLines.get(r.uid) ?? [];
     const avg = r.orderedQty > 0 ? r.orderedValue / r.orderedQty : 0;
@@ -143,6 +146,7 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
       uid: r.uid, poNumber: r.poNumber, warehouse: r.warehouse, isMother: r.isMother, poType: r.poType, priority: r.priority,
       minFillPct: r.minFillPct, partialAllowed: r.partialAllowed, deadline: r.deadline, deadlineSource: r.deadlineSource, lanes: r.lanes,
       orderedValue: r.orderedValue, partialPick: OPW_ENGINE.PARTIAL_PICK_RE.test(r.pickListNo ?? '') || done, closedInUniware: isClosed, lines,
+      finalAction: finals.get(r.uid)?.action ?? null,
     };
   });
   return { input: { today, pos, pools, incoming, warehouses, mothers, settings: {
@@ -258,13 +262,13 @@ export const runEngineAfterStock = (): void => {
     .catch((e: unknown) => log.warn(LOG_SOURCE.APP, `${LOG} run after the stock load failed (the screen keeps the last good run; Run now tries again)`, { error: e instanceof Error ? e.message : String(e) }));
 };
 
-interface RunRow { id: number; load_id: number | null; data_day: unknown; run_day: unknown; status: string; trigger_source: string; summary: unknown; error: string | null; started_at: Date; finished_at: Date | null }
+export interface RunRow { id: number; load_id: number | null; data_day: unknown; run_day: unknown; status: string; trigger_source: string; summary: unknown; error: string | null; started_at: Date; finished_at: Date | null }
 const runOut = (r: RunRow | undefined) => (r ? {
   id: r.id, loadId: r.load_id, dataDay: day(r.data_day), runDay: day(r.run_day), status: r.status, trigger: r.trigger_source, error: r.error,
   summary: jsonOf<Record<string, unknown> | null>(r.summary, null), startedAt: r.started_at, finishedAt: r.finished_at,
 } : null);
 
-const latestDoneRun = async (): Promise<RunRow | undefined> =>
+export const latestDoneRun = async (): Promise<RunRow | undefined> =>
   (await AppDataSource.query<RunRow[]>(`SELECT * FROM ${TABLES.OPW_ENGINE_RUNS} WHERE status = ? ORDER BY id DESC LIMIT 1`, [OPW_ENGINE.STATUS.DONE]))[0];
 
 /** GET /po-working/engine/status: the run on screen (newest good) + the newest attempt when it is not that one + recent runs. */
@@ -310,11 +314,24 @@ export const engineBriefs = async (): Promise<{ runId: number | null; map: Map<n
   return { runId: run.id, map };
 };
 
-/** GET /po-working/open-pos: step 3's list + each PO's answer of the latest good run (engine null = not run yet). */
+/** Step 7: a PO's final action + flags (newer run recommends something else, hold date passed). */
+export interface FinalOnRow extends OpwFinalBrief { stale: boolean; holdPassed: boolean }
+export const finalOnRow = (f: OpwFinalBrief | undefined, engine: EngineBrief | null, today = istToday()): FinalOnRow | null => (f ? {
+  ...f,
+  stale: !!engine && (engine.recommended ?? null) !== (f.recommended ?? null),
+  holdPassed: f.action === OPW_ENGINE.OPTION.HOLD && !!f.holdUntil && f.holdUntil < today,
+} : null);
+
+/** GET /po-working/open-pos: step 3's list + each PO's answer of the latest good run (engine null = not run yet) + final action (step 7). */
 export const listOpenPosWithEngine = async () => {
   const list = await listOpenPos();
   const { runId, map } = await engineBriefs();
-  return { ...list, engineRunId: runId, rows: list.rows.map((r) => ({ ...r, engine: map.get(r.uid) ?? null })) };
+  const finals = await currentFinals(list.rows.map((r) => r.uid));
+  const today = istToday();
+  return { ...list, engineRunId: runId, rows: list.rows.map((r) => {
+    const engine = map.get(r.uid) ?? null;
+    return { ...r, engine, final: finalOnRow(finals.get(r.uid), engine, today) };
+  }) };
 };
 
 /** GET /po-working/engine/pos/:uid: one PO's full answer from the latest good run. */

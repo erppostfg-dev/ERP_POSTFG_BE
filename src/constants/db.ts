@@ -175,6 +175,7 @@ export const TABLES = {
   OPW_PURCHASE_LINES: 'opw_purchase_lines',
   OPW_ENGINE_RUNS: 'opw_engine_runs',
   OPW_ENGINE_POS: 'opw_engine_pos',
+  OPW_FINAL_ACTIONS: 'opw_final_actions',
 } as const;
 
 /** master_sku_components.stage: which split file a combo's parts come from (the report splits in two stages). */

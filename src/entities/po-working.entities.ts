@@ -696,3 +696,81 @@ export class OpwSkuRemark {
   @JoinColumn({ name: 'sku_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_sku_remarks_sku' })
   sku?: MasterSku;
 }
+
+/**
+ * Step 7 (2026-12-07): a planner's final action on an open PO, with the engine's recommendation at that moment. A
+ * decision record only: nothing is written to Uniware or the PO tables; the engine respects the current one on its next
+ * run. A new action switches the old one off (is_current 0): never deleted (= the activity log + accuracy).
+ */
+@Entity({ name: TABLES.OPW_FINAL_ACTIONS })
+@Index('idx_opw_final_actions_po', ['poUid', 'isCurrent'])
+@Index('idx_opw_final_actions_created', ['createdAt'])
+export class OpwFinalAction {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** master_purchase_orders.uid (no foreign key, as the engine tables). */
+  @Column({ name: 'po_uid', type: 'int' })
+  poUid: number;
+
+  @Column({ name: 'po_number', type: 'varchar', length: 255 })
+  poNumber: string;
+
+  @Column({ name: 'facility_code', type: 'varchar', length: 100, collation: 'utf8mb4_bin', nullable: true })
+  facilityCode: string | null;
+
+  /** The engine run the person looked at. */
+  @Column({ name: 'run_id', type: 'int', nullable: true })
+  runId: number | null;
+
+  /** OPW_ENGINE.OPTION the engine recommended then (null = none). */
+  @Column({ name: 'recommended', type: 'varchar', length: 30, nullable: true })
+  recommended: string | null;
+
+  @Column({ name: 'recommended_text', type: 'varchar', length: 200, nullable: true })
+  recommendedText: string | null;
+
+  @Column({ name: 'recommended_loss', type: 'decimal', precision: 14, scale: 2, nullable: true })
+  recommendedLoss: string | null;
+
+  /** OPW_ENGINE.OPTION chosen. */
+  @Column({ name: 'action', type: 'varchar', length: 30 })
+  action: string;
+
+  @Column({ name: 'action_text', type: 'varchar', length: 200 })
+  actionText: string;
+
+  @Column({ name: 'loss_value', type: 'decimal', precision: 14, scale: 2, nullable: true })
+  lossValue: string | null;
+
+  @Column({ name: 'hold_until', type: 'date', nullable: true })
+  holdUntil: string | null;
+
+  @Column({ name: 'recall_from', type: 'varchar', length: 100, nullable: true })
+  recallFrom: string | null;
+
+  @Column({ name: 'appointment_date', type: 'date', nullable: true })
+  appointmentDate: string | null;
+
+  @Column({ name: 'is_override', type: 'boolean', default: false })
+  isOverride: boolean;
+
+  @Column({ name: 'reason', type: 'varchar', length: 100, nullable: true })
+  reason: string | null;
+
+  @Column({ name: 'remark', type: 'varchar', length: 1000, nullable: true })
+  remark: string | null;
+
+  /** single | bulk (OPW_FINAL.SOURCE). */
+  @Column({ name: 'source', type: 'varchar', length: 20 })
+  source: string;
+
+  @Column({ name: 'is_current', type: 'boolean', default: true })
+  isCurrent: boolean;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+}

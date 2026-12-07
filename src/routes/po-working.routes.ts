@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response, Router } from 'express';
-import { ACCESS_LEVEL, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_ROUTES, PAGE } from '../constants';
+import { ACCESS_LEVEL, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_ROUTES, PAGE } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
 import { accessFrom, allows, loadAccess } from '../modules/auth/access.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
@@ -8,6 +8,7 @@ import {
 } from '../modules/po-working/opw-masters.service';
 import { getOpwSettings, saveOpwSettings, settingsHistory } from '../modules/po-working/opw-settings.service';
 import { enginePo, engineStatus, listOpenPosWithEngine, requestEngineRun, runEngineNow } from '../modules/po-working/opw-engine.service';
+import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } from '../modules/po-working/opw-final-actions';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
 import { appError } from '../utils/AppError';
@@ -61,7 +62,7 @@ const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: R
 router.get(OPW_ROUTES.SETTINGS, ...viewer, answer(() => getOpwSettings()));
 // a changed setting runs the engine again (step 6: tie order, transfer days, recall cost ... are its rules)
 router.put(OPW_ROUTES.SETTINGS, ...editor, answer((req) => saveOpwSettings(req.body, actor(req)).then((r) => {
-  if (r.changed.length) requestEngineRun(OPW_ENGINE.TRIGGER.SETTINGS);
+  if (r.changed.some((k) => !OPW_NO_RERUN_SETTINGS.includes(k))) requestEngineRun(OPW_ENGINE.TRIGGER.SETTINGS);
   return r;
 })));
 router.get(OPW_ROUTES.SETTINGS_HISTORY, ...viewer, answer(() => settingsHistory()));
@@ -75,6 +76,11 @@ router.get(OPW_ROUTES.ENGINE_PO, ...viewer, answer((req) => enginePo(req.params.
 router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
+// step 7: final actions (a decision record only: never Uniware / PO tables)
+router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
+router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));
+router.get(OPW_ROUTES.FINAL_PO, ...viewer, answer((req) => finalActionLog(req.params.uid)));
+router.get(OPW_ROUTES.FINAL_ACCURACY, ...viewer, answer((req) => finalAccuracy(req.query as Record<string, unknown>)));
 
 /** A write to a master the engine plans with (virtual stock step 5, rules step 6): the engine runs again, so every tab
  * shows the new plan without a Refresh (one at a time; a save during a run = one more run after it). */
