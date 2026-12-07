@@ -4,7 +4,7 @@ import { forgetMasters } from '../masters/masters.cache';
 import { ERROR_CODES, MASTER_CHANGE_SOURCE, SKU_COMPONENT_STAGE, SkuComponentStage, TABLES } from '../../constants';
 import { appError } from '../../utils/AppError';
 import { DB_MASTER_FILES } from './masters-export';
-import { assertMastersWritable, BULK_ROWS, Change, ensureSkus, insertMany, logChanges, updateMany, Who } from './masters-db';
+import { assertMastersWritable, BULK_ROWS, Change, insertMany, logChanges, requireSkus, updateMany, Who } from './masters-db';
 import { step } from '../../utils/log-call';
 import { decodeText, tokenizeCsv } from './io';
 import { fileKind, readXlsxSheet } from './sources/files';
@@ -15,7 +15,7 @@ import { env } from '../../config/env';
  * A master file uploaded on the Masters tab, once the masters live in the database (user, 2026-10-25):
  *   - ADD AND UPDATE ONLY: rows in the file are added or changed; nothing in the database is removed;
  *   - a blank cell leaves the value as it is;
- *   - a SKU the product master lacks is added from Uniware; the upload is refused when Uniware does not know it;
+ *   - a SKU the product master lacks refuses the upload (Release B, 2026-12-07: SKUs come only from the Uniware sync);
  *   - a row that cannot be stored refuses the whole upload (422 with every problem), never skipped silently;
  *   - one transaction with a change-log row per value; dryRun = the same answer, nothing written;
  *   - Channel SKU Mapping is uploaded in the review workbook's layout (sheets "Mapping" and "No channel found").
@@ -31,7 +31,7 @@ export interface UploadResult {
   added: number;
   updated: number;
   unchanged: number;
-  /** SKUs added to the product master from Uniware. */
+  /** SKUs added to the product master: always empty since Release B (2026-12-07; kept for the screen). */
   newSkus: string[];
   /** Locations added (inactive) to details_channels. */
   newLocations: string[];
@@ -78,11 +78,8 @@ interface Ctx {
 
 const q = <T>(m: EntityManager, sql: string, p: unknown[] = []) => m.query(sql, p) as Promise<T[]>;
 
-const skusOf = async (c: Ctx, skus: string[]): Promise<Map<string, string>> => {
-  const { map, added } = await ensureSkus(c.m, skus, c.who, c.res.master, MASTER_CHANGE_SOURCE.UPLOAD, c.dryRun);
-  c.res.newSkus.push(...added);
-  return map;
-};
+/** The file's SKUs as master_skus has them; an unknown one refuses the upload, dry run too (Release B: never added here). */
+const skusOf = async (c: Ctx, skus: string[]): Promise<Map<string, string>> => requireSkus(c.m, skus);
 
 /** Set columns of master_skus where the file differs (blank = leave); counts and logs per SKU. */
 const setSkuColumns = async (c: Ctx, values: Map<string, Record<string, string | number | null>>): Promise<void> => {

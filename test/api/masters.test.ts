@@ -120,21 +120,14 @@ describe('Add forms', () => {
     expect(res.body.data.pepSkus.map((s: { code: string }) => s.code)).toContain(m.pepCode);
   });
 
-  it('adds a PEP SKU with a "created" History row and the remark', async () => {
-    const res = await api().post(`${P}/pep-skus`).set('Cookie', admin.cookie).send({ ...pepSku, remark: 'new launch' }).expect(201);
-    const [log] = await rows<{ action: string; record_id: string; remark: string; user_id: number; new_value: string }>(
-      `SELECT action, record_id, remark, user_id, new_value FROM master_change_logs WHERE master_type = 'pep_sku'`);
-    expect(log).toMatchObject({ action: 'created', record_id: String(res.body.data.id), remark: 'new launch', user_id: admin.userId });
-    expect(log.new_value).toContain('mrp: 299');
-  });
-
-  it('refuses a PEP SKU with every problem listed at once, and a duplicate code; nothing written', async () => {
-    const bad = await api().post(`${P}/pep-skus`).set('Cookie', admin.cookie).send({ ...pepSku, mrp: -1, eanCode: '12', productName: '' }).expect(400);
-    expect(bad.body.error.code).toBe('VALIDATION_FAILED');
-    expect(bad.body.error.details.map((d: { field: string }) => d.field).sort()).toEqual(['eanCode', 'mrp', 'productName']);
-    const dup = await api().post(`${P}/pep-skus`).set('Cookie', admin.cookie).send({ ...pepSku, pepCode: m.pepCode.toLowerCase() }).expect(400);
-    expect(dup.body.error.details[0]).toMatchObject({ field: 'pepCode', code: 'FIELD_ALREADY_EXISTS' });
+  it('a PEP SKU is no longer added here (Release B): 410 PEP_SKU_ADD_MOVED, nothing written, nothing registered', async () => {
+    for (const body of [{ ...pepSku, remark: 'new launch' }, {}]) {
+      const res = await api().post(`${P}/pep-skus`).set('Cookie', admin.cookie).send(body).expect(410);
+      expect(res.body.error.code).toBe('PEP_SKU_ADD_MOVED');
+      expect(res.body.error.message).toMatch(/created in Uniware; the nightly Uniware sync adds them/);
+    }
     expect(await count('master_skus')).toBe(1);
+    expect(await count('common_skus')).toBe(1);
     expect(await count('master_change_logs')).toBe(0);
   });
 
@@ -184,11 +177,11 @@ describe('Edit', () => {
   const edit = (type: string, id: number, body: object) => api().patch(`${P}/edit/${type}/${id}`).set('Cookie', admin.cookie).send(body);
 
   it('saves only what changed, logs old -> new per field with the remark', async () => {
-    const res = await edit('pep_sku', m.pepSkuId, { changes: { mrp: 549, productName: 'Test Coffee Body Scrub 100g' }, original: { mrp: 499 }, remark: 'price change' }).expect(200);
-    expect(res.body.data.changed).toEqual(['mrp']);
-    expect((await rows<{ mrp: string }>('SELECT mrp FROM master_skus WHERE id = ?', [m.pepSkuId]))[0].mrp).toBe('549.00');
+    const res = await edit('pep_sku', m.pepSkuId, { changes: { shelfLife: 365, productType: 'SIMPLE' }, original: { shelfLife: 730 }, remark: 'shorter life' }).expect(200);
+    expect(res.body.data.changed).toEqual(['shelfLife']);
+    expect((await rows<{ shelf_life: number }>('SELECT shelf_life FROM master_skus WHERE id = ?', [m.pepSkuId]))[0].shelf_life).toBe(365);
     const logs = await rows('SELECT action, field_name, old_value, new_value, remark FROM master_change_logs');
-    expect(logs).toEqual([{ action: 'field_changed', field_name: 'mrp', old_value: '499.00', new_value: '549', remark: 'price change' }]);
+    expect(logs).toEqual([{ action: 'field_changed', field_name: 'shelfLife', old_value: '730', new_value: '365', remark: 'shorter life' }]);
   });
 
   it('keeps keys locked and refuses unknown fields', async () => {
@@ -203,11 +196,28 @@ describe('Edit', () => {
     expect(await count('master_change_logs')).toBe(0);
   });
 
+  it('Release B: the fields Uniware / Pre-FG own are locked, saying who owns them; nothing saved', async () => {
+    const sku = await edit('pep_sku', m.pepSkuId, {
+      changes: { productName: 'X', brand: 'Y', mrp: 1, gstTaxType: '5', eanCode: '8906000000017', hsnCode: '33049990', shelfLife: 100 },
+    }).expect(400);
+    const fields = sku.body.error.details as { field: string; code: string; message: string }[];
+    expect(fields.filter((d) => d.code === 'FIELD_LOCKED').map((d) => d.field).sort()).toEqual(['brand', 'eanCode', 'gstTaxType', 'hsnCode', 'mrp', 'productName']);
+    expect(fields.find((d) => d.field === 'mrp')!.message).toBe('mrp comes from Uniware (the nightly Uniware sync): it cannot be edited here');
+    const wh = await edit('facility', m.facilityId, { changes: { entity: 'X', state: 'Goa', billToGstin: '27AAACI1234A1Z5', shipToGstin: '27AAACI1234A1Z5', name: 'Ok' } }).expect(400);
+    expect((wh.body.error.details as { field: string; code: string }[]).map((d) => [d.field, d.code]).sort())
+      .toEqual([['billToGstin', 'FIELD_LOCKED'], ['entity', 'FIELD_LOCKED'], ['shipToGstin', 'FIELD_LOCKED'], ['state', 'FIELD_LOCKED']]);
+    expect(await rows('SELECT mrp, shelf_life FROM master_skus')).toEqual([{ mrp: '499.00', shelf_life: 730 }]);
+    expect(await count('master_change_logs')).toBe(0);
+    // still editable: product type, sizes, shelf life, bulk orders; and the warehouse's own fields
+    await edit('pep_sku', m.pepSkuId, { changes: { productType: 'Combo', weightG: 130, bulkOrderable: 'Yes' } }).expect(200);
+    await edit('facility', m.facilityId, { changes: { name: 'Bhiwandi WH' } }).expect(200);
+  });
+
   it('409 when someone else changed the field meanwhile, with what it is now; nothing saved', async () => {
-    await edit('pep_sku', m.pepSkuId, { changes: { mrp: 520 }, original: { mrp: 499 } }).expect(200);
-    const res = await edit('pep_sku', m.pepSkuId, { changes: { mrp: 530 }, original: { mrp: 499 } }).expect(409);
-    expect(res.body.error).toMatchObject({ code: 'MASTER_EDIT_CONFLICT', details: [{ field: 'mrp', now: '520.00' }] });
-    expect((await rows<{ mrp: string }>('SELECT mrp FROM master_skus WHERE id = ?', [m.pepSkuId]))[0].mrp).toBe('520.00');
+    await edit('pep_sku', m.pepSkuId, { changes: { shelfLife: 520 }, original: { shelfLife: 730 } }).expect(200);
+    const res = await edit('pep_sku', m.pepSkuId, { changes: { shelfLife: 530 }, original: { shelfLife: 730 } }).expect(409);
+    expect(res.body.error).toMatchObject({ code: 'MASTER_EDIT_CONFLICT', details: [{ field: 'shelfLife', now: 520 }] });
+    expect((await rows<{ shelf_life: number }>('SELECT shelf_life FROM master_skus WHERE id = ?', [m.pepSkuId]))[0].shelf_life).toBe(520);
   });
 
   it('channel SKU margin is edited as a percent and stored as a fraction; a new PEP code sets pep_sku_id', async () => {
@@ -255,7 +265,7 @@ describe('Edit', () => {
     const res = await edit('location', m.locationId, { changes: { city: 'Mumbai' } }).expect(200);
     expect(res.body.data.changed).toEqual([]);
     expect(await count('master_change_logs')).toBe(0);
-    expect((await edit('pep_sku', 999999, { changes: { mrp: 1 } })).status).toBe(404);
+    expect((await edit('pep_sku', 999999, { changes: { shelfLife: 1 } })).status).toBe(404);
   });
 });
 
@@ -272,19 +282,28 @@ describe('switch on / off', () => {
   });
 
   it('needs `active` as true / false', async () => {
-    const res = await api().post(`${P}/active/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({}).expect(400);
+    const res = await api().post(`${P}/active/location/${m.locationId}`).set('Cookie', admin.cookie).send({}).expect(400);
     expect(res.body.error.details[0]).toMatchObject({ field: 'active', code: 'FIELD_REQUIRED' });
+  });
+
+  it('Release B: a PEP SKU is switched on / off in Uniware only (409 PEP_SKU_ACTIVE_FROM_UNIWARE), nothing written', async () => {
+    for (const active of [false, true]) {
+      const res = await api().post(`${P}/active/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ active }).expect(409);
+      expect(res.body.error.code).toBe('PEP_SKU_ACTIVE_FROM_UNIWARE');
+    }
+    expect(await rows('SELECT is_active FROM master_skus')).toEqual([{ is_active: 1 }]);
+    expect(await count('master_change_logs')).toBe(0);
   });
 });
 
 describe('History and Recent changes', () => {
   it("a row's History lists its changes newest first, with who", async () => {
-    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { mrp: 550 } }).expect(200);
-    await api().post(`${P}/active/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ active: false }).expect(200);
+    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { shelfLife: 550 } }).expect(200);
+    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { bulkOrderable: 'Yes' } }).expect(200);
     const viewer = await loginAs('operations-executive');
     const res = await api().get(`${P}/history/pep_sku/${m.pepSkuId}`).set('Cookie', viewer.cookie).expect(200);
-    expect(res.body.data.map((h: { action: string }) => h.action)).toEqual(['deactivated', 'field_changed']);
-    expect(res.body.data[1]).toMatchObject({ field: 'mrp', oldValue: '499.00', newValue: '550', byEmail: admin.email, type: 'pep_sku', from: 'masters' });
+    expect(res.body.data.map((h: { field: string }) => h.field)).toEqual(['bulkOrderable', 'shelfLife']);
+    expect(res.body.data[1]).toMatchObject({ field: 'shelfLife', oldValue: '730', newValue: '550', byEmail: admin.email, type: 'pep_sku', from: 'masters' });
   });
 
   it('refuses an unknown master or a bad id; needs the page of that master', async () => {
@@ -295,7 +314,7 @@ describe('History and Recent changes', () => {
   });
 
   it('Recent changes: every master, filter by master, days 1-365', async () => {
-    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { mrp: 550 } }).expect(200);
+    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { shelfLife: 550 } }).expect(200);
     await api().patch(`${P}/edit/location/${m.locationId}`).set('Cookie', admin.cookie).send({ changes: { city: 'Thane' } }).expect(200);
     const all = await api().get(`${P}/changes`).set('Cookie', admin.cookie).expect(200);
     expect(all.body.data.map((h: { type: string }) => h.type).sort()).toEqual(['location', 'pep_sku']);

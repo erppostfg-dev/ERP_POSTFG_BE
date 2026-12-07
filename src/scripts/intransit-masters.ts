@@ -4,7 +4,7 @@
  * modules/intransit/masters-import.ts for the rules.
  *
  *   npm run intransit:masters                 DRY RUN: prints the plan, writes the change log, writes NOTHING
- *   npm run intransit:masters -- --apply      writes everything in one transaction
+ *   npm run intransit:masters -- --apply      REFUSED since Release B (2026-12-07): new SKUs come only from the Uniware sync
  *   ... --no-uniware                          without Uniware's checks (combos as in the files, missing SKUs code-only)
  *
  * The change log (an xlsx, every cell text) goes to storage/intransit/import/.

@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import {
   ACCESS_LEVEL,
+  CONTROL_TOWER,
   DATA_SYNC,
   DATA_SYNC_JOB,
   ERROR_CODES,
@@ -30,6 +31,7 @@ import { runCleanupNow, serverView } from '../modules/admin/server-health.servic
 import { monitorAccess, monitorErrorCount, monitorErrors, monitorOverview, monitorPeak, monitorPeople, monitorPerson, monitorRequestLines } from '../modules/monitor/monitor.service';
 import { dataSyncStatus, setNightlySync, startDataSync } from '../modules/pepims-sync/sync-runner';
 import { startUniwareSkuSync, uniwareSkuSyncRun, uniwareSkuSyncStatus } from '../modules/uniware-sku-sync/runner';
+import { controlTower } from '../modules/admin/control-tower.service';
 
 /*
  * Users & Roles (2026-10-15, user). Admin / developer only (USER_ADMIN_ROLES) and editor on /admin.
@@ -212,6 +214,14 @@ router.post(UNIWARE_SKU_SYNC.ROUTES.RUN, ...guard, (req, res, next) => {
 
 /** GET /admin/data-sync/uniware-skus/runs/:id: one run with its full report. */
 router.get(UNIWARE_SKU_SYNC.ROUTES.RUN_ONE, ...guard, wrap((req) => uniwareSkuSyncRun(String(req.params.id))));
+
+// ---- Control tower (2026-12-07, owner; Release B; admins + developers, like the Uniware SKU sync) ----
+
+/**
+ * GET /admin/control-tower: one read-only answer for the control tower app: data sync (PEPIMS + dev copy), Uniware SKU
+ * sync (settings, applyDb, last runs), the weekly facility check, the last D2C / PO Uniware / Uniware outside runs.
+ */
+router.get(CONTROL_TOWER.ROUTE, ...guard, wrap(() => controlTower()));
 
 // ---- Users ----
 

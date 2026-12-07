@@ -157,7 +157,8 @@ export const CSV_LIST_SEPARATOR = '|';
 export const MASTER_CSV_COLUMNS: Record<MasterLoadType, { required: readonly string[]; optional: readonly string[] }> = {
   [MASTER_LOAD_TYPE.FACILITY]: {
     required: ['facility'],
-    optional: ['parentFacility', 'pickupLocation', 'aliases', 'name', 'entity', 'state', 'facilityType', 'billToGstin', 'shipToGstin', 'remarks'],
+    // entity / state / billToGstin / shipToGstin: Pre-FG's since Release B (2026-12-07), a file with them is refused
+    optional: ['parentFacility', 'pickupLocation', 'aliases', 'name', 'facilityType', 'remarks'],
   },
   [MASTER_LOAD_TYPE.COURIER_PARTNER]: {
     required: ['courierPartnerMode'],

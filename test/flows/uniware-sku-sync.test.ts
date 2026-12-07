@@ -140,6 +140,31 @@ describe('Uniware SKU sync', () => {
     expect(await count('uniware_sku_sync_runs')).toBe(0);
   });
 
+  it('apply on a database other than the target only where UNIWARE_SKU_SYNC_APPLY_DB names it (Release B: dev); the nightly run stays off there', async () => {
+    const env2 = env.pepimsSync as { targetDb: string };
+    const target = env2.targetDb;
+    env2.targetDb = 'mcaff_postfg_prod'; // this test database is now "dev", not the target
+    try {
+      Object.assign(env.uniwareSkuSync, { enabled: true, mode: 'apply', applyDb: '' });
+      await expect(startUniwareSkuSync({ by: 'test', mode: 'apply', fetcher })).rejects.toMatchObject({ code: 'UNIWARE_SKU_SYNC_APPLY_NOT_HERE' });
+      Object.assign(env.uniwareSkuSync, { applyDb: 'mcaff_postfg_other' });
+      await expect(startUniwareSkuSync({ by: 'test', mode: 'apply', fetcher })).rejects.toThrow(/writes only into mcaff_postfg_prod or mcaff_postfg_other/);
+      expect(await count('uniware_sku_sync_runs')).toBe(0);
+
+      Object.assign(env.uniwareSkuSync, { applyDb: 'mcaff_postfg_test' });
+      const admin = await loginAs('admin');
+      const status = (await api().get('/api/v1/admin/data-sync/uniware-skus').set('Cookie', admin.cookie).expect(200)).body.data;
+      expect(status).toMatchObject({ database: 'mcaff_postfg_test', isTarget: false, applyDb: 'mcaff_postfg_test', applyBlocked: null });
+      const r = await startUniwareSkuSync({ by: 'test', mode: 'apply', fetcher, wait: true });
+      expect(r.state).toBe('done');
+      expect(await one("SELECT mode, status FROM uniware_sku_sync_runs")).toEqual({ mode: 'apply', status: 'succeeded' });
+      // the nightly run is tied to the target database only
+      expect(await runUniwareSkuNightlyIfDue(new Date('2026-12-03T02:30:00Z'), fetcher)).toBeNull();
+    } finally {
+      env2.targetDb = target;
+    }
+  });
+
   it('nightly: only when on, from 07:30 IST, once per IST day', async () => {
     const at = (iso: string) => new Date(iso);
     expect(await runUniwareSkuNightlyIfDue(at('2026-12-03T02:30:00Z'), fetcher)).toBeNull(); // off
