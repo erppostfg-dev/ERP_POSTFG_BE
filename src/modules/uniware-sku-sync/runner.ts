@@ -13,10 +13,10 @@ import { openRun, runUniwareSkuSync, SyncRunResult } from './sync.service';
 /*
  * When the Uniware SKU sync runs (2026-12-02, owner), next to Admin > Data sync (sync-runner.ts, same patterns):
  *   - nightly ~07:30 IST (after the 01:00-07:00 data sync; it waits while one runs), a server down then catches up until
- *     11:00 IST; only with UNIWARE_SKU_SYNC_ENABLED=true and only on the server whose database is DATA_SYNC_TARGET_DB
- *     (prod); in the mode of UNIWARE_SKU_SYNC_MODE (report by default);
+ *     11:00 IST; only with UNIWARE_SKU_SYNC_ENABLED=true and only on DATA_SYNC_TARGET_DB (prod) or
+ *     UNIWARE_SKU_SYNC_APPLY_DB (dev); in the mode of UNIWARE_SKU_SYNC_MODE (report by default);
  *   - "Sync now" (admins): report mode anywhere (dev included); apply where the nightly run may apply, or on the one
- *     extra database UNIWARE_SKU_SYNC_APPLY_DB names (Release B, 2026-12-07: dev). The nightly timer stays prod-only.
+ *     extra database UNIWARE_SKU_SYNC_APPLY_DB names (Release B, 2026-12-07: dev). The nightly timer runs on both.
  * One run at a time: this server's own flag, and a run row still "running" (another server, younger than
  * STALE_RUNNING_MS) also counts. The IST day of the last nightly run is in app_state (NIGHTLY_KEY).
  */
@@ -29,6 +29,12 @@ const where = () => {
   const database = String(AppDataSource.options.database);
   const applyDb = env.uniwareSkuSync.applyDb || null;
   return { database, targetDb: env.pepimsSync.targetDb, isTarget: database === env.pepimsSync.targetDb, applyDb };
+};
+
+/** Nightly runs on the target (prod) and on UNIWARE_SKU_SYNC_APPLY_DB (owner, 2026-12-07: dev kept in step with Uniware). */
+const nightlyHere = (): boolean => {
+  const w = where();
+  return w.isTarget || (!!w.applyDb && w.database === w.applyDb);
 };
 
 /** Why apply may not run here (null = it may). */
@@ -113,9 +119,9 @@ export const uniwareSkuSyncRun = async (id: string): Promise<UniwareSkuSyncRun> 
   return row;
 };
 
-/** The nightly run when due (on, prod, 07:30-11:00 IST, not run this IST day, no data sync running). */
+/** The nightly run when due (on, prod or the apply DB, 07:30-11:00 IST, not run this IST day, no data sync running). */
 export const runUniwareSkuNightlyIfDue = async (now = new Date(), fetcher?: ItemMasterFetcher): Promise<SyncRunResult | null> => {
-  if (!env.uniwareSkuSync.enabled || !where().isTarget || running !== null || dataSyncRunning()) return null;
+  if (!env.uniwareSkuSync.enabled || !nightlyHere() || running !== null || dataSyncRunning()) return null;
   const c = istClock(now);
   const from = UNIWARE_SKU_SYNC.NIGHTLY_IST.HOUR * 60 + UNIWARE_SKU_SYNC.NIGHTLY_IST.MINUTE;
   const state = await readKey<{ lastDate: string | null }>(UNIWARE_SKU_SYNC.NIGHTLY_KEY);
@@ -127,12 +133,12 @@ export const runUniwareSkuNightlyIfDue = async (now = new Date(), fetcher?: Item
   return 'summary' in r ? r : null;
 };
 
-/** Server start (not on a laptop): looks once a minute; nothing unless enabled and this server's database is prod. */
+/** Server start (not on a laptop): looks once a minute; nothing unless enabled and this is prod or the apply DB. */
 export const startUniwareSkuSyncTimer = (): void => {
   if (timer) return;
   const w = where();
-  if (!env.uniwareSkuSync.enabled || !w.isTarget) {
-    log.info(LOG_SOURCE.APP, `[uniware-sku-sync] nightly run off here (UNIWARE_SKU_SYNC_ENABLED=${env.uniwareSkuSync.enabled}, database ${w.database}, target ${w.targetDb})`);
+  if (!env.uniwareSkuSync.enabled || !nightlyHere()) {
+    log.info(LOG_SOURCE.APP, `[uniware-sku-sync] nightly run off here (UNIWARE_SKU_SYNC_ENABLED=${env.uniwareSkuSync.enabled}, database ${w.database}, target ${w.targetDb}, apply db ${w.applyDb ?? '-'})`);
     return;
   }
   timer = setInterval(() => {
