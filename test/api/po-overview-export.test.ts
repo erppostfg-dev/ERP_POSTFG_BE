@@ -46,11 +46,6 @@ const qs = (cols: string[], extra: Record<string, string> = {}) => {
 /** The CSV as rows of cells (no quotes in our test values). */
 const BOM = String.fromCharCode(0xfeff);
 const csvRows = (text: string) => text.replace(BOM, '').trim().split('\r\n').map((l) => l.split(','));
-const binary = (res: import('superagent').Response, cb: (err: Error | null, body: Buffer) => void) => {
-  const parts: Buffer[] = [];
-  res.on('data', (c: Buffer) => parts.push(c));
-  res.on('end', () => cb(null, Buffer.concat(parts)));
-};
 
 beforeEach(async () => {
   Object.assign(E, KEEP, { PAUSE_MS: 0 });
@@ -123,7 +118,7 @@ describe('PO Overview download (2026-12-07)', () => {
     await onOverview('IRA93000021');
     await onOverview('IRA93000022');
     const res = await api().get(`${V}/po-overview/shipments/export?${qs(SHIP_COLS, { format: 'xlsx', name: 'shipment_status_overview' })}`)
-      .set('Cookie', admin.cookie).buffer(true).parse(binary).expect(200);
+      .set('Cookie', admin.cookie).buffer(true).parse((r, cb) => { const parts: Buffer[] = []; r.on('data', (c: Buffer) => parts.push(c)); r.on('end', () => cb(null, Buffer.concat(parts))); }).expect(200);
     expect(res.headers['content-type']).toContain('spreadsheetml');
     expect(res.headers['content-disposition']).toContain('shipment_status_overview_');
     const wb = new ExcelJS.Workbook();
