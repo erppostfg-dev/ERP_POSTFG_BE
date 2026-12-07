@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response, Router } from 'express';
-import { ACCESS_LEVEL, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_ROUTES, PAGE } from '../constants';
+import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, PAGE } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
-import { accessFrom, allows, loadAccess } from '../modules/auth/access.service';
+import { accessFrom, allows, hasCapability, loadAccess } from '../modules/auth/access.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import {
   addRow, bulkApply, bulkCheck, editRow, formOptions, listMaster, rowHistory, setRowActive,
@@ -42,6 +42,8 @@ import { appError } from '../utils/AppError';
  *   GET   /packages/pos/:uid              viewer -> { uid, syncAt, state } what the PO Uniware sync stored (sale order, packages, courier, AWB, invoice); step 9, read only
  *   masters virtual-stock / sku-remarks (step 5) use the /masters/:type routes; a virtual stock write runs the engine again
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
+ * Step 10 (2026-12-07): rules = the special permission "Open PO Working: rules & masters" (po-working:rules; admin /
+ * developer always): PUT /settings and every /masters/:type write except virtual-stock / sku-remarks (= editor).
  * 400 VALIDATION_FAILED [{ field, code, message }] for any bad value / unknown :type.
  */
 
@@ -57,8 +59,19 @@ const requireEditor = (req: Request, _res: Response, next: NextFunction) => {
       : next(appError(ERROR_CODES.MASTER_ADD_NOT_ALLOWED, `admin / developer or an editor of ${PAGE.PO_WORKING}`))))
     .catch(next);
 };
+const requireRules = (req: Request, _res: Response, next: NextFunction) => {
+  if (!req.auth) return next(appError(ERROR_CODES.UNAUTHENTICATED));
+  hasCapability(req.auth.user.id, req.auth.roles, CAPABILITY.OPW_RULES)
+    .then((ok) => next(ok ? undefined : appError(ERROR_CODES.OPW_RULES_NOT_ALLOWED)))
+    .catch(next);
+};
+/** A master write: the planners' masters (virtual stock, SKU remarks) = editor; the rest (and an unknown type) = rules. */
+const requireMasterEdit = (req: Request, res: Response, next: NextFunction) =>
+  (OPW_PLANNER_MASTERS.includes(req.params.type) ? requireEditor : requireRules)(req, res, next);
 const viewer = [requireAuth, requirePage(PAGE.PO_WORKING, ACCESS_LEVEL.VIEWER)];
 const editor = [requireAuth, requireEditor];
+const rules = [requireAuth, requireRules];
+const masterEdit = [requireAuth, requireMasterEdit];
 const actor = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email });
 const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: Request, res: Response, next: NextFunction) => {
   fn(req).then((data) => res.status(status).json({ data })).catch(next);
@@ -66,7 +79,7 @@ const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: R
 
 router.get(OPW_ROUTES.SETTINGS, ...viewer, answer(() => getOpwSettings()));
 // a changed setting runs the engine again (step 6: tie order, transfer days, recall cost ... are its rules)
-router.put(OPW_ROUTES.SETTINGS, ...editor, answer((req) => saveOpwSettings(req.body, actor(req)).then((r) => {
+router.put(OPW_ROUTES.SETTINGS, ...rules, answer((req) => saveOpwSettings(req.body, actor(req)).then((r) => {
   if (r.changed.some((k) => !OPW_NO_RERUN_SETTINGS.includes(k))) requestEngineRun(OPW_ENGINE.TRIGGER.SETTINGS);
   return r;
 })));
@@ -100,12 +113,12 @@ const thenRerun = <T>(req: Request, p: Promise<T>): Promise<T> => p.then((r) => 
   return r;
 });
 
-router.post(OPW_ROUTES.BULK_CHECK, ...editor, answer((req) => bulkCheck(req.params.type, req.body, actor(req))));
-router.post(OPW_ROUTES.BULK_APPLY, ...editor, answer((req) => thenRerun(req, bulkApply(req.params.type, req.body, actor(req)))));
+router.post(OPW_ROUTES.BULK_CHECK, ...masterEdit, answer((req) => bulkCheck(req.params.type, req.body, actor(req))));
+router.post(OPW_ROUTES.BULK_APPLY, ...masterEdit, answer((req) => thenRerun(req, bulkApply(req.params.type, req.body, actor(req)))));
 router.get(OPW_ROUTES.LIST, ...viewer, answer((req) => listMaster(req.params.type)));
-router.post(OPW_ROUTES.ADD, ...editor, answer((req) => thenRerun(req, addRow(req.params.type, req.body, actor(req))), 201));
-router.patch(OPW_ROUTES.EDIT, ...editor, answer((req) => thenRerun(req, editRow(req.params.type, req.params.id, req.body, actor(req)))));
-router.post(OPW_ROUTES.ACTIVE, ...editor, answer((req) => thenRerun(req, setRowActive(req.params.type, req.params.id, req.body, actor(req)))));
+router.post(OPW_ROUTES.ADD, ...masterEdit, answer((req) => thenRerun(req, addRow(req.params.type, req.body, actor(req))), 201));
+router.patch(OPW_ROUTES.EDIT, ...masterEdit, answer((req) => thenRerun(req, editRow(req.params.type, req.params.id, req.body, actor(req)))));
+router.post(OPW_ROUTES.ACTIVE, ...masterEdit, answer((req) => thenRerun(req, setRowActive(req.params.type, req.params.id, req.body, actor(req)))));
 router.get(OPW_ROUTES.HISTORY, ...viewer, answer((req) => rowHistory(req.params.type, req.params.id)));
 
 export default router;

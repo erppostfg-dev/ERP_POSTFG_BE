@@ -104,6 +104,12 @@ export const CAPABILITY = {
    * BulkPaymentDetails), any other role = switch it on in the Roles tab.
    */
   BULK_PAYMENT_DETAILS: 'bulk-orders:payment-details',
+  /**
+   * Open PO Working step 10 (2026-12-07, user): change the rules + masters the engine plans with (channel rules, warehouses
+   * capacity, lanes / TAT, rate cities, pincodes, cities, SKU packs, settings incl. override reasons, bulk uploads). An
+   * editor of the page keeps final actions, Refresh, stock refresh, virtual stock and SKU remarks. Admin / developer always.
+   */
+  OPW_RULES: 'po-working:rules',
 } as const;
 // v2 piece 5b (2026-11-24): the role bulk-finance has BULK_PAYMENT_VERIFY on (migration BulkFinance): invoices, payment
 // links, verify payments, verify customer GSTINs.
@@ -128,6 +134,11 @@ export const CAPABILITIES: readonly { key: Capability; label: string; descriptio
     key: CAPABILITY.BULK_PAYMENT_DETAILS,
     label: 'Bulk Orders: add payment details',
     description: 'Add or change the payment link, QR code and bank details the buyer pays with (POST_FG Bulk Orders and the portal).',
+  },
+  {
+    key: CAPABILITY.OPW_RULES,
+    label: 'Open PO Working: rules & masters',
+    description: 'Change the channel rules, warehouse capacity, lanes / TAT and settings the recommendations are worked out with. Final actions and virtual stock need only Editor on Open PO Working.',
   },
 ];
 export const CAPABILITY_SECTION = 'Special permissions';

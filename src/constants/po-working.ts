@@ -34,6 +34,9 @@ export const OPW_MASTER = {
   SETTINGS: 'settings',
 } as const;
 export type OpwMaster = (typeof OPW_MASTER)[keyof typeof OPW_MASTER];
+/** Step 10 (2026-12-07): the planners' masters an editor of the page may change; every other master + the settings need
+ * CAPABILITY.OPW_RULES (rules & masters). */
+export const OPW_PLANNER_MASTERS: readonly string[] = [OPW_MASTER.VIRTUAL_STOCK, OPW_MASTER.SKU_REMARK];
 
 export const OPW_LOG_ACTION = { CREATED: 'created', UPDATED: 'updated', ACTIVATED: 'activated', DEACTIVATED: 'deactivated' } as const;
 export const OPW_LOG_SOURCE = { SCREEN: 'screen', BULK: 'bulk_upload', EXCEL_LOAD: 'excel_load' } as const;

@@ -198,6 +198,7 @@ export const ERRORS = {
   NOT_A_USER_ADMIN: define(403, (roles: string) => `Only ${roles} can add or change users and roles`),
   ROUTE_UPLOAD_FILE: define(400, (reason: string) => `Upload rejected: ${reason}`),
   ROUTE_UPLOAD_INVALID: define(422, (rows: number) => `Nothing was saved: ${rows} row(s) have problems, see details`),
+  OPW_RULES_NOT_ALLOWED: define(403, () => 'Only people with "Open PO Working: rules & masters" (admin, developer, or a role it is switched on for) can change the rules, masters and settings'),
   MASTER_ADD_NOT_ALLOWED: define(403, (who: string) => `Only ${who} can change this master`),
   MASTER_HISTORY_BAD_REQUEST: define(400, (what: string) => `Masters history: ${what}`),
   MASTER_ROW_NOT_FOUND: define(404, (type: string, id: string) => `No ${type} row ${id}`),

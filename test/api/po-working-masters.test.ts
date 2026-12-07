@@ -27,6 +27,8 @@ beforeEach(async () => {
   await resetDb();
   m = await seedMasters();
   admin = await loginAs('admin');
+  // step 10: rules / masters / settings need the special permission po-working:rules (Roles tab)
+  await insert('page_permissions', { role: 'operations-manager', page_slug: 'po-working:rules', access_level: 'editor' });
   manager = await loginAs('operations-manager');
   viewer = await loginAs('viewer');
 });
