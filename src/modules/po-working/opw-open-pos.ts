@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { OPW_OPEN, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
+import { OPW_MODES, OPW_OPEN, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
 import { istToday } from '../intransit/input-store';
 
 /*
@@ -23,6 +23,9 @@ export interface OpenPoRow {
   deadline: string | null; deadlineSource: OpwDeadlineSource; closingTatDays: number | null;
   laneMode: string | null; laneDays: number | null; criticalDispatch: string | null;
   orderedQty: number; orderedValue: number; lines: number; saleOrderCode: string | null;
+  /** Step 4: PO Overview's Pick List No (team), every mode the lane has (cheapest first), the channel's fill rules. */
+  pickListNo: string | null; facilityId: number | null; lanes: { mode: string; days: number }[];
+  minFillPct: number | null; partialAllowed: boolean | null;
   uniware: { lines: number; total: number; allocated: number; unallocated: number; inProcess: number; complete: number; cancelled: number } | null;
 }
 
@@ -45,12 +48,12 @@ export const cleanExpiry = (v: unknown): string | null => {
   const d = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s ? s : null;
 };
+export const daysBetween = (a: string, b: string): number => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 export const addDays = (d: string, n: number): string => {
   const t = new Date(`${d}T00:00:00Z`);
   t.setUTCDate(t.getUTCDate() + n);
   return t.toISOString().slice(0, 10);
 };
-const daysBetween = (a: string, b: string): number => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
 
 /** The deadline in the agreed order. */
 export const deadlineOf = (p: { currentAppointment: string | null; firstAppointment: string | null; expiry: string | null; poDate: string | null; closingTatDays: number | null }): { deadline: string | null; source: OpwDeadlineSource } => {
@@ -110,10 +113,10 @@ export const listOpenPos = async () => {
 
   const pos = await AppDataSource.query<Raw[]>(
     `SELECT p.uid, p.poNumber, p.poDate, p.channel, p.poGroup, p.location, p.facility, p.statusPlanning, p.statusWarehouse,
-            p.currentAppointmentDate, p.firstAppointmentDateCOPT, p.labelsLink, p.orderNo1, p.facilityId,
+            p.currentAppointmentDate, p.firstAppointmentDateCOPT, p.labelsLink, p.orderNo1, p.facilityId, p.pickListNo,
             f.code facilityCode, (f.intransit_type = ? AND f.parent_facility_id IS NULL AND f.is_active = 1) isMother,
             d.channel_location_code locCode, d.city, COALESCE(NULLIF(TRIM(d.consignee_pin_code), ''), TRIM(d.buyer_pin_code)) pin,
-            r.po_type poType, r.priority, r.closing_tat_days closingTat
+            r.po_type poType, r.priority, r.closing_tat_days closingTat, r.min_fill_pct minFill, r.partial_allowed partialAllowed
        FROM ${TABLES.MASTER_PURCHASE_ORDERS} p
        LEFT JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = p.facilityId
        LEFT JOIN ${TABLES.DETAILS_CHANNELS} d ON d.id = p.locationId
@@ -160,6 +163,9 @@ export const listOpenPos = async () => {
     const lane = rateCity && p.facilityId !== null ? laneMap.get(`${num(p.facilityId)}\u0001${rateCity.toLowerCase()}`) : undefined;
     const mode = lane ? OPW_OPEN.MODES.find((m) => lane[m.col] !== null && lane[m.col] !== undefined) : undefined;
     const laneDays = mode && lane ? num(lane[mode.col]) : null;
+    // every mode the lane has, cheapest first (OPW_MODES order: PTL, FTL, Train, Air)
+    const lanes = lane ? OPW_MODES.map((label) => OPW_OPEN.MODES.find((m) => m.label === label)!)
+      .filter((m) => lane[m.col] !== null && lane[m.col] !== undefined).map((m) => ({ mode: m.label, days: num(lane[m.col]) })) : [];
     const closingTatDays = p.closingTat === null || p.closingTat === undefined ? null : num(p.closingTat);
     const currentAppointment = day(p.currentAppointmentDate);
     const firstAppointment = day(p.firstAppointmentDateCOPT);
@@ -178,6 +184,9 @@ export const listOpenPos = async () => {
       laneMode: mode?.label ?? null, laneDays, criticalDispatch: deadline ? addDays(deadline, -(laneDays ?? 0)) : null,
       orderedQty: t.qty, orderedValue: Math.round(t.value * 100) / 100, lines: t.lines, saleOrderCode: str(p.orderNo1),
       uniware: so.map.get(`${txt(p.poNumber)}\u0001${warehouse ?? ''}`) ?? null,
+      pickListNo: str(p.pickListNo), facilityId: p.facilityId === null || p.facilityId === undefined ? null : num(p.facilityId), lanes,
+      minFillPct: p.minFill === null || p.minFill === undefined ? null : num(p.minFill),
+      partialAllowed: p.partialAllowed === null || p.partialAllowed === undefined ? null : num(p.partialAllowed) === 1,
     };
   });
   rows.sort((a, b) => (a.criticalDispatch ?? '9999').localeCompare(b.criticalDispatch ?? '9999') || (a.poDate ?? '').localeCompare(b.poDate ?? '') || a.uid - b.uid);

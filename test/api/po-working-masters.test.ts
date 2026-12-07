@@ -99,9 +99,21 @@ describe('channel rules', () => {
 });
 
 describe('warehouses, rate cities, lanes, pincodes, cities, SKU packs', () => {
-  it('warehouse by the facility id: packing capacity only', async () => {
-    await send(admin, 'post', '/masters/warehouses', { facilityId: m.facilityId, packingTables: 4, unitsPerTableDay: 450 }).expect(201);
-    expect((await get(viewer, '/masters/warehouses').expect(200)).body.data[0]).toMatchObject({ warehouse: m.facilityCode, packingTables: 4, unitsPerTableDay: 450 });
+  it('warehouse by the facility id: packing capacity, buffer + putaway days (empty = not set)', async () => {
+    await send(admin, 'post', '/masters/warehouses', { facilityId: m.facilityId, packingTables: 4, unitsPerTableDay: 450, bufferDays: 1 }).expect(201);
+    expect((await get(viewer, '/masters/warehouses').expect(200)).body.data[0]).toMatchObject({ warehouse: m.facilityCode, packingTables: 4, unitsPerTableDay: 450, bufferDays: 1, putawayDays: null });
+    const res = await send(admin, 'post', '/masters/warehouses', { facilityId: m.facilityId, bufferDays: 31, putawayDays: -1 }).expect(400);
+    expect((res.body.error.details as { field: string }[]).map((d) => d.field)).toEqual(expect.arrayContaining(['bufferDays', 'putawayDays']));
+  });
+
+  it('channel rules step 4: minimum fill % 1-100, partial dispatch Yes / No (empty = not set)', async () => {
+    const bad = await send(admin, 'post', '/masters/channel-rules', { channelId: BB.id, minFillPct: 0, partialAllowed: 'maybe' }).expect(400);
+    expect((bad.body.error.details as { field: string }[]).map((d) => d.field).sort()).toEqual(['minFillPct', 'partialAllowed']);
+    const id = (await send(admin, 'post', '/masters/channel-rules', { channelId: BB.id, minFillPct: 80, partialAllowed: 'No' }).expect(201)).body.data.id as number;
+    const row = () => get(viewer, '/masters/channel-rules').expect(200).then((r) => (r.body.data as { id: number | null }[]).find((x) => x.id === id));
+    expect(await row()).toMatchObject({ minFillPct: 80, partialAllowed: false });
+    await send(admin, 'patch', `/masters/channel-rules/${id}`, { changes: { partialAllowed: 1 }, original: { partialAllowed: 0 } }).expect(200);
+    expect(await row()).toMatchObject({ partialAllowed: true });
   });
 
   it('lane = warehouse + an existing rate city (any case, saved as spelt there), unique; empty mode = not used', async () => {

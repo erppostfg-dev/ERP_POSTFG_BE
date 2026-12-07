@@ -7,6 +7,7 @@ import { log } from '../../utils/logger';
 import { eachCsvRow } from '../intransit/io';
 import { istToday } from '../intransit/input-store';
 import { readOpwSettings } from './opw-settings.service';
+import { runEngineAfterStock } from './opw-engine.service';
 import { OpwDailyFile, OpwStockSource, s3StockSource } from './opw-stock-source';
 
 /*
@@ -16,7 +17,10 @@ import { OpwDailyFile, OpwStockSource, s3StockSource } from './opw-stock-source'
  *                           inventory on a shelf open for allocation AND sync; the rest is kept with its reason
  *                           (bad, QC rejected, allocation off, sync off) so the screen can show what was left out.
  *   Inventory Snapshot   -> opw_stock_skus: per SKU on hand / open sale / putaway / in transfer / open purchase.
- *   B2B Sale Orders      -> opw_so_lines: lines of sale orders not COMPLETE / CANCELLED (every facility).
+ *   B2B Sale Orders      -> opw_so_lines: lines of sale orders not COMPLETE / CANCELLED (every facility);
+ *                           step 4: the COMPLETE / CANCELLED ones -> opw_so_closed_pos (one row per PO x facility).
+ *   Purchase_Order       -> opw_purchase_lines (optional file, step 4): open purchase lines of the mother warehouses
+ *                           (CREATED / APPROVED, pending > 0) with their delivery date = stock coming in.
  * One load = one row in opw_stock_loads ('loading' -> 'loaded' | 'failed'); the screen reads the newest 'loaded'.
  * Fresh / aged is NOT stored: it is worked out when read from the expiry and the setting b2bMinShelfMonths, so a change
  * of the setting needs no reload. Self-healing: a failed load keeps the previous good one on the screen and the timer
@@ -81,18 +85,21 @@ export interface ParsedStock {
   skus: Map<string, { facility: string; sku: string; name: string | null; inventory: number; openSale: number; putaway: number; inTransfer: number; openPurchase: number }>;
   soLines: { code: string; po: string; sku: string; channelProduct: string | null; channel: string | null; facility: string | null; status: string; orderAt: string | null;
     total: number; unallocated: number; unfulfillable: number; allocated: number; cancelled: number; inProcess: number; complete: number }[];
+  closedPos: { po: string; facility: string | null; code: string; status: string }[];
+  purchases: { facility: string; sku: string; code: string; delivery: string | null; pending: number; status: string }[];
   counts: {
     warehouses: string[];
     warehousesWithoutStock: string[];
     shelfwise: { rows: number; keptRows: number };
     snapshot: { rows: number; keptRows: number };
-    saleOrders: { rows: number; openLines: number; openPos: number };
+    saleOrders: { rows: number; openLines: number; openPos: number; closedPos: number };
+    purchases: { missing: boolean; rows: number; openLines: number; units: number };
     byWarehouse: Record<string, Record<string, number>>;
   };
 }
 
 /** Pure: the three files' texts -> rows to store. `mothers` = mother warehouse codes (exact case). */
-export const parseStockFiles = (texts: { shelfwise: string; snapshot: string; saleOrders: string }, mothers: string[]): ParsedStock => {
+export const parseStockFiles = (texts: { shelfwise: string; snapshot: string; saleOrders: string; purchases?: string | null }, mothers: string[]): ParsedStock => {
   const keep = new Set(mothers);
   const byWarehouse: Record<string, Record<string, number>> = Object.fromEntries(
     mothers.map((w) => [w, { [K.USABLE]: 0, [K.BAD]: 0, [K.QC_REJECTED]: 0, [K.ALLOCATION_OFF]: 0, [K.SYNC_OFF]: 0, noExpiry: 0, badExpiry: 0, blocked: 0 }]),
@@ -146,8 +153,13 @@ export const parseStockFiles = (texts: { shelfwise: string; snapshot: string; sa
   const closed = new Set<string>(OPW_STOCK.CLOSED_SO_STATUSES);
   const soLines: ParsedStock['soLines'] = [];
   const pos = new Set<string>();
+  const closedMap = new Map<string, ParsedStock['closedPos'][number]>();
   const soRows = eachRecord(texts.saleOrders, OPW_STOCK.FILES.SALE_ORDERS, O, (r) => {
     const status = r[O.STATUS].toUpperCase();
+    if (closed.has(status) && r[O.CODE] && r[O.PO]) {
+      const k = `${r[O.PO]}\u0001${r[O.FACILITY]}`;
+      if (!closedMap.has(k)) closedMap.set(k, { po: r[O.PO], facility: r[O.FACILITY] || null, code: r[O.CODE], status });
+    }
     if (closed.has(status) || !r[O.CODE] || !r[O.SKU]) return;
     pos.add(r[O.PO]);
     soLines.push({
@@ -158,17 +170,34 @@ export const parseStockFiles = (texts: { shelfwise: string; snapshot: string; sa
     });
   });
 
+  // a PO with an open sale order is not "closed" (a closed one next to an open one = a second sale order of the PO)
+  const openKeys = new Set(soLines.map((l) => `${l.po}\u0001${l.facility ?? ''}`));
+  const closedPos = [...closedMap.values()].filter((c) => !openKeys.has(`${c.po}\u0001${c.facility ?? ''}`));
+
+  const P = OPW_STOCK_COLUMNS.PURCHASE;
+  const openPo = new Set<string>(OPW_STOCK.OPEN_PURCHASE_STATUSES);
+  const purchases: ParsedStock['purchases'] = [];
+  const poRows = texts.purchases ? eachRecord(texts.purchases, OPW_STOCK.PURCHASE_FILE, P, (r) => {
+    const status = r[P.STATUS].toUpperCase();
+    const pending = int(r[P.PENDING]);
+    if (!keep.has(r[P.FACILITY]) || !openPo.has(status) || pending <= 0 || !r[P.SKU]) return;
+    purchases.push({ facility: r[P.FACILITY], sku: r[P.SKU], code: r[P.CODE], delivery: expiryOf(r[P.DELIVERY]).date, pending, status });
+  }) : 0;
+
   const withStock = new Set([...batchMap.values()].map((b) => b.facility));
   return {
     batches: [...batchMap.values()],
     skus,
     soLines,
+    closedPos,
+    purchases,
     counts: {
       warehouses: mothers,
       warehousesWithoutStock: mothers.filter((w) => !withStock.has(w)),
       shelfwise: { rows: swRows, keptRows: swKept },
       snapshot: { rows: snRows, keptRows: snKept },
-      saleOrders: { rows: soRows, openLines: soLines.length, openPos: pos.size },
+      saleOrders: { rows: soRows, openLines: soLines.length, openPos: pos.size, closedPos: closedPos.length },
+      purchases: { missing: !texts.purchases, rows: poRows, openLines: purchases.length, units: purchases.reduce((a, x) => a + x.pending, 0) },
       byWarehouse,
     },
   };
@@ -236,7 +265,11 @@ export const loadStock = async (opts: {
       loadId = r.insertId;
     }
     const text = async (name: string) => source.read(files.find((f) => f.name === name)!);
-    const texts = { shelfwise: await text(OPW_STOCK.FILES.SHELFWISE), snapshot: await text(OPW_STOCK.FILES.SNAPSHOT), saleOrders: await text(OPW_STOCK.FILES.SALE_ORDERS) };
+    const hasPurchases = files.some((f) => f.name === OPW_STOCK.PURCHASE_FILE);
+    const texts = {
+      shelfwise: await text(OPW_STOCK.FILES.SHELFWISE), snapshot: await text(OPW_STOCK.FILES.SNAPSHOT), saleOrders: await text(OPW_STOCK.FILES.SALE_ORDERS),
+      purchases: hasPurchases ? await text(OPW_STOCK.PURCHASE_FILE) : null,
+    };
     const mothers = await motherWarehouses(qr.manager);
     const parsed = parseStockFiles(texts, mothers.map((w) => w.code));
     if (!apply || loadId === null) return { loadId: null, status: 'loaded', dataDay: shelf.day, files, counts: parsed.counts };
@@ -253,6 +286,10 @@ export const loadStock = async (opts: {
         'total_qty', 'unallocated_qty', 'unfulfillable_qty', 'allocated_qty', 'cancelled_qty', 'in_process_qty', 'complete_qty'],
       parsed.soLines.map((l) => [id, l.code.slice(0, 100), l.po.slice(0, 255), l.sku.slice(0, 100), l.channelProduct?.slice(0, 255) ?? null, l.channel?.slice(0, 100) ?? null,
         l.facility?.slice(0, 100) ?? null, l.status.slice(0, 30), l.orderAt, l.total, l.unallocated, l.unfulfillable, l.allocated, l.cancelled, l.inProcess, l.complete]));
+      await insertChunks(qr.manager, TABLES.OPW_SO_CLOSED_POS, ['load_id', 'po_number', 'facility_code', 'sale_order_code', 'status'],
+        parsed.closedPos.map((c) => [id, c.po.slice(0, 255), c.facility?.slice(0, 100) ?? null, c.code.slice(0, 100), c.status.slice(0, 30)]));
+      await insertChunks(qr.manager, TABLES.OPW_PURCHASE_LINES, ['load_id', 'facility_code', 'sku_code', 'po_code', 'delivery_date', 'pending_qty', 'status'],
+        parsed.purchases.map((x) => [id, x.facility, x.sku.slice(0, 100), x.code.slice(0, 100), x.delivery, x.pending, x.status.slice(0, 30)]));
       await qr.query(`UPDATE ${TABLES.OPW_STOCK_LOADS} SET status = ?, counts = CAST(? AS JSON), finished_at = CURRENT_TIMESTAMP(6) WHERE id = ?`,
         [OPW_STOCK.STATUS.LOADED, JSON.stringify(parsed.counts), id]);
       await qr.commitTransaction();
@@ -374,6 +411,7 @@ export const listStock = async (query: Record<string, unknown>) => {
 /** POST /po-working/stock/refresh (editor): load the newest files now (also when they are the same copies). */
 export const refreshStock = async (by: OpwStockActor) => {
   const r = await loadStock({ trigger: OPW_STOCK.TRIGGER.BUTTON, by });
+  if (r.loadId !== null) runEngineAfterStock(); // step 4: the engine works on the new stock (in the background)
   return { loadId: r.loadId, dataDay: r.dataDay, counts: r.counts };
 };
 
@@ -382,7 +420,11 @@ let timer: NodeJS.Timeout | undefined;
 export const startOpwStockCheck = (): { stop: () => void } => {
   const tick = (): void => {
     loadStock({ trigger: OPW_STOCK.TRIGGER.TIMER, onlyIfNew: true })
-      .then((r) => { if (r.status === 'loaded') log.info(LOG_SOURCE.APP, `${LOG} timer loaded new files`, { loadId: r.loadId, dataDay: r.dataDay }); })
+      .then((r) => {
+        if (r.status !== 'loaded') return;
+        log.info(LOG_SOURCE.APP, `${LOG} timer loaded new files`, { loadId: r.loadId, dataDay: r.dataDay });
+        runEngineAfterStock();
+      })
       .catch((e: unknown) => log.warn(LOG_SOURCE.APP, `${LOG} timer: not loaded (the screen keeps the last good load; next try in ${OPW_STOCK.CHECK_MINUTES} min)`, { error: e instanceof Error ? e.message : String(e) }))
       .finally(() => { timer = setTimeout(tick, OPW_STOCK.CHECK_MINUTES * 60_000); });
   };

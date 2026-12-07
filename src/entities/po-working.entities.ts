@@ -37,6 +37,14 @@ export class OpwChannelRule {
   @Column({ name: 'channel_group', type: 'varchar', length: 50, nullable: true })
   channelGroup: string | null;
 
+  /** Step 4 (2026-12-07): below this fill % the channel cancels the WHOLE PO (empty = not set: no minimum, flagged). */
+  @Column({ name: 'min_fill_pct', type: 'tinyint', nullable: true })
+  minFillPct: number | null;
+
+  /** Step 4: does the channel take a partial dispatch (empty = not set: taken as yes, flagged). */
+  @Column({ name: 'partial_allowed', type: 'boolean', nullable: true })
+  partialAllowed: boolean | null;
+
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
@@ -67,6 +75,14 @@ export class OpwWarehouse {
   /** Units one table packs in a day. */
   @Column({ name: 'units_per_table_day', type: 'int', nullable: true })
   unitsPerTableDay: number | null;
+
+  /** Step 4: days between packing and dispatch (empty = not set: 0, flagged). */
+  @Column({ name: 'buffer_days', type: 'smallint', nullable: true })
+  bufferDays: number | null;
+
+  /** Step 4: days until stock waiting for putaway / arriving can be picked (empty = not set: 0, flagged). */
+  @Column({ name: 'putaway_days', type: 'smallint', nullable: true })
+  putawayDays: number | null;
 
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
@@ -448,4 +464,157 @@ export class OpwSoLine {
 
   @Column({ name: 'complete_qty', type: 'int', default: 0 })
   completeQty: number;
+}
+
+/** Sale orders of the load that are COMPLETE / CANCELLED, one row per PO x facility (step 4: "done in Uniware"). */
+@Entity({ name: TABLES.OPW_SO_CLOSED_POS })
+@Index('idx_opw_so_closed_pos_load_po', ['loadId', 'poNumber'])
+export class OpwSoClosedPo {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
+  id: string;
+
+  @Column({ name: 'load_id', type: 'int' })
+  loadId: number;
+
+  @Column({ name: 'po_number', type: 'varchar', length: 255 })
+  poNumber: string;
+
+  @Column({ name: 'facility_code', type: 'varchar', length: 100, collation: 'utf8mb4_bin', nullable: true })
+  facilityCode: string | null;
+
+  @Column({ name: 'sale_order_code', type: 'varchar', length: 100 })
+  saleOrderCode: string;
+
+  /** COMPLETE / CANCELLED. */
+  @Column({ name: 'status', type: 'varchar', length: 30 })
+  status: string;
+}
+
+/** An open Uniware purchase order line of a mother warehouse (stock coming in, with its delivery date). */
+@Entity({ name: TABLES.OPW_PURCHASE_LINES })
+@Index('idx_opw_purchase_lines_load', ['loadId', 'facilityCode', 'skuCode'])
+export class OpwPurchaseLine {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
+  id: string;
+
+  @Column({ name: 'load_id', type: 'int' })
+  loadId: number;
+
+  @Column({ name: 'facility_code', type: 'varchar', length: 100, collation: 'utf8mb4_bin' })
+  facilityCode: string;
+
+  @Column({ name: 'sku_code', type: 'varchar', length: 100 })
+  skuCode: string;
+
+  @Column({ name: 'po_code', type: 'varchar', length: 100 })
+  poCode: string;
+
+  /** Uniware's delivery date (null = none given). */
+  @Column({ name: 'delivery_date', type: 'date', nullable: true })
+  deliveryDate: string | null;
+
+  @Column({ name: 'pending_qty', type: 'int' })
+  pendingQty: number;
+
+  @Column({ name: 'status', type: 'varchar', length: 30 })
+  status: string;
+}
+
+/** One engine run (step 4): on which stock load, when, outcome, summary (the Recommendations card). */
+@Entity({ name: TABLES.OPW_ENGINE_RUNS })
+@Index('idx_opw_engine_runs_status', ['status', 'id'])
+export class OpwEngineRun {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  @Column({ name: 'load_id', type: 'int', nullable: true })
+  loadId: number | null;
+
+  /** The stock's day (IST). */
+  @Column({ name: 'data_day', type: 'date', nullable: true })
+  dataDay: string | null;
+
+  /** The day the run worked from (IST): timelines start here. */
+  @Column({ name: 'run_day', type: 'date' })
+  runDay: string;
+
+  /** running | done | failed (OPW_ENGINE.STATUS). */
+  @Column({ name: 'status', type: 'varchar', length: 20 })
+  status: string;
+
+  /** button | after_stock | script (OPW_ENGINE.TRIGGER). */
+  @Column({ name: 'trigger_source', type: 'varchar', length: 20 })
+  triggerSource: string;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  /** Counts by tag, loss, what we can send, missing rules (the card). */
+  @Column({ name: 'summary', type: 'json', nullable: true })
+  summary: Record<string, unknown> | null;
+
+  @Column({ name: 'error', type: 'varchar', length: 1000, nullable: true })
+  error: string | null;
+
+  @Column({ name: 'started_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  startedAt: Date;
+
+  @Column({ name: 'finished_at', type: 'datetime', precision: 6, nullable: true })
+  finishedAt: Date | null;
+}
+
+/** The engine's answer for one open PO in a run: tag, recommendation, numbers; detail = lines, timeline, options. */
+@Entity({ name: TABLES.OPW_ENGINE_POS })
+@Index('idx_opw_engine_pos_run_po', ['runId', 'poUid'])
+export class OpwEnginePo {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
+  id: string;
+
+  @Column({ name: 'run_id', type: 'int' })
+  runId: number;
+
+  /** master_purchase_orders.uid (no foreign key: results are kept as they were). */
+  @Column({ name: 'po_uid', type: 'int' })
+  poUid: number;
+
+  @Column({ name: 'po_number', type: 'varchar', length: 255 })
+  poNumber: string;
+
+  @Column({ name: 'facility_code', type: 'varchar', length: 100, collation: 'utf8mb4_bin', nullable: true })
+  facilityCode: string | null;
+
+  /** OPW_ENGINE.TAG. */
+  @Column({ name: 'tag', type: 'varchar', length: 20 })
+  tag: string;
+
+  /** OPW_ENGINE.OPTION recommended (null = nothing to do). */
+  @Column({ name: 'recommended', type: 'varchar', length: 30, nullable: true })
+  recommended: string | null;
+
+  /** Day the recommended plan dispatches (IST). */
+  @Column({ name: 'dispatch_day', type: 'date', nullable: true })
+  dispatchDay: string | null;
+
+  @Column({ name: 'mode', type: 'varchar', length: 10, nullable: true })
+  mode: string | null;
+
+  @Column({ name: 'remaining_units', type: 'int', default: 0 })
+  remainingUnits: number;
+
+  @Column({ name: 'remaining_value', type: 'decimal', precision: 14, scale: 2, default: 0 })
+  remainingValue: string;
+
+  /** Units / value the recommended plan sends. */
+  @Column({ name: 'send_units', type: 'int', default: 0 })
+  sendUnits: number;
+
+  @Column({ name: 'send_value', type: 'decimal', precision: 14, scale: 2, default: 0 })
+  sendValue: string;
+
+  /** Value lost with the recommended plan (Rs). */
+  @Column({ name: 'loss_value', type: 'decimal', precision: 14, scale: 2, default: 0 })
+  lossValue: string;
+
+  @Column({ name: 'detail', type: 'json', nullable: true })
+  detail: Record<string, unknown> | null;
 }
