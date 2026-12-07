@@ -138,6 +138,7 @@ export const OPW_ROUTES = {
   FINAL_ACCURACY: '/final-actions/accuracy',
   CAPACITY: '/capacity',
   CAPACITY_POS: '/capacity/pos',
+  PACKAGES_PO: '/packages/pos/:uid',
 } as const;
 
 /**
@@ -399,7 +400,8 @@ export const OPW_FINAL = {
  */
 export const OPW_CAPACITY = {
   DAYS: 7,
-  COL: { LATER: 'later', NO_CLARITY: 'no_clarity', ALLOCATED: 'allocated', PUTAWAY: 'putaway' },
+  /** allocated = picking in Uniware (not packed yet); packed = packed, not RTS (step 9, from the Uniware sync). */
+  COL: { LATER: 'later', NO_CLARITY: 'no_clarity', ALLOCATED: 'allocated', PACKED: 'packed', PUTAWAY: 'putaway' },
   STATUS: { PLANNED: 'planned', PARTIAL: 'partial' },
   /** Channels with no group in the channel rules. */
   OTHERS_GROUP: 'Others',
@@ -416,3 +418,33 @@ export const OPW_CAPACITY = {
   /** POs per cell answer. */
   MAX_POS: 500,
 } as const;
+
+/**
+ * Open PO Working step 9 (2026-12-07, user: option A = READ ONLY): packages + picklists are made in Uniware by the
+ * warehouse as today; POST_FG shows Uniware's state. Source: what the PO Uniware sync already stores per PO
+ * (po_uniware_state, every 30 min: sale order status, package code + status, courier, AWB, invoice) + the Uniware daily
+ * file (allocated / in process / complete qty). Never a Uniware call of its own, never a write. A PO the sync sees fully
+ * dispatched / complete counts as done for the engine (its stock goes to the other POs).
+ */
+export const OPW_PACKAGES = {
+  STAGE: {
+    NOT_READ: 'not_read', // no Uniware data yet (daily file nor sync)
+    NOT_PICKLISTED: 'not_picklisted', // nothing allocated
+    PICKLIST_PART: 'picklist_part', // part allocated / in process
+    PICKLISTED: 'picklisted', // all that is left is allocated / in process
+    PACKED: 'packed', // every live package packed or further
+    RTS: 'rts', // every live package ready to ship
+    DISPATCHED: 'dispatched', // every package dispatched / the sale order complete
+    CANCELLED: 'cancelled_in_uniware', // the sale order is cancelled in Uniware
+  },
+  /** Sale order statuses that mean "sent" (with fully_dispatched): the engine counts the PO as done. */
+  SO_DONE: ['COMPLETE'] as readonly string[],
+  SO_CANCELLED: 'CANCELLED',
+  /** Package statuses left out (not a live package). */
+  DEAD_PACKAGES: ['CANCELLED'] as readonly string[],
+  /** The sync's packages text is cut at this length (some packages may be missing then). */
+  TEXT_MAX: 255,
+  /** The engine's reason on a PO the sync sees dispatched. */
+  DONE_REASON: 'Uniware shows it dispatched (Uniware sync): nothing left to send',
+} as const;
+export type OpwPackStage = (typeof OPW_PACKAGES.STAGE)[keyof typeof OPW_PACKAGES.STAGE];

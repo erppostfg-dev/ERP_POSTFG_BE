@@ -1,4 +1,4 @@
-import { OPW_ENGINE, OPW_FINAL, OPW_OPEN, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
+import { OPW_ENGINE, OPW_FINAL, OPW_OPEN, OPW_PACKAGES, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
 import { addDays, daysBetween } from './opw-open-pos';
 
 /*
@@ -36,6 +36,8 @@ export interface EnginePoIn {
   lines: EngineLineIn[];
   /** Step 7: the planner's current final action (opw_final_actions); cancel_short = keeps only its shelf stock. */
   finalAction?: string | null;
+  /** Step 9: the PO Uniware sync sees it fully dispatched / complete (its lines come in with nothing left). */
+  uniwareSent?: boolean;
 }
 /** Free usable stock of one warehouse x SKU now. */
 export interface Pool { fresh: number; aged: number }
@@ -265,7 +267,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     });
     if (!po.warehouse || !po.isMother || !mothers.has(po.warehouse)) { results.push(base(T.NOT_MOTHER, ['The PO\'s warehouse is not a mother warehouse: B2B POs go from the mother warehouses only'])); continue; }
     if (remainingUnits <= 0) {
-      results.push(base(T.DONE, [po.closedInUniware ? 'Uniware shows its sale order as complete / cancelled' : 'Nothing left to send: Uniware has everything allocated / in process / complete']));
+      results.push(base(T.DONE, [po.uniwareSent ? OPW_PACKAGES.DONE_REASON : po.closedInUniware ? 'Uniware shows its sale order as complete / cancelled' : 'Nothing left to send: Uniware has everything allocated / in process / complete']));
       continue;
     }
     const buffer = rules?.bufferDays ?? 0;

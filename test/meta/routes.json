@@ -145,6 +145,7 @@
   "GET /po-working/masters/:type/:id/history",
   "GET /po-working/open-pos",
   "GET /po-working/options",
+  "GET /po-working/packages/pos/:uid",
   "GET /po-working/settings",
   "GET /po-working/settings/history",
   "GET /po-working/sku-short",
