@@ -136,6 +136,8 @@ export const OPW_ROUTES = {
   FINAL_ACCEPT: '/final-actions/accept',
   FINAL_PO: '/final-actions/pos/:uid',
   FINAL_ACCURACY: '/final-actions/accuracy',
+  CAPACITY: '/capacity',
+  CAPACITY_POS: '/capacity/pos',
 } as const;
 
 /**
@@ -384,4 +386,33 @@ export const OPW_FINAL = {
   ENGINE_NOTE: {
     CANCEL_SHORT: 'Final action Cancel short qty: only the stock on the shelf now is kept for it; coming / transfer stock goes to the other POs',
   },
+} as const;
+
+/**
+ * Open PO Working step 8 (2026-12-07): table capacity = units to pack per channel group per day for one mother warehouse
+ * (or all), from the engine's newest good run (same numbers as the PO level). READ ONLY. Column = the PO's pack day
+ * (the engine's: dispatch day - buffer, moved later when the tables are full); overdue -> today; beyond the 7 days ->
+ * Later; no plan (no recommendation / no deadline) -> No clarity. Capacity = packing tables x units per table per day
+ * (Masters & settings > Warehouses); not set = no utilisation. Extra columns: units already allocated / in process in
+ * Uniware (not dispatched) and putaway pending (daily stock). Internal-transfer picklist + per-day capacity changes =
+ * later (user 2026-12-07).
+ */
+export const OPW_CAPACITY = {
+  DAYS: 7,
+  COL: { LATER: 'later', NO_CLARITY: 'no_clarity', ALLOCATED: 'allocated', PUTAWAY: 'putaway' },
+  STATUS: { PLANNED: 'planned', PARTIAL: 'partial' },
+  /** Channels with no group in the channel rules. */
+  OTHERS_GROUP: 'Others',
+  /** The row of the putaway pending column (stock, not a channel). */
+  PUTAWAY_GROUP: 'Stock putaway',
+  /** 'all' (or empty) = every mother warehouse added together. */
+  ALL: 'all',
+  /** Tags not packed here (not a mother warehouse); done POs only count in the allocated column. */
+  SKIP_TAGS: ['not_mother'] as readonly string[],
+  DONE_TAG: 'done',
+  /** Utilisation colours on the screen (%): amber from WARN, red above FULL. */
+  WARN_PCT: 80,
+  FULL_PCT: 100,
+  /** POs per cell answer. */
+  MAX_POS: 500,
 } as const;

@@ -135,6 +135,8 @@
   "GET /po-verify",
   "GET /po-verify/:uploadId",
   "GET /po-verify/settings",
+  "GET /po-working/capacity",
+  "GET /po-working/capacity/pos",
   "GET /po-working/engine/pos/:uid",
   "GET /po-working/engine/status",
   "GET /po-working/final-actions/accuracy",
