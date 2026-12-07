@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
-  ERROR_CODES, errorMessage, FK_ONLY_CHANNEL_IDS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_PINCODE_RE, OPW_PO_TYPES,
+  ERROR_CODES, errorMessage, FK_ONLY_CHANNEL_IDS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_PINCODE_RE, OPW_PO_TYPES, OPW_STOCK,
   OpwMaster, TABLES,
 } from '../../constants';
 import { OpwChangeLog } from '../../entities';
@@ -30,7 +30,8 @@ interface Field {
   label: string;
   /** ref = a name in another master (rate city), checked against it (any case) and saved as spelt there. */
   /** yesNo = Yes / No (also true / false, 1 / 0), saved as 1 / 0. */
-  kind: 'int' | 'oneOf' | 'text' | 'ref' | 'yesNo';
+  /** date = a day (yyyy-mm-dd, dd-mm-yyyy or dd/mm/yyyy, or an Excel day number), saved as yyyy-mm-dd. */
+  kind: 'int' | 'oneOf' | 'text' | 'ref' | 'yesNo' | 'date';
   range?: { min: number; max: number };
   allowed?: readonly string[];
   max?: number;
@@ -63,7 +64,19 @@ interface Spec {
 }
 
 const one = async <T>(m: EntityManager, sql: string, params: unknown[]): Promise<T | undefined> => (await m.query<T[]>(sql, params))[0];
-const str = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
+const str = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v)
+  : v instanceof Date ? v.toISOString().slice(0, 10) : '');
+/** A day as yyyy-mm-dd, or null when it is not a real day. */
+const dayOf = (s: string): string | null => {
+  let y: number, mo: number, d: number;
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+  if (m) [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  else if ((m = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(s))) [y, mo, d] = [Number(m[3]), Number(m[2]), Number(m[1])];
+  else if (/^\d{5}$/.test(s)) return new Date(Date.UTC(1899, 11, 30) + Number(s) * 86_400_000).toISOString().slice(0, 10); // Excel day number
+  else return null;
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d ? t.toISOString().slice(0, 10) : null;
+};
 const problem = (field: string, code: keyof typeof ERROR_CODES, ...args: unknown[]): Problem =>
   ({ field, code, message: (errorMessage as (c: string, ...a: unknown[]) => string)(ERROR_CODES[code], ...args) });
 const fail = (problems: Problem[]) => { if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems); };
@@ -90,6 +103,14 @@ const FACILITY_KEY: KeyPart = { key: 'facilityId', fileKey: 'warehouse', label: 
 const TAT = OPW_LIMITS.TAT_DAYS;
 const days = (label: string, col: string): Field => ({ col, label, kind: 'int', range: TAT });
 const RATE_CITY_FIELD: Field = { col: 'rate_city', label: 'Rate city', kind: 'ref', ref: rateCityByName, required: true };
+/** Step 5: a MOTHER warehouse by its code (exact case), same rule as the daily stock. */
+const motherByCode = (m: EntityManager, v: string) => one<{ id: number }>(m,
+  `SELECT id FROM ${TABLES.MASTER_FACILITIES} WHERE BINARY code = ? AND intransit_type = ? AND parent_facility_id IS NULL AND is_active = 1`, [v, OPW_STOCK.MOTHER_TYPE]).then((r) => r?.id ?? null);
+const MOTHER_KEY: KeyPart = { key: 'warehouse', fileKey: 'warehouse', label: 'Mother warehouse', col: 'facility_id', resolve: (m, v) => motherByCode(m, v) };
+const SKU_CODE_KEY: KeyPart = { key: 'pepCode', fileKey: 'pepCode', label: 'PEP code', col: 'sku_id', resolve: (m, v) => skuByCode(m, v) };
+const WH_SKU_KEY = (t: string) => (m: EntityManager, id: string) => one<{ k: string }>(m,
+  `SELECT CONCAT(f.code, ' / ', s.pep_code) k FROM \`${t}\` x JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = x.facility_id JOIN ${TABLES.MASTER_SKUS} s ON s.id = x.sku_id WHERE x.id = ?`, [id])
+  .then((r) => r?.k ?? id);
 const RATE_CITY_KEY: KeyPart = { key: 'rateCity', fileKey: 'rateCity', label: 'Rate city', col: 'rate_city', resolve: rateCityByName };
 
 export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
@@ -184,6 +205,30 @@ export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
          FROM ${TABLES.OPW_SKU_PACKS} p JOIN ${TABLES.MASTER_SKUS} s ON s.id = p.sku_id ORDER BY s.pep_code`),
     rowKey: (m, id) => one<{ k: string }>(m, `SELECT s.pep_code k FROM ${TABLES.OPW_SKU_PACKS} p JOIN ${TABLES.MASTER_SKUS} s ON s.id = p.sku_id WHERE p.id = ?`, [id]).then((r) => r?.k ?? id),
   },
+  // step 5 (2026-12-07): one entry per mother warehouse x SKU (the latest promise); a passed date is not counted by the engine
+  [OPW_MASTER.VIRTUAL_STOCK]: {
+    table: TABLES.OPW_VIRTUAL_STOCK, label: 'virtual stock', keys: [MOTHER_KEY, SKU_CODE_KEY],
+    fields: {
+      qty: { col: 'qty', label: 'Units', kind: 'int', range: OPW_LIMITS.VIRTUAL_QTY, required: true },
+      receivedBy: { col: 'received_by', label: 'Received by', kind: 'date', required: true },
+      note: { col: 'note', label: 'Note', kind: 'text', max: OPW_LIMITS.NOTE_MAX },
+    },
+    list: (m) => m.query(
+      `SELECT v.id, f.code warehouse, s.pep_code pepCode, s.product_name productName, v.qty, DATE_FORMAT(v.received_by, '%Y-%m-%d') receivedBy, v.note,
+              v.is_active isActive, v.updated_at updatedAt
+         FROM ${TABLES.OPW_VIRTUAL_STOCK} v JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = v.facility_id JOIN ${TABLES.MASTER_SKUS} s ON s.id = v.sku_id
+        ORDER BY v.is_active DESC, v.received_by, f.code, s.pep_code`),
+    rowKey: WH_SKU_KEY(TABLES.OPW_VIRTUAL_STOCK),
+  },
+  [OPW_MASTER.SKU_REMARK]: {
+    table: TABLES.OPW_SKU_REMARKS, label: 'SKU remark', keys: [MOTHER_KEY, SKU_CODE_KEY],
+    fields: { remark: { col: 'remark', label: 'Remark', kind: 'text', max: OPW_LIMITS.NOTE_MAX } },
+    list: (m) => m.query(
+      `SELECT r.id, f.code warehouse, s.pep_code pepCode, s.product_name productName, r.remark, r.is_active isActive, r.updated_at updatedAt
+         FROM ${TABLES.OPW_SKU_REMARKS} r JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = r.facility_id JOIN ${TABLES.MASTER_SKUS} s ON s.id = r.sku_id
+        ORDER BY f.code, s.pep_code`),
+    rowKey: WH_SKU_KEY(TABLES.OPW_SKU_REMARKS),
+  },
 };
 
 const MASTERS = Object.keys(SPECS);
@@ -206,6 +251,7 @@ const parse = (f: Field, key: string, raw: unknown, problems: Problem[]): Value 
     if (!Number.isInteger(n) || n < r.min || n > r.max) return void problems.push(problem(key, 'FIELD_NOT_INT_RANGE', f.label, r.min, r.max));
     return n;
   }
+  if (f.kind === 'date') return dayOf(s) ?? void problems.push(problem(key, 'FIELD_NOT_DATE', f.label));
   if (f.kind === 'yesNo') {
     const v = s.toLowerCase();
     if (['yes', 'y', 'true', '1'].includes(v)) return 1;

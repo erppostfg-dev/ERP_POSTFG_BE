@@ -7,8 +7,8 @@ import { addDays, daysBetween } from './opw-open-pos';
  *   1. what is still to send per SKU (Uniware's open sale order: unallocated + unfulfillable; else the PO's lines),
  *   2. stock is shared in the agreed order (earliest last-dispatch day -> partial picklist first -> channel priority ->
  *      bigger PO value) in three rounds: stock NOW at its warehouse (free = on shelf - blocked; B2B only fresh stock,
- *      others aged first), then stock COMING in time (Uniware purchase orders by delivery date, putaway pending; + the
- *      warehouse's putaway days), then a TRANSFER from another mother warehouse when it still arrives in time and the
+ *      others aged first), then stock COMING in time (Uniware purchase orders by delivery date, putaway pending, the
+ *      planners' virtual stock by its received-by date (step 5); + the warehouse's putaway days), then a TRANSFER from another mother warehouse when it still arrives in time and the
  *      unit is worth more than the recall cost,
  *   3. a PO that cannot reach its channel's minimum fill % (100 % when the channel takes no partial) by its date is lost
  *      anyway: it gets NOTHING and its stock goes to the next POs (repeated until nothing changes); then each such PO is
@@ -35,7 +35,7 @@ export interface EnginePoIn {
 /** Free usable stock of one warehouse x SKU now. */
 export interface Pool { fresh: number; aged: number }
 /** Stock coming to a warehouse x SKU (day = when it can be picked, putaway days included). */
-export interface Incoming { day: string; qty: number; what: 'purchase' | 'putaway'; ref: string | null }
+export interface Incoming { day: string; qty: number; what: 'purchase' | 'putaway' | 'virtual'; ref: string | null }
 export interface WhRules { bufferDays: number | null; putawayDays: number | null; capacity: number | null }
 export interface EngineIn {
   today: string;
@@ -284,7 +284,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     let cu = nowUnits, cv = nowValue;
     for (const d of days) {
       const what = new Set<string>();
-      lines.forEach((l, i) => { for (const c of l.coming) if (eff(c.day) === d) { cu += c.qty; cv += c.qty * price(i); what.add(c.what === 'purchase' ? `purchase ${c.ref ?? ''}`.trim() : 'putaway'); } });
+      lines.forEach((l, i) => { for (const c of l.coming) if (eff(c.day) === d) { cu += c.qty; cv += c.qty * price(i); what.add(c.what === 'purchase' ? `purchase ${c.ref ?? ''}`.trim() : c.what === 'virtual' ? `virtual stock${c.ref ? ` (${c.ref})` : ''}` : 'putaway'); } });
       timeline.push({ day: d, units: cu, value: r2(cv), loss: r2(lossOf(po, cu, cv)), note: `Coming in: ${[...what].join(', ')}` });
     }
     const moved = lines.reduce((s, l) => s + l.transfers.reduce((x, t) => x + t.qty, 0), 0);

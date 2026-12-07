@@ -618,3 +618,81 @@ export class OpwEnginePo {
   @Column({ name: 'detail', type: 'json', nullable: true })
   detail: Record<string, unknown> | null;
 }
+
+/**
+ * Step 5 (2026-12-07): planners' virtual stock = units promised (production, a purchase not in Uniware yet) per MOTHER
+ * warehouse x SKU, one entry each (the latest promise). The engine counts it as stock coming on received_by + putaway
+ * days while the date has not passed; switched off, never deleted; every change in opw_change_logs.
+ */
+@Entity({ name: TABLES.OPW_VIRTUAL_STOCK })
+@Index('uq_opw_virtual_stock_wh_sku', ['facilityId', 'skuId'], { unique: true })
+export class OpwVirtualStock {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  @Column({ name: 'facility_id', type: 'int' })
+  facilityId: number;
+
+  @Column({ name: 'sku_id', type: 'bigint' })
+  skuId: string;
+
+  @Column({ name: 'qty', type: 'int' })
+  qty: number;
+
+  @Column({ name: 'received_by', type: 'date' })
+  receivedBy: string;
+
+  @Column({ name: 'note', type: 'varchar', length: 500, nullable: true })
+  note: string | null;
+
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'updated_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)', onUpdate: 'CURRENT_TIMESTAMP(6)' })
+  updatedAt: Date;
+
+  @ManyToOne(() => MasterFacility, { onDelete: 'RESTRICT', onUpdate: 'CASCADE' })
+  @JoinColumn({ name: 'facility_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_virtual_stock_facility' })
+  facility?: MasterFacility;
+
+  @ManyToOne(() => MasterSku, { onDelete: 'RESTRICT', onUpdate: 'CASCADE' })
+  @JoinColumn({ name: 'sku_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_virtual_stock_sku' })
+  sku?: MasterSku;
+}
+
+/** Step 5: planners' remark per MOTHER warehouse x SKU (SKU short tab); history in opw_change_logs. */
+@Entity({ name: TABLES.OPW_SKU_REMARKS })
+@Index('uq_opw_sku_remarks_wh_sku', ['facilityId', 'skuId'], { unique: true })
+export class OpwSkuRemark {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  @Column({ name: 'facility_id', type: 'int' })
+  facilityId: number;
+
+  @Column({ name: 'sku_id', type: 'bigint' })
+  skuId: string;
+
+  @Column({ name: 'remark', type: 'varchar', length: 500, nullable: true })
+  remark: string | null;
+
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'updated_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)', onUpdate: 'CURRENT_TIMESTAMP(6)' })
+  updatedAt: Date;
+
+  @ManyToOne(() => MasterFacility, { onDelete: 'RESTRICT', onUpdate: 'CASCADE' })
+  @JoinColumn({ name: 'facility_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_sku_remarks_facility' })
+  facility?: MasterFacility;
+
+  @ManyToOne(() => MasterSku, { onDelete: 'RESTRICT', onUpdate: 'CASCADE' })
+  @JoinColumn({ name: 'sku_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_sku_remarks_sku' })
+  sku?: MasterSku;
+}

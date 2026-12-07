@@ -26,6 +26,10 @@ export const OPW_MASTER = {
   PINCODE: 'pincodes',
   CITY: 'cities',
   SKU_PACK: 'sku-packs',
+  /** Step 5 (2026-12-07): planners' virtual stock (promised, not in Uniware yet) per mother warehouse x SKU. */
+  VIRTUAL_STOCK: 'virtual-stock',
+  /** Step 5: planners' remark per mother warehouse x SKU on the SKU short tab. */
+  SKU_REMARK: 'sku-remarks',
   /** The settings (one app_state value): history only. */
   SETTINGS: 'settings',
 } as const;
@@ -45,6 +49,10 @@ export const OPW_LIMITS = {
   TABLES: { min: 0, max: 500 },
   UNITS_PER_TABLE: { min: 1, max: 100_000 },
   CASE_PACK: { min: 1, max: 100_000 },
+  /** Virtual stock units per entry. */
+  VIRTUAL_QTY: { min: 1, max: 10_000_000 },
+  /** Note on a virtual stock entry / an SKU remark. */
+  NOTE_MAX: 500,
   CITY_MAX: 100,
   RATE_CITY_MAX: 50,
   GROUP_MAX: 50,
@@ -108,6 +116,8 @@ export const OPW_ROUTES = {
   ENGINE_STATUS: '/engine/status',
   ENGINE_RUN: '/engine/run',
   ENGINE_PO: '/engine/pos/:uid',
+  SKU_SHORT: '/sku-short',
+  SKU_SHORT_POS: '/sku-short/pos',
 } as const;
 
 /**
@@ -281,9 +291,33 @@ export const OPW_ENGINE = {
   /** Runs (and their PO rows) older than this are removed at the next run (user 2026-12-07: kept 30 days). */
   KEEP_DAYS: 30,
   STATUS: { RUNNING: 'running', DONE: 'done', FAILED: 'failed' },
-  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script' },
+  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock' },
   /** PO rows written per INSERT. */
   INSERT_CHUNK: 500,
 } as const;
 export type OpwTag = (typeof OPW_ENGINE.TAG)[keyof typeof OPW_ENGINE.TAG];
 export type OpwOption = (typeof OPW_ENGINE.OPTION)[keyof typeof OPW_ENGINE.OPTION];
+
+/**
+ * Open PO Working step 5 (2026-12-07): SKU short = per mother warehouse x SKU, from the engine's newest good run (same
+ * numbers as the PO level). Windows by the PO's last dispatch day: this week = up to today + 6, next week = today + 7 to
+ * + 13 (rolling, as the design). A row = an SKU whose shelf stock does not cover what the POs in the window still need.
+ */
+export const OPW_SKU_SHORT = {
+  WINDOW: { ALL: 'all', WEEK: 'week', NEXT: 'next' },
+  WEEK_DAYS: 7,
+  /** Tags whose POs need nothing more from the warehouse (not counted). */
+  SKIP_TAGS: ['done', 'not_mother'],
+  /** Impacted POs per answer (the drawer). */
+  MAX_POS: 500,
+  ACTION: {
+    COVERED_SHELF: 'Covered by stock on the shelf',
+    COVERED_COMING: (what: string) => `Covered: wait for ${what}`,
+    COVERED_TRANSFER: (n: number, from: string) => `Transfer ${n.toLocaleString('en-IN')} from ${from}`,
+    COVERED_VIRTUAL: (day: string) => `Covered by virtual stock (received by ${day}): confirm it comes`,
+    OVERDUE: (codes: string, n: number) => `Purchase ${codes} is late (${n.toLocaleString('en-IN')} units): chase it`,
+    VIRTUAL_PASSED: 'Virtual stock date has passed: update the date or switch it off',
+    SHORT: (n: number) => `Short ${n.toLocaleString('en-IN')} units: raise production / add virtual stock, or cut the POs`,
+  },
+} as const;
+export type OpwSkuWindow = (typeof OPW_SKU_SHORT.WINDOW)[keyof typeof OPW_SKU_SHORT.WINDOW];
