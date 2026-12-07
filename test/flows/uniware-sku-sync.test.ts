@@ -140,7 +140,7 @@ describe('Uniware SKU sync', () => {
     expect(await count('uniware_sku_sync_runs')).toBe(0);
   });
 
-  it('apply on a database other than the target only where UNIWARE_SKU_SYNC_APPLY_DB names it (Release B: dev); the nightly run stays off there', async () => {
+  it('apply on a database other than the target only where UNIWARE_SKU_SYNC_APPLY_DB names it (Release B: dev), nightly included', async () => {
     const env2 = env.pepimsSync as { targetDb: string };
     const target = env2.targetDb;
     env2.targetDb = 'mcaff_postfg_prod'; // this test database is now "dev", not the target
@@ -158,8 +158,12 @@ describe('Uniware SKU sync', () => {
       const r = await startUniwareSkuSync({ by: 'test', mode: 'apply', fetcher, wait: true });
       expect(r.state).toBe('done');
       expect(await one("SELECT mode, status FROM uniware_sku_sync_runs")).toEqual({ mode: 'apply', status: 'succeeded' });
-      // the nightly run is tied to the target database only
-      expect(await runUniwareSkuNightlyIfDue(new Date('2026-12-03T02:30:00Z'), fetcher)).toBeNull();
+      // the nightly run also runs on the apply database (owner, 2026-12-07: dev kept in step) ...
+      expect(await runUniwareSkuNightlyIfDue(new Date('2026-12-03T02:30:00Z'), fetcher)).not.toBeNull();
+      expect(await one("SELECT triggered_by FROM uniware_sku_sync_runs ORDER BY id DESC LIMIT 1")).toEqual({ triggered_by: 'nightly' });
+      // ... but not on a database that is neither the target nor the apply database
+      Object.assign(env.uniwareSkuSync, { applyDb: 'mcaff_postfg_other' });
+      expect(await runUniwareSkuNightlyIfDue(new Date('2026-12-04T02:30:00Z'), fetcher)).toBeNull();
     } finally {
       env2.targetDb = target;
     }
