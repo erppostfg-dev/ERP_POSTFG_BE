@@ -1,4 +1,4 @@
-import { Request, Router } from 'express';
+import { NextFunction, Request, Response, Router } from 'express';
 import {
   ACCESS_LEVEL,
   LIVE,
@@ -10,6 +10,7 @@ import {
   PAGE,
   PO_GROUPS,
   PoGroup,
+  PO_OVERVIEW_EXPORT,
   PO_OVERVIEW_LIST,
   PO_OVERVIEW_QUERY,
   PO_OVERVIEW_ROUTES,
@@ -26,6 +27,7 @@ import { accessFor } from '../modules/po-overview/po-overview.access';
 import { editOptions, FieldChanges, saveShipment, shipmentHistory } from '../modules/po-overview/po-overview.edit';
 import { changesSince, lastLogId, onShipmentChange, ShipmentChange, startLive } from '../modules/po-overview/po-overview.live';
 import { getColumns, getFilterOptions, getShipment, hiddenFields, listLines, listShipments } from '../modules/po-overview/po-overview.service';
+import { checkExport, ExportColumn, ExportFormat, ExportKind, writeExport } from '../modules/po-overview/po-overview.export';
 import { appError } from '../utils/AppError';
 import { cached } from '../modules/cache/cache.service';
 import { CACHE_NS } from '../constants/cache';
@@ -50,6 +52,9 @@ import { logError } from '../utils/classify-error';
  *   GET   /po-overview/events                  Server-Sent Events: `shipment` { uid, logId, action, fields, by } after
  *                                              every change, `ping` every LIVE.HEARTBEAT_MS; Last-Event-ID replays.
  *   GET   /po-overview/changes?after=<logId>   the same changes as a plain answer, for screens whose SSE is down.
+ *   GET   /po-overview/shipments/export        every row of the filtered list as a file (2026-12-07): the list's filters +
+ *   GET   /po-overview/lines/export            format=csv|xlsx, col=field|kind|Label (repeated, in order), name; check=1 =
+ *                                              { rows } only (and the 409 / 400 checks) before the real download.
  */
 
 const router = Router();
@@ -181,6 +186,59 @@ router.get(PO_OVERVIEW_ROUTES.SHIPMENTS, ...viewer, async (req, res, next) => {
     next(err);
   }
 });
+
+/** The download's own parameters (2026-12-07): format, columns, file name, check. */
+const parseExport = (req: Request, kind: ExportKind): { format: ExportFormat; columns: ExportColumn[]; name: string; check: boolean } => {
+  const E = PO_OVERVIEW_EXPORT;
+  const problems: Problem[] = [];
+  const one = (name: string) => { const v = req.query[name]; const s = Array.isArray(v) ? v[0] : v; return typeof s === 'string' ? s.trim() : ''; };
+  const format = (one(Q.FORMAT) || 'csv').toLowerCase();
+  if (!E.FORMATS.includes(format)) problems.push({ field: Q.FORMAT, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: errorMessage(ERROR_CODES.FIELD_NOT_ONE_OF, Q.FORMAT, E.FORMATS.join(', ')) });
+  const name = one(Q.NAME) || E.DEFAULT_NAME[kind];
+  if (!E.NAME_PATTERN.test(name)) problems.push({ field: Q.NAME, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: errorMessage(ERROR_CODES.FIELD_NOT_ONE_OF, Q.NAME, 'letters, digits, _ or -, up to 60') });
+  const raw = req.query[Q.COL];
+  const cols = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).filter((x): x is string => typeof x === 'string');
+  const columns: ExportColumn[] = [];
+  const seen = new Set<string>();
+  for (const c of cols) {
+    // "field|kind|Label": the label is the rest (it may hold a |)
+    const [field = '', kind = '', ...rest] = c.split('|');
+    const label = rest.join('|').trim();
+    if (!E.FIELD_PATTERN.test(field) || !E.KINDS.includes(kind) || !label || label.length > E.LABEL_MAX || seen.has(field)) {
+      problems.push({ field: Q.COL, code: ERROR_CODES.EXPORT_NO_COLUMNS, message: errorMessage(ERROR_CODES.EXPORT_NO_COLUMNS, E.MAX_COLS) });
+      break;
+    }
+    seen.add(field);
+    columns.push({ field, label, numeric: E.NUMERIC_KINDS.includes(kind) });
+  }
+  if (!problems.some((x) => x.field === Q.COL) && (!columns.length || columns.length > E.MAX_COLS)) {
+    problems.push({ field: Q.COL, code: ERROR_CODES.EXPORT_NO_COLUMNS, message: errorMessage(ERROR_CODES.EXPORT_NO_COLUMNS, E.MAX_COLS) });
+  }
+  if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+  return { format: format as ExportFormat, columns, name, check: one(Q.CHECK) === '1' };
+};
+
+/** One download route: check=1 answers { rows } (or the refusal); otherwise the file itself, streamed. */
+const exportRoute = (kind: ExportKind) => async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { filters } = parseQuery(req);
+    const { format, columns, name, check } = parseExport(req, kind);
+    const user = req.auth!.user;
+    if (check) {
+      res.json({ data: await checkExport(kind, format, filters, user.id) });
+      return;
+    }
+    const access = await accessFor(user, req.auth!.roles);
+    // the hidden column groups never reach the file (the items have no value for them either)
+    const hidden = hiddenFields(access);
+    await writeExport({ kind, format, filters, columns: columns.filter((c) => !hidden.has(c.field)), name, access, userId: user.id, userEmail: user.email, res, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+};
+
+router.get(PO_OVERVIEW_ROUTES.SHIPMENTS_EXPORT, ...viewer, exportRoute('shipments'));
+router.get(PO_OVERVIEW_ROUTES.LINES_EXPORT, ...viewer, exportRoute('lines'));
 
 router.get(PO_OVERVIEW_ROUTES.LINES, ...viewer, async (req, res, next) => {
   try {

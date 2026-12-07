@@ -401,6 +401,12 @@ export const ERRORS = {
   D2C_INVOICE_NOT_FOUND: define(404, (id: string) => `No invoice ${id} of an internal transfer`),
   D2C_TOO_MANY_INVOICES: define(400, (max: number) => `At most ${max} invoices at a time`),
 
+  // PO Overview download (2026-12-07)
+  EXPORT_RUNNING: define(409, () => 'Your previous download is still being prepared: wait for it to finish, then download again'),
+  EXPORT_BUSY: define(409, (n: number) => `${n} downloads are being prepared right now: please try again in a minute`),
+  EXPORT_TOO_BIG_FOR_EXCEL: define(400, (rows: number, max: number) => `${rows.toLocaleString('en-IN')} rows do not fit in one Excel sheet (at most ${max.toLocaleString('en-IN')}): download CSV instead, or filter the list`),
+  EXPORT_NO_COLUMNS: define(400, (max: number) => `Say which columns to download: 1 to ${max} col values "field|kind|Label"`),
+
   // --- Command-line scripts ---------------------------------------------------------------------------------------
   CLI_USAGE: define(400, (usage: string) => usage),
   CLI_LABEL_ROUTE_NOT_FOUND: define(400, (label: string, routes: string) => `No route for label "${label}". Routes: ${routes}`),
