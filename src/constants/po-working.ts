@@ -83,11 +83,19 @@ export const OPW_DEFAULT_SETTINGS = {
   ftlMinKg: 400,
   /** The engine's daily run (IST, HH:MM). */
   dailyRunTime: '08:00',
+  /** Step 6: which option wins when two lose the same, B2B POs (no PO type = B2B). Allocate always comes first. */
+  tieOrderB2b: 'hold,transfer,appointment_change,cancel_short',
+  /** Step 6: the same for the other PO types (B2C / D2C ...): cancelling the short qty first (the design). */
+  tieOrderB2c: 'cancel_short,hold,transfer,appointment_change',
 } as const;
+/** The settings that are text (the rest are numbers). */
+export const OPW_TEXT_SETTINGS = ['dailyRunTime', 'tieOrderB2b', 'tieOrderB2c'] as const;
+/** Options a tie order lists (each exactly once). */
+export const OPW_TIE_OPTIONS = ['hold', 'transfer', 'appointment_change', 'cancel_short'] as const;
 export type OpwSettings = { -readonly [K in keyof typeof OPW_DEFAULT_SETTINGS]: (typeof OPW_DEFAULT_SETTINGS)[K] extends string ? string : number };
 
 /** Range of each number setting. */
-export const OPW_SETTING_RANGE: Record<Exclude<keyof OpwSettings, 'dailyRunTime'>, { min: number; max: number; int?: boolean }> = {
+export const OPW_SETTING_RANGE: Record<Exclude<keyof OpwSettings, (typeof OPW_TEXT_SETTINGS)[number]>, { min: number; max: number; int?: boolean }> = {
   b2bMinShelfMonths: { min: 0, max: 60, int: true },
   b2cReplenishDays: { min: 0, max: 120, int: true },
   recallCostPerUnit: { min: 0, max: 10_000 },
@@ -276,9 +284,16 @@ export const OPW_ENGINE = {
     NOT_MOTHER: 'not_mother', // the PO's warehouse is not a mother warehouse: not worked here
     NO_DEADLINE: 'no_deadline', // no date to work against
   },
-  /** Options (the recommendation is the feasible one with the lowest loss; on a tie in this order: no waiting first). */
-  OPTION: { SEND_NOW: 'send_now', HOLD: 'hold', TRANSFER: 'transfer', APPOINTMENT: 'appointment_change' },
-  OPTION_TIE: ['send_now', 'hold', 'transfer', 'appointment_change'],
+  /**
+   * Options (step 6, the design's actions): the recommendation is the feasible one with the lowest loss; on a tie
+   * Allocate first, then the PO type's order from the settings (tieOrderB2b / tieOrderB2c). TRANSFER = the design's
+   * "Recall" (stock from another mother warehouse). SEND_NOW only in runs before step 6 (now Allocate / Cancel short).
+   */
+  OPTION: { ALLOCATE: 'allocate', CANCEL_SHORT: 'cancel_short', HOLD: 'hold', TRANSFER: 'transfer', APPOINTMENT: 'appointment_change', SEND_NOW: 'send_now' },
+  /** Names on the screen and in the explanations. */
+  OPTION_LABEL: {
+    allocate: 'Allocate', cancel_short: 'Cancel short qty', hold: 'Hold', transfer: 'Recall', appointment_change: 'Appointment change', send_now: 'Send now',
+  } as Record<string, string>,
   /** What a missing rule is called on the PO (masters to fill). */
   MISSING: {
     PO_TYPE: 'PO type', PRIORITY: 'Priority', MIN_FILL: 'Minimum fill %', PARTIAL: 'Partial dispatch allowed',
@@ -291,7 +306,9 @@ export const OPW_ENGINE = {
   /** Runs (and their PO rows) older than this are removed at the next run (user 2026-12-07: kept 30 days). */
   KEEP_DAYS: 30,
   STATUS: { RUNNING: 'running', DONE: 'done', FAILED: 'failed' },
-  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock' },
+  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings' },
+  /** Step 6: a save to these masters runs the engine again (the rules it plans with); SKU remarks do not change the plan. */
+  RERUN_MASTERS: ['channel-rules', 'warehouses', 'rate-cities', 'lanes', 'pincodes', 'cities', 'virtual-stock'] as readonly string[],
   /** PO rows written per INSERT. */
   INSERT_CHUNK: 500,
 } as const;
@@ -313,11 +330,11 @@ export const OPW_SKU_SHORT = {
   ACTION: {
     COVERED_SHELF: 'Covered by stock on the shelf',
     COVERED_COMING: (what: string) => `Covered: wait for ${what}`,
-    COVERED_TRANSFER: (n: number, from: string) => `Transfer ${n.toLocaleString('en-IN')} from ${from}`,
+    COVERED_TRANSFER: (n: number, from: string) => `Recall ${n.toLocaleString('en-IN')} from ${from}`,
     COVERED_VIRTUAL: (day: string) => `Covered by virtual stock (received by ${day}): confirm it comes`,
     OVERDUE: (codes: string, n: number) => `Purchase ${codes} is late (${n.toLocaleString('en-IN')} units): chase it`,
     VIRTUAL_PASSED: 'Virtual stock date has passed: update the date or switch it off',
-    SHORT: (n: number) => `Short ${n.toLocaleString('en-IN')} units: raise production / add virtual stock, or cut the POs`,
+    SHORT: (n: number) => `Short ${n.toLocaleString('en-IN')} units: raise production / add virtual stock, or cancel the short qty`,
   },
 } as const;
 export type OpwSkuWindow = (typeof OPW_SKU_SHORT.WINDOW)[keyof typeof OPW_SKU_SHORT.WINDOW];

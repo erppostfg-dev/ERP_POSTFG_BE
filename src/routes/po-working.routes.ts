@@ -59,7 +59,11 @@ const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: R
 };
 
 router.get(OPW_ROUTES.SETTINGS, ...viewer, answer(() => getOpwSettings()));
-router.put(OPW_ROUTES.SETTINGS, ...editor, answer((req) => saveOpwSettings(req.body, actor(req))));
+// a changed setting runs the engine again (step 6: tie order, transfer days, recall cost ... are its rules)
+router.put(OPW_ROUTES.SETTINGS, ...editor, answer((req) => saveOpwSettings(req.body, actor(req)).then((r) => {
+  if (r.changed.length) requestEngineRun(OPW_ENGINE.TRIGGER.SETTINGS);
+  return r;
+})));
 router.get(OPW_ROUTES.SETTINGS_HISTORY, ...viewer, answer(() => settingsHistory()));
 router.get(OPW_ROUTES.OPTIONS, ...viewer, answer(() => formOptions()));
 router.get(OPW_ROUTES.STOCK_STATUS, ...viewer, answer(() => stockStatus()));
@@ -72,9 +76,11 @@ router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ 
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
 
-/** A write to the planners' virtual stock: the engine runs again so the plan counts it (step 5). */
+/** A write to a master the engine plans with (virtual stock step 5, rules step 6): the engine runs again, so every tab
+ * shows the new plan without a Refresh (one at a time; a save during a run = one more run after it). */
 const thenRerun = <T>(req: Request, p: Promise<T>): Promise<T> => p.then((r) => {
-  if (req.params.type === OPW_MASTER.VIRTUAL_STOCK) requestEngineRun();
+  const type = req.params.type;
+  if (OPW_ENGINE.RERUN_MASTERS.includes(type)) requestEngineRun(type === OPW_MASTER.VIRTUAL_STOCK ? OPW_ENGINE.TRIGGER.VIRTUAL_STOCK : OPW_ENGINE.TRIGGER.MASTERS);
   return r;
 });
 

@@ -6,7 +6,7 @@ import { log } from '../../utils/logger';
 import { istToday } from '../intransit/input-store';
 import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEngine, WhRules } from './opw-engine';
 import { addDays, listOpenPos, type OpenPoRow } from './opw-open-pos';
-import { readOpwSettings } from './opw-settings.service';
+import { readOpwSettings, tieOrderOf } from './opw-settings.service';
 
 /*
  * Open PO Working step 4 (2026-12-07): runs the engine (opw-engine.ts) on the newest daily stock load and keeps the
@@ -145,7 +145,10 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
       orderedValue: r.orderedValue, partialPick: OPW_ENGINE.PARTIAL_PICK_RE.test(r.pickListNo ?? '') || done, closedInUniware: isClosed, lines,
     };
   });
-  return { input: { today, pos, pools, incoming, warehouses, mothers, settings: { transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit } }, open, overdue };
+  return { input: { today, pos, pools, incoming, warehouses, mothers, settings: {
+    transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit,
+    tieB2b: tieOrderOf(settings.tieOrderB2b) ?? undefined, tieB2c: tieOrderOf(settings.tieOrderB2c) ?? undefined,
+  } }, open, overdue };
 };
 
 const summaryOf = (pos: EnginePoOut[], capacity: Record<string, unknown>, overdue: { units: number; lines: number }) => {
@@ -199,7 +202,7 @@ export const runEngineNow = async (opts: { trigger: string; by?: { id: number | 
         await qr.query(`INSERT INTO ${TABLES.OPW_ENGINE_POS} (${cols.join(', ')}) VALUES ${part.map(() => one).join(', ')}`, part.flatMap((p) => [
           id, p.uid, p.poNumber.slice(0, 255), p.warehouse?.slice(0, 100) ?? null, p.tag, p.recommended, p.dispatchDay, p.mode, p.remainingUnits, p.remainingValue,
           p.sendUnits, p.sendValue, p.lossValue,
-          JSON.stringify({ lastDispatch: p.lastDispatch, packDay: p.packDay, fillPct: p.fillPct, missing: p.missing, reasons: p.reasons, capacityShort: p.capacityShort, rescued: p.rescued,
+          JSON.stringify({ lastDispatch: p.lastDispatch, packDay: p.packDay, fillPct: p.fillPct, missing: p.missing, reasons: p.reasons, capacityShort: p.capacityShort, rescued: p.rescued, decision: p.decision,
             lines: p.lines, timeline: p.timeline, options: p.options }),
         ]));
       }
@@ -244,7 +247,7 @@ export const requestEngineRun = (trigger: string = OPW_ENGINE.TRIGGER.VIRTUAL_ST
     .catch((e: unknown) => {
       const code = (e as { code?: string }).code;
       if (code === ERROR_CODES.OPW_ENGINE_BUSY) { again = true; return; }
-      if (code !== ERROR_CODES.OPW_ENGINE_NO_STOCK) log.warn(LOG_SOURCE.APP, `${LOG} run after a virtual stock change failed (Run now tries again)`, { error: e instanceof Error ? e.message : String(e) });
+      if (code !== ERROR_CODES.OPW_ENGINE_NO_STOCK) log.warn(LOG_SOURCE.APP, `${LOG} run after a change (${trigger}) failed (Run now tries again)`, { error: e instanceof Error ? e.message : String(e) });
     })
     .finally(() => { if (again && !running) { again = false; requestEngineRun(trigger); } });
 };

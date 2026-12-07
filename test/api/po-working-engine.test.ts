@@ -36,7 +36,7 @@ const byUid = (out: ReturnType<typeof runEngine>) => Object.fromEntries(out.pos.
 describe('engine (pure)', () => {
   it('stock now in date order: the earlier PO is ready, the later one gets the rest', () => {
     const r = byUid(runEngine(input([po(2, [['A', 300, 100]], { deadline: at(12) }), po(1, [['A', 400, 100]], { deadline: at(8) })])));
-    expect(r[1]).toMatchObject({ tag: 'ready', recommended: 'send_now', sendUnits: 400, lossValue: 0 });
+    expect(r[1]).toMatchObject({ tag: 'ready', recommended: 'allocate', sendUnits: 400, lossValue: 0 });
     expect(r[2].lines[0]).toMatchObject({ now: 100 }); // 500 - 400
   });
 
@@ -45,7 +45,7 @@ describe('engine (pure)', () => {
       incoming: new Map([['GGN\u0001A', [{ day: at(3), qty: 150, what: 'purchase' as const, ref: 'PO-X' }]]]),
     })));
     expect(r[1]).toMatchObject({ tag: 'hold', recommended: 'hold', sendUnits: 600, lossValue: 0 });
-    expect(r[1].options.find((o) => o.option === 'send_now')).toMatchObject({ units: 500, loss: 10000 });
+    expect(r[1].options.find((o) => o.option === 'cancel_short')).toMatchObject({ units: 500, loss: 10000, whyNot: 'Loses Rs 10,000 more than Hold 3 days' });
   });
 
   it('a PO below its channel minimum fill gives its stock away; rescued only when the total loss drops (transfer)', () => {
@@ -63,6 +63,37 @@ describe('engine (pure)', () => {
     // PO3 takes the other 50 MUM units too (loss 15,000 + 50 x 6 = 15,300 beats 20,000 with nothing sent)
     expect(r[3]).toMatchObject({ tag: 'transfer', sendUnits: 50, lossValue: 15300 });
     expect(out.pos.reduce((s, p) => s + p.lossValue, 0)).toBe(15600); // was 30,000 with PO2 dropped
+  });
+
+  it('step 6: Allocate / Cancel short qty, why each option lost, how the loss is worked out, the decision', () => {
+    // GGN 500 now; PO1 needs 600: Allocate impossible, Cancel short sends 500 (loss 10,000); Recall 100 from MUM costs 600
+    const r = byUid(runEngine(input([po(1, [['A', 600, 100]])])));
+    const o = Object.fromEntries(r[1].options.map((x) => [x.option, x]));
+    expect(o.allocate).toMatchObject({ feasible: false, whyNot: 'Only 500 of 600 units are on the shelf' });
+    expect(o.cancel_short).toMatchObject({ feasible: true, units: 500, loss: 10000, basis: 'Value not sent: Rs 60,000 still to send - Rs 50,000 sent = Rs 10,000' });
+    expect(o.transfer).toMatchObject({ feasible: true, units: 600, loss: 600, from: ['MUM'] });
+    expect(o.transfer.basis).toContain('+ 100 units x Rs 6 recall = Rs 600');
+    expect(r[1]).toMatchObject({ recommended: 'transfer', tag: 'transfer' });
+    expect(o.transfer.whyNot).toBeNull();
+    expect(o.cancel_short.whyNot).toBe('Loses Rs 9,400 more than Recall from MUM');
+    expect(r[1].decision).toBe('Recall from MUM: loss Rs 600, the lowest of 2 possible options');
+    // everything on the shelf = Allocate, nothing lost
+    const full = byUid(runEngine(input([po(2, [['A', 100, 100]])])));
+    expect(full[2]).toMatchObject({ recommended: 'allocate', decision: 'Allocate: everything is on the shelf, nothing is lost' });
+  });
+
+  it('step 6: same loss = the PO type\'s tie order from the settings (B2B hold first, B2C cancel short first)', () => {
+    // a free line (Rs 0) comes on day 3: Hold sends 10 more units for the same loss as Cancel short -> the tie order decides
+    const same = (poType: string, settings: Partial<EngineIn['settings']> = {}) => byUid(runEngine(input([po(1, [['A', 600, 100], ['B', 10, 0]], { poType })], {
+      mothers: ['GGN'],
+      incoming: new Map([['GGN\u0001B', [{ day: at(3), qty: 10, what: 'purchase' as const, ref: 'PO-0' }]]]),
+      settings: { transferDays: 2, recallCostPerUnit: 6, ...settings },
+    })))[1];
+    expect(same('B2B')).toMatchObject({ recommended: 'hold' });
+    expect(same('B2B').decision).toContain('(same loss as Cancel short qty: the B2B order picks it)');
+    expect(same('B2C')).toMatchObject({ recommended: 'cancel_short' });
+    expect(same('B2C').options.find((x) => x.option === 'hold')!.whyNot).toBe('Same loss as Cancel short qty; the B2C / D2C order in Masters & settings puts Cancel short qty first');
+    expect(same('B2B', { tieB2b: ['cancel_short', 'hold', 'transfer', 'appointment_change'] })).toMatchObject({ recommended: 'cancel_short' });
   });
 
   it('no partial dispatch + not enough in time = at risk, its stock goes to the next PO', () => {
@@ -169,7 +200,8 @@ describe('engine API', () => {
     expect(by['ENG-B']).toMatchObject({ tag: 'short', sendUnits: 10, lossValue: 3000 });
 
     const one = (await api().get(`${V}/engine/pos/${b}`).set('Cookie', viewer.cookie).expect(200)).body.data;
-    expect(one).toMatchObject({ uid: b, tag: 'short', recommended: 'send_now' });
+    expect(one).toMatchObject({ uid: b, tag: 'short', recommended: 'cancel_short' });
+    expect(one.decision).toMatch(/^Cancel short qty: loss Rs 3,000/);
     expect(one.missing).toEqual(expect.arrayContaining(['Minimum fill %', 'Packing capacity']));
     expect(one.lines[0]).toMatchObject({ sku: 'SKU1', remaining: 40, now: 10, short: 30 });
     expect(Array.isArray(one.options) && Array.isArray(one.timeline)).toBe(true);
