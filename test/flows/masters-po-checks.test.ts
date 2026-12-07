@@ -3,7 +3,7 @@ import { CHANNELS } from '../../src/constants';
 import { MasterDataReader } from '../../src/modules/po-validation/master-data';
 import { validatePo } from '../../src/modules/po-validation/validate-po';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, db, resetDb } from '../helpers/db';
+import { closeDb, db, resetDb, rows } from '../helpers/db';
 import { bigBasketPo, seedMasters, type Masters } from '../helpers/fixtures';
 import { approveMargin } from '../helpers/margins';
 
@@ -46,8 +46,8 @@ describe('Masters changes -> PO checks', () => {
     expect((await check()).issues).toEqual([]);
   });
 
-  it('PEP SKU switched off -> SKU inactive', async () => {
-    await switchRow('pep_sku', m.pepSkuId, false);
+  it('PEP SKU switched off (by the Uniware sync: Enabled = false in Uniware, Release B) -> SKU inactive', async () => {
+    await rows('UPDATE master_skus SET is_active = 0 WHERE id = ?', [m.pepSkuId]);
     const c = await check();
     expect(c.issues).toEqual(['SKU_NOT_MAPPED']);
     expect(c.text).toContain('inactive in the PEP SKU master');

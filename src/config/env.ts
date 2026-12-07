@@ -23,7 +23,7 @@ dotenv.config();
 const laptopMode = process.env.LAPTOP_MODE === 'true';
 export const LAPTOP_MODE_OFF = {
   PUBSUB_ENABLED: 'false', OCR_ENABLED: 'false', OCR_BACKLOG: 'false', PIPELINE_RESUME: 'false', CHANNEL_API_ENABLED: 'false',
-  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', QC_ROBOTS_ENABLED: 'false', UNIWARE_SKU_SYNC_ENABLED: 'false',
+  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', QC_ROBOTS_ENABLED: 'false', UNIWARE_SKU_SYNC_ENABLED: 'false', UNIWARE_SKU_SYNC_APPLY_DB: '',
   // not an off switch: laptop mode is D2C local test mode (env.d2c.testOnly), whatever .env says, unless
   // D2C_ALL_FACILITIES=true (d2cAllFacilities)
   D2C_TEST_ONLY: 'true',
@@ -379,6 +379,10 @@ export const env = {
     enabled: flag('UNIWARE_SKU_SYNC_ENABLED'),
     mode: ((process.env.UNIWARE_SKU_SYNC_MODE ?? '').trim().toLowerCase() === UNIWARE_SKU_SYNC_MODE.APPLY ? UNIWARE_SKU_SYNC_MODE.APPLY : UNIWARE_SKU_SYNC_MODE.REPORT),
     prefgDb: (process.env.UNIWARE_SYNC_PREFG_DB ?? '').trim(),
+    // Release B (2026-12-07): one more database apply may write into besides DATA_SYNC_TARGET_DB (the dev server's
+    // mcaff_postfg_dev); empty = none. Sync now only: the nightly run stays tied to DATA_SYNC_TARGET_DB. Laptop mode
+    // blanks it (LAPTOP_MODE_OFF) and switches the sync off anyway.
+    applyDb: (process.env.UNIWARE_SKU_SYNC_APPLY_DB ?? '').trim(),
   },
   // Channel API connectors (2026-10-16): POs pulled from channel APIs into the same chain. Off by default, like the
   // email listener; each connector also needs its own keys. Poll minutes: the connector's env value, else the constant.

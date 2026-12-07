@@ -7,6 +7,7 @@ import {
   MASTER_LOAD_TYPE,
   MasterLoadType,
   MasterSource,
+  PREFG_OWNED_FACILITY_FIELDS,
   REMARK_LIST,
   RemarkList,
   STATUS_STAGE,
@@ -35,6 +36,9 @@ import { ensureCommonFacility } from '../common/registry';
  *   - A spelling of a code that differs from the DB (other than case) is kept as an alias; --set-code makes the file's
  *     spelling the code instead (the old code becomes an alias): for the real Uniware facility codes.
  *   - channel: fills PEPIMS's channel-location fields of existing details_channels rows (never adds a location).
+ *   - facility (Release B, owner 2026-12-07): entity, state, billToGstin and shipToGstin are Pre-FG's (the registry's
+ *     common_facility_entities); a file that has any of these columns is refused (COMMON_FACILITY_FIELDS_PREFG), the
+ *     PEPIMS source no longer reads them (MASTER_CSV_COLUMNS).
  */
 
 export interface LoadChange {
@@ -151,6 +155,8 @@ const codeAndAliases = (existing: { code: string; aliases: string[] | null } | n
 };
 
 const planFacilities = async (db: DataSource, header: string[], recs: Rec[], o: LoadOptions): Promise<LoadPlan> => {
+  const prefg = header.filter((c) => PREFG_OWNED_FACILITY_FIELDS.includes(c));
+  if (prefg.length) throw appError(ERROR_CODES.COMMON_FACILITY_FIELDS_PREFG, prefg.join(', '));
   const rows = await db.getRepository(MasterFacility).find();
   const idx = codeIndex(rows, EXACT_MATCH);
   const p = new Planner(true);
@@ -185,11 +191,7 @@ const planFacilities = async (db: DataSource, header: string[], recs: Rec[], o: 
       ...pick<MasterFacility>(header, [
         ['pickupLocation', 'pickupLocation', txt(r.pickupLocation)],
         ['name', 'name', txt(r.name)],
-        ['entity', 'entity', txt(r.entity)],
-        ['state', 'state', txt(r.state)],
         ['facilityType', 'facilityType', txt(r.facilityType)],
-        ['billToGstin', 'billToGstin', txt(r.billToGstin)],
-        ['shipToGstin', 'shipToGstin', txt(r.shipToGstin)],
         ['remarks', 'remarks', txt(r.remarks)],
       ]),
       isActive: true,

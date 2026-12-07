@@ -24,6 +24,12 @@ export interface ChannelMasterData {
   locations: DetailsChannel[];
   /** master_facilities by id, code and alias: the Uniware facility code of a location. */
   facilities: CodeIndex<MasterFacility>;
+  /**
+   * Release B (2026-12-07): the bill-to GSTINs of each facility's entities in the registry (Pre-FG owns them;
+   * common_facility_entities through master_facilities.common_facility_id), by master_facilities.id, upper case.
+   * A facility missing here has none there (the Address Mismatch check then falls back as before).
+   */
+  facilityGstins: Map<number, string[]>;
   /** master_skus by pep_code: name, brand, GST, MRP. */
   skus: Map<string, MasterSku>;
   /** Is this PO number already saved for this channel? */
@@ -40,6 +46,7 @@ const groupBy = <T>(rows: T[], key: (row: T) => string): Map<string, T[]> => {
 export class MasterDataReader {
   private skus?: Map<string, MasterSku>;
   private facilities?: CodeIndex<MasterFacility>;
+  private facilityGstins?: Map<number, string[]>;
   private readonly byChannel = new Map<ChannelName, ChannelMasterData | null>();
 
   constructor(private readonly db: DataSource) {}
@@ -59,13 +66,32 @@ export class MasterDataReader {
     const channelSkus = await this.db.getRepository(MasterChannelSku).findBy({ channelId: id, isActive: true });
     const locations = await this.db.getRepository(DetailsChannel).findBy({ channelId: id, isActive: true });
     this.facilities ??= codeIndex(await this.db.getRepository(MasterFacility).find(), EXACT_MATCH);
-    return build(this.db, channel, channelSkus, locations, this.facilities, this.skus);
+    this.facilityGstins ??= gstinMap(await facilityGstinRows(this.db));
+    return build(this.db, channel, channelSkus, locations, this.facilities, this.facilityGstins, this.skus);
   }
 }
 
+type GstinRow = { id: number | string; gstin: string };
+
+/** Every facility's registry bill-to GSTINs in ONE query (no per-facility read). */
+const facilityGstinRows = (db: DataSource): Promise<GstinRow[]> => db.query<GstinRow[]>(
+  `SELECT f.id, e.bill_to_gstin gstin FROM ${TABLES.MASTER_FACILITIES} f JOIN ${TABLES.COMMON_FACILITY_ENTITIES} e ON e.facility_id = f.common_facility_id
+    WHERE e.bill_to_gstin IS NOT NULL AND TRIM(e.bill_to_gstin) <> ''`);
+
+const gstinMap = (rows: GstinRow[]): Map<number, string[]> => {
+  const out = new Map<number, string[]>();
+  for (const r of rows) {
+    const g = r.gstin.replace(/\s+/g, '').toUpperCase();
+    const list = out.get(Number(r.id)) ?? [];
+    if (!list.includes(g)) list.push(g);
+    out.set(Number(r.id), list);
+  }
+  return out;
+};
+
 const build = (
   db: DataSource, channel: MasterChannel, channelSkus: MasterChannelSku[], locations: DetailsChannel[],
-  facilities: CodeIndex<MasterFacility>, skus: Map<string, MasterSku>,
+  facilities: CodeIndex<MasterFacility>, facilityGstins: Map<number, string[]>, skus: Map<string, MasterSku>,
 ): ChannelMasterData => ({
   channel,
   skusByCode: groupBy(channelSkus, (s) => matchKey(s.channelCode)),
@@ -73,6 +99,7 @@ const build = (
   skusByEan: groupBy(channelSkus.filter((s) => s.eanCode), (s) => matchKey(s.eanCode)),
   locations,
   facilities,
+  facilityGstins,
   skus,
   // A PO sent back from verification (po-verify) is cancelled: it no longer counts as a duplicate of itself.
   poExists: async (poNumber) => (await countLivePos(db, channel.displayName, poNumber)) > 0,
@@ -98,11 +125,12 @@ export const panelMasterFor = async (db: DataSource, name: ChannelName): Promise
     return { channel, channelSkus, locations };
   });
   if (!rows.channel) return null;
-  const [skus, facilities] = await Promise.all([
+  const [skus, facilities, gstins] = await Promise.all([
     cachedPepSkus(),
     cached(CACHE_NS.MASTERS, 'panel:facilities', () => db.getRepository(MasterFacility).find()),
+    cached(CACHE_NS.MASTERS, 'panel:facility-gstins', () => facilityGstinRows(db)),
   ]);
-  return build(db, rows.channel, rows.channelSkus, rows.locations, codeIndex(facilities, EXACT_MATCH), new Map(skus.map((s) => [matchKey(s.pepCode), s])));
+  return build(db, rows.channel, rows.channelSkus, rows.locations, codeIndex(facilities, EXACT_MATCH), gstinMap(gstins), new Map(skus.map((s) => [matchKey(s.pepCode), s])));
 };
 
 /**

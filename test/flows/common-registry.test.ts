@@ -12,7 +12,7 @@ import { covers } from '../helpers/routes';
 /*
  * Shared registry, Release A (2026-12-02): the helpers against the test database (INSERT first, read back on the code /
  * email key, conflicts thrown) and the places that register: sign-in (lazy backfill + the registry's name), the Users
- * page (add / rename), Masters Add PEP SKU, masters:load facilities (and its refused code rename).
+ * page (add / rename), Masters Add PEP SKU (refused since Release B), masters:load facilities (and its refused code rename).
  */
 covers(['POST /admin/users', 'PATCH /admin/users/:id', 'POST /masters/pep-skus']);
 
@@ -96,14 +96,15 @@ describe('callers', () => {
     expect(await rows("SELECT name FROM common_users WHERE email = 'new.person@mcaffeine.com'")).toEqual([{ name: 'New Name' }]);
   });
 
-  it('Masters Add PEP SKU registers the code first and links it (common_sku_id)', async () => {
+  it('Masters Add PEP SKU is refused since Release B (410): no master_skus row, nothing registered', async () => {
     const admin = await loginAs('admin');
-    await api().post('/api/v1/masters/pep-skus').set('Cookie', admin.cookie).send({
+    const res = await api().post('/api/v1/masters/pep-skus').set('Cookie', admin.cookie).send({
       pepCode: 'MCAFF_REG_1', productName: 'Registry SKU', brand: 'mCaffeine', productType: 'SIMPLE', mrp: 299, gstTaxType: '18', eanCode: '8906000000024',
       hsnCode: '33049990', lengthMm: 10, widthMm: 10, heightMm: 10, weightG: 50, shelfLife: 365, isActive: true,
-    }).expect(201);
-    const [s] = await rows<{ common_sku_id: string; id: string }>("SELECT s.common_sku_id, c.id FROM master_skus s JOIN common_skus c ON c.sku_code = s.pep_code WHERE s.pep_code = 'MCAFF_REG_1'");
-    expect(s.common_sku_id).toBe(String(s.id));
+    }).expect(410);
+    expect(res.body.error.code).toBe('PEP_SKU_ADD_MOVED');
+    expect(await count('master_skus')).toBe(0);
+    expect(await count('common_skus')).toBe(0);
   });
 
   it('masters:load registers facilities and refuses a code rename (--set-code)', async () => {

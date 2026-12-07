@@ -39,8 +39,8 @@ import { testCodesOf } from '../modules/d2c-transfers/test-mode';
  * Add forms (2026-10-27; admin / developer, or EDITOR on that master's page since 2026-11-25; every field required; 400 VALIDATION_FAILED with details
  * [{ field, code, message }] lists every problem, nothing saved; 403 MASTER_ADD_NOT_ALLOWED for everyone else):
  *   GET  /masters/form-options     (editor of any Masters page) dropdowns: channels, active facilities, PEP SKUs, SKU types, GST rates, states, Yes / No
- *   POST /masters/pep-skus          { pepCode, productName, brand, productType, mrp, gstTaxType, eanCode, hsnCode,
- *                                     lengthMm, widthMm, heightMm, weightG, shelfLife, isActive } -> 201 { id, pepCode }
+ *   POST /masters/pep-skus          410 PEP_SKU_ADD_MOVED since Release B (2026-12-07): PEP SKUs are created in Uniware and
+ *                                     the nightly Uniware sync adds them (editors still get 403 first, as before)
  *   POST /masters/channel-skus      { channelId, channelCode, pepCode, productName, brand, mrp, marginPercent,
  *                                     rateAfterMargin, eanCode } -> 201 { id, channel }; re-checks that channel's POs in review
  *   POST /masters/channels          { displayName, slug, aliases[], isActive } -> 201 { id, displayName }
@@ -126,7 +126,8 @@ const created = (fn: (req: Request) => Promise<unknown>) => (req: Request, res: 
 router.get(MASTER_ROUTES.FORM_OPTIONS, requireAuth, requireMasterEditor(() => EDITABLE_PAGES), (_req, res, next) => {
   cached(CACHE_NS.MASTERS, 'form-options', formOptions).then((data) => res.json({ data })).catch(next);
 });
-router.post(MASTER_ROUTES.PEP_SKUS, requireAuth, editorOf(PAGE.PEP_SKUS), created((req) => addPepSku(req.body, actor(req))));
+// Release B (2026-12-07): 410 PEP_SKU_ADD_MOVED (PEP SKUs are created in Uniware; the nightly Uniware sync adds them)
+router.post(MASTER_ROUTES.PEP_SKUS, requireAuth, editorOf(PAGE.PEP_SKUS), created(() => addPepSku()));
 router.post(MASTER_ROUTES.CHANNEL_SKUS, requireAuth, editorOf(PAGE.CHANNEL_SKUS), created((req) => addChannelSku(req.body, actor(req))));
 router.post(MASTER_ROUTES.CHANNELS, requireAuth, editorOf(PAGE.CHANNEL_CUSTOMERS), created((req) => addChannel(req.body, actor(req))));
 router.post(MASTER_ROUTES.CHANNEL_LOCATIONS, requireAuth, editorOf(PAGE.CHANNEL_LOCATIONS), created((req) => addChannelLocation(req.body, actor(req))));

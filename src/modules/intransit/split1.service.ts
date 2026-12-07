@@ -144,7 +144,7 @@ const appendCombos = async (items: ComboRows[], checked = false): Promise<Split1
 
 /**
  * Add the combos to Split1 (combos already there skipped): in the database (production server only, with the change
- * log; SKUs the product master lacks added from Uniware) once the masters are there, else appended to Split1.csv.
+ * log; a SKU the product master lacks refuses it: it arrives with the Uniware sync) once the masters are there, else appended to Split1.csv.
  */
 export const addToSplit1 = async (items: ComboRows[], who: Who = { id: null, name: null }): Promise<Split1AddResult> => {
   if (!Array.isArray(items) || !items.length) throw appError(ERROR_CODES.SPLIT1_ROWS_INVALID, 'no combos given');
@@ -196,7 +196,7 @@ export const mapVariants = async (items: VariantMap[], who: Who = { id: null, na
   // one Split1 entry per base, even when several variants share it
   const uniqueBases = [...new Map(withBases.map((b) => [b.combo.toLowerCase(), b])).values()];
   if (mastersInDb()) {
-    // database: the maps and the new bases in one transaction, with the change log (SKUs added from Uniware there)
+    // database: the maps and the new bases in one transaction, with the change log (every SKU must be in master_skus)
     const parents = await split1Parents();
     const newBases: ComboRows[] = [];
     for (const b of uniqueBases) {
