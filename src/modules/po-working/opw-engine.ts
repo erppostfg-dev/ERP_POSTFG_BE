@@ -1,4 +1,4 @@
-import { OPW_ENGINE, OPW_OPEN, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
+import { OPW_ENGINE, OPW_FINAL, OPW_OPEN, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
 import { addDays, daysBetween } from './opw-open-pos';
 
 /*
@@ -34,6 +34,8 @@ export interface EnginePoIn {
   lanes: { mode: string; days: number }[];
   orderedValue: number; partialPick: boolean; closedInUniware: boolean;
   lines: EngineLineIn[];
+  /** Step 7: the planner's current final action (opw_final_actions); cancel_short = keeps only its shelf stock. */
+  finalAction?: string | null;
 }
 /** Free usable stock of one warehouse x SKU now. */
 export interface Pool { fresh: number; aged: number }
@@ -164,8 +166,10 @@ const allocate = (input: EngineIn, works: Work[], skip: Set<number>): Pass => {
     const b2b = isB2bStock(w.po.poType);
     out.set(w.po.uid, { now: w.po.lines.map((l) => take(pools.get(key(w.po.warehouse!, l.sku)), l.remaining, b2b)), coming: w.po.lines.map(() => []), transfers: w.po.lines.map(() => []) });
   }
-  // 2 stock coming in time
+  // 2 stock coming in time (a PO whose final action is Cancel short qty takes only its shelf stock: step 7)
+  const keepsShelfOnly = (w: Work) => w.po.finalAction === OPW_ENGINE.OPTION.CANCEL_SHORT;
   for (const w of live) {
+    if (keepsShelfOnly(w)) continue;
     const a = out.get(w.po.uid)!;
     w.po.lines.forEach((l, i) => {
       let short = l.remaining - a.now[i];
@@ -180,6 +184,7 @@ const allocate = (input: EngineIn, works: Work[], skip: Set<number>): Pass => {
   }
   // 3 transfers from the other mother warehouses' stock left over, when they arrive in time and pay for themselves
   for (const w of live) {
+    if (keepsShelfOnly(w)) continue;
     const arrive = addDays(input.today, input.settings.transferDays + w.putaway);
     if (arrive > w.readyBy) continue;
     const a = out.get(w.po.uid)!;
@@ -424,6 +429,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     else if (pick.option === O.HOLD) tag = T.HOLD;
     else tag = lines.every((l) => l.now >= l.remaining) ? T.READY : T.SHORT;
     if (!po.deadline && tag !== T.READY) { tag = T.NO_DEADLINE; reasons.push('No deadline: no appointment, expiry or closing TAT'); }
+    if (po.finalAction === O.CANCEL_SHORT) reasons.push(OPW_FINAL.ENGINE_NOTE.CANCEL_SHORT);
     if (rescued.has(po.uid)) reasons.push('Saved by taking stock from POs with a later date: the total loss is lower this way');
     if (moved && pick?.option !== O.TRANSFER) {
       // transfer stock was set aside for this PO but another option is better: say so (it stays reserved this run)

@@ -1,6 +1,6 @@
 import { AppDataSource } from '../../config/data-source';
 import {
-  ERROR_CODES, errorMessage, OPW_DEFAULT_SETTINGS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_SETTING_RANGE, OPW_SETTINGS_KEY,
+  ERROR_CODES, errorMessage, OPW_DEFAULT_SETTINGS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_REASONS, OPW_SETTING_RANGE, OPW_SETTINGS_KEY,
   OPW_TEXT_SETTINGS, OPW_TIE_OPTIONS, OPW_TIME_RE, OpwSettings, TABLES,
 } from '../../constants';
 import { appError } from '../../utils/AppError';
@@ -16,6 +16,7 @@ const LABELS: Record<keyof OpwSettings, string> = {
   b2bMinShelfMonths: 'B2B minimum shelf life (months)', b2cReplenishDays: 'B2C replenish days', recallCostPerUnit: 'Recall cost per unit (Rs)',
   transferDays: 'Transfer days between warehouses', ftlMinKg: 'FTL minimum (kg)', dailyRunTime: 'Daily run time (IST)',
   tieOrderB2b: 'Same loss: order for B2B POs', tieOrderB2c: 'Same loss: order for B2C / D2C POs',
+  overrideReasons: 'Override reasons (final action not the recommended one)',
 };
 const KEYS = Object.keys(OPW_DEFAULT_SETTINGS) as (keyof OpwSettings)[];
 type TextKey = (typeof OPW_TEXT_SETTINGS)[number];
@@ -28,10 +29,24 @@ export const tieOrderOf = (raw: unknown): string[] | null => {
   const all = OPW_TIE_OPTIONS as readonly string[];
   return list.length === all.length && new Set(list).size === all.length && list.every((x) => all.includes(x)) ? list : null;
 };
+/** Override reasons (step 7): ';' or new-line separated, 1-15, each 1-60 characters, no repeats; null = not valid. */
+export const reasonsOf = (raw: unknown): string[] | null => {
+  if (typeof raw !== 'string') return null;
+  const list = raw.split(/[;\n]/).map((x) => x.trim()).filter(Boolean);
+  const lower = new Set(list.map((x) => x.toLowerCase()));
+  return list.length >= OPW_REASONS.MIN && list.length <= OPW_REASONS.MAX && lower.size === list.length && list.every((x) => x.length <= OPW_REASONS.LEN) ? list : null;
+};
 /** A text setting cleaned, or null when not valid. */
 const textValue = (k: TextKey, raw: unknown): string | null => {
   if (k === 'dailyRunTime') return typeof raw === 'string' && OPW_TIME_RE.test(raw.trim()) ? raw.trim() : null;
+  if (k === 'overrideReasons') return reasonsOf(raw)?.join(OPW_REASONS.SEP) ?? null;
   return tieOrderOf(raw)?.join(',') ?? null;
+};
+const TEXT_RULE: Record<TextKey, string> = {
+  dailyRunTime: 'a time as HH:MM (24 h)',
+  tieOrderB2b: `each of ${OPW_TIE_OPTIONS.join(', ')} once, comma-separated`,
+  tieOrderB2c: `each of ${OPW_TIE_OPTIONS.join(', ')} once, comma-separated`,
+  overrideReasons: `${OPW_REASONS.MIN} to ${OPW_REASONS.MAX} different reasons, each up to ${OPW_REASONS.LEN} characters, separated by ; or a new line`,
 };
 
 export const readOpwSettings = async (): Promise<OpwSettings> => {
@@ -62,7 +77,7 @@ export const saveOpwSettings = async (body: unknown, by: OpwActor): Promise<{ se
     if (isText(k)) {
       const t = textValue(k, raw);
       if (t !== null) next[k] = t;
-      else bad(k, 'FIELD_BAD_FORMAT', LABELS[k], k === 'dailyRunTime' ? 'a time as HH:MM (24 h)' : `each of ${OPW_TIE_OPTIONS.join(', ')} once, comma-separated`);
+      else bad(k, 'FIELD_BAD_FORMAT', LABELS[k], TEXT_RULE[k]);
       continue;
     }
     const key = k as Exclude<keyof OpwSettings, TextKey>;

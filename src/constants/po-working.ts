@@ -87,9 +87,15 @@ export const OPW_DEFAULT_SETTINGS = {
   tieOrderB2b: 'hold,transfer,appointment_change,cancel_short',
   /** Step 6: the same for the other PO types (B2C / D2C ...): cancelling the short qty first (the design). */
   tieOrderB2c: 'cancel_short,hold,transfer,appointment_change',
+  /** Step 7: reasons a planner picks when the final action is not the recommended one (the design's list), one per line on the screen. */
+  overrideReasons: 'Stock expected sooner;Channel relationship;Data incorrect;Other',
 } as const;
 /** The settings that are text (the rest are numbers). */
-export const OPW_TEXT_SETTINGS = ['dailyRunTime', 'tieOrderB2b', 'tieOrderB2c'] as const;
+export const OPW_TEXT_SETTINGS = ['dailyRunTime', 'tieOrderB2b', 'tieOrderB2c', 'overrideReasons'] as const;
+/** Settings that do not change the plan: saving them does not run the engine again. */
+export const OPW_NO_RERUN_SETTINGS: readonly string[] = ['overrideReasons'];
+/** Override reasons: separator in the stored value, how many, length of one. */
+export const OPW_REASONS = { SEP: ';', MIN: 1, MAX: 15, LEN: 60 } as const;
 /** Options a tie order lists (each exactly once). */
 export const OPW_TIE_OPTIONS = ['hold', 'transfer', 'appointment_change', 'cancel_short'] as const;
 export type OpwSettings = { -readonly [K in keyof typeof OPW_DEFAULT_SETTINGS]: (typeof OPW_DEFAULT_SETTINGS)[K] extends string ? string : number };
@@ -126,6 +132,10 @@ export const OPW_ROUTES = {
   ENGINE_PO: '/engine/pos/:uid',
   SKU_SHORT: '/sku-short',
   SKU_SHORT_POS: '/sku-short/pos',
+  FINAL_ACTIONS: '/final-actions',
+  FINAL_ACCEPT: '/final-actions/accept',
+  FINAL_PO: '/final-actions/pos/:uid',
+  FINAL_ACCURACY: '/final-actions/accuracy',
 } as const;
 
 /**
@@ -306,7 +316,7 @@ export const OPW_ENGINE = {
   /** Runs (and their PO rows) older than this are removed at the next run (user 2026-12-07: kept 30 days). */
   KEEP_DAYS: 30,
   STATUS: { RUNNING: 'running', DONE: 'done', FAILED: 'failed' },
-  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings' },
+  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings', FINAL_ACTION: 'final_action' },
   /** Step 6: a save to these masters runs the engine again (the rules it plans with); SKU remarks do not change the plan. */
   RERUN_MASTERS: ['channel-rules', 'warehouses', 'rate-cities', 'lanes', 'pincodes', 'cities', 'virtual-stock'] as readonly string[],
   /** PO rows written per INSERT. */
@@ -338,3 +348,40 @@ export const OPW_SKU_SHORT = {
   },
 } as const;
 export type OpwSkuWindow = (typeof OPW_SKU_SHORT.WINDOW)[keyof typeof OPW_SKU_SHORT.WINDOW];
+
+/**
+ * Open PO Working step 7 (2026-12-07): final actions = the planner's decision per open PO (opw_final_actions). A record
+ * only: never written to Uniware or the PO tables; the engine respects the current one on its next run (Cancel short ->
+ * the PO keeps only its shelf stock; the others keep their place). Picking anything but the recommendation = override:
+ * reason (from the settings' list) + remark required. Bulk = accept the recommendation for ticked POs.
+ */
+export const OPW_FINAL = {
+  /** What a planner can pick (send_now is only an old run's option). */
+  ACTIONS: ['allocate', 'cancel_short', 'hold', 'transfer', 'appointment_change'] as readonly string[],
+  SOURCE: { SINGLE: 'single', BULK: 'bulk' },
+  /** 0 = today's putaway (the engine's own hold). */
+  HOLD_DAYS: { MIN: 0, MAX: 60 },
+  REMARK_MAX: 1000,
+  /** POs per bulk accept. */
+  BULK_MAX: 500,
+  /** Accuracy window (days): default and limits. */
+  ACCURACY_DAYS: { DEFAULT: 30, MIN: 1, MAX: 365 },
+  /** Activity log entries per PO. */
+  LOG_MAX: 200,
+  /** Why a bulk accept skipped a PO. */
+  SKIP: {
+    NOT_IN_RUN: 'not in the newest run',
+    NO_RECOMMENDATION: 'no recommendation',
+    SAME: 'already decided as recommended',
+  },
+  /** Text of a final action (Hold n days, Recall from X, Appointment change to d). */
+  TEXT: {
+    HOLD: (days: number, until: string) => (days > 0 ? `Hold ${days} day${days === 1 ? '' : 's'} (until ${until})` : "Hold for today's putaway"),
+    RECALL: (from: string) => `Recall from ${from}`,
+    APPOINTMENT: (day: string) => `Appointment change to ${day}`,
+  },
+  /** The engine's note on a PO whose final action changed its plan. */
+  ENGINE_NOTE: {
+    CANCEL_SHORT: 'Final action Cancel short qty: only the stock on the shelf now is kept for it; coming / transfer stock goes to the other POs',
+  },
+} as const;

@@ -204,6 +204,9 @@ export const ERRORS = {
   OPW_ENGINE_BUSY: define(409, () => 'The Open PO Working engine is running right now: wait a minute and look again'),
   OPW_ENGINE_NO_STOCK: define(409, () => 'No daily stock is loaded yet: load the daily stock first (Daily stock tab), then run the engine'),
   OPW_ENGINE_PO_NOT_FOUND: define(404, (uid: string) => `PO ${uid} is not in the latest engine run (it may not be open any more: run the engine again)`),
+  // Open PO Working final actions (2026-12-07, step 7)
+  OPW_RUN_CHANGED: define(409, (po: string) => `The engine ran again since you opened PO ${po} and its recommendation may have changed: look again, then take the action`),
+  OPW_FINAL_NOT_ALLOWED: define(400, (po: string, why: string) => `PO ${po}: ${why}`),
   USER_ID_NOT_FOUND: define(404, (id: string) => `No user ${id}`),
   // --- Feedback (2026-10-29, constants/feedback.ts) ---
   FEEDBACK_NOT_FOUND: define(404, (id: string) => `No feedback item ${id}`),

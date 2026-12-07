@@ -19,6 +19,7 @@ import { canEditShipment, PoOverviewAccess } from './po-overview.access';
 import { DetailsPurchaseOrder, MasterCourierRate, MasterPurchaseOrder, PoUniwareState } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { matchKey } from '../masters/master-match';
+import { currentFinals } from '../po-working/opw-final-read';
 import {
   facilitiesByIds,
   filterOptions,
@@ -93,7 +94,7 @@ export type ShipmentItem = Omit<Record<string, unknown>, keyof ShipmentComputed>
 const contextFor = async (pos: MasterPurchaseOrder[]) => {
   const ids = <T>(values: (T | null | undefined)[]) => [...new Set(values.filter((v): v is T => v !== null && v !== undefined))];
   const partnerIds = ids(pos.map((p) => p.firstTransporterId));
-  const [totals, finals, facilities, partners, rates, locations, uniware] = await Promise.all([
+  const [totals, finals, facilities, partners, rates, locations, uniware, opwFinals] = await Promise.all([
     lineTotals(pos.map((p) => p.uid)),
     finalStatusRows(),
     facilitiesByIds(ids(pos.map((p) => p.facilityId))),
@@ -101,6 +102,8 @@ const contextFor = async (pos: MasterPurchaseOrder[]) => {
     ratesOfPartners(partnerIds),
     locationsByIds(ids(pos.map((p) => p.locationId))),
     uniwareStatesOf(pos.map((p) => p.uid)),
+    // Open PO Working final actions (step 7, read only; table missing = none)
+    currentFinals(pos.map((p) => Number(p.uid))),
   ]);
   return {
     totals,
@@ -110,6 +113,7 @@ const contextFor = async (pos: MasterPurchaseOrder[]) => {
     rates,
     locations: new Map(locations.map((l) => [String(l.id), l])),
     uniware,
+    opwFinals,
   };
 };
 type Context = Awaited<ReturnType<typeof contextFor>>;
@@ -165,6 +169,8 @@ const toShipmentItem = (po: MasterPurchaseOrder, c: Context): ShipmentItem => {
     deliveryType: po.deliveryType || (PICKUP_CHANNELS.includes(matchKey(po.channel)) ? DELIVERY_TYPE.PICK_UP : DELIVERY_TYPE.DROP_IN),
     channelType: po.channelType || location?.appointmentChannelType || null,
     ...uniwareFields(po, c.uniware.get(String(po.uid))),
+    opwFinalAction: c.opwFinals.get(Number(po.uid))?.actionText ?? null,
+    opwOverrideReason: c.opwFinals.get(Number(po.uid))?.reason ?? null,
   };
 };
 

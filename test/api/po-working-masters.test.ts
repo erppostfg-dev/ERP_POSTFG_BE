@@ -215,6 +215,7 @@ describe('settings', () => {
     expect(s.settings).toEqual({
       b2bMinShelfMonths: 18, b2cReplenishDays: 15, recallCostPerUnit: 6, transferDays: 2, ftlMinKg: 400, dailyRunTime: '08:00',
       tieOrderB2b: 'hold,transfer,appointment_change,cancel_short', tieOrderB2c: 'cancel_short,hold,transfer,appointment_change',
+      overrideReasons: 'Stock expected sooner;Channel relationship;Data incorrect;Other',
     });
     const bad = await send(admin, 'put', '/settings', { changes: { b2bMinShelfMonths: 18.5, dailyRunTime: '25:00', nope: 1, tieOrderB2b: 'hold,hold,transfer,cancel_short' } }).expect(400);
     expect((bad.body.error.details as { field: string }[]).map((d) => d.field).sort()).toEqual(['b2bMinShelfMonths', 'dailyRunTime', 'nope', 'tieOrderB2b']);
