@@ -48,11 +48,11 @@ describe('engine (pure)', () => {
     expect(r[1].options.find((o) => o.option === 'cancel_short')).toMatchObject({ units: 500, loss: 10000, whyNot: 'Loses Rs 10,000 more than Hold 3 days' });
   });
 
-  it('a PO below its channel minimum fill gives its stock away; rescued only when the total loss drops (transfer)', () => {
-    // GGN 500 now + 150 coming; PO1 400 (first), PO2 300 needs 90 %, PO3 200 later. MUM 100 can come in 2 + 1 days.
+  it('a PO that cannot go in part (partial not allowed) gives its stock away; rescued only when the total loss drops (transfer)', () => {
+    // GGN 500 now + 150 coming; PO1 400 (first), PO2 300 must go in full, PO3 200 later. MUM 100 can come in 2 + 1 days.
     const out = runEngine(input([
       po(1, [['A', 400, 100]], { deadline: at(5) }),
-      po(2, [['A', 300, 100]], { deadline: at(6), minFillPct: 90 }),
+      po(2, [['A', 300, 100]], { deadline: at(6), partialAllowed: false }),
       po(3, [['A', 200, 100]], { deadline: at(13) }),
     ], { incoming: new Map([['GGN\u0001A', [{ day: at(2), qty: 150, what: 'purchase' as const, ref: null }]]]) }));
     const r = byUid(out);
@@ -119,7 +119,7 @@ describe('engine (pure)', () => {
       po(3, [['A', 10, 10]], { lines: [{ sku: 'A', ordered: 10, done: 10, cancelled: 0, remaining: 0, unitPrice: 10 }] }),
     ], { warehouses: new Map() })));
     expect(r[1].tag).toBe('late');
-    expect(r[1].missing).toEqual(expect.arrayContaining(['Priority', 'Minimum fill %', 'Partial dispatch allowed', 'Packing capacity', 'Buffer days', 'Putaway days']));
+    expect(r[1].missing).toEqual(expect.arrayContaining(['Priority', 'Partial dispatch allowed', 'Packing capacity', 'Putaway days']));
     expect(r[2].tag).toBe('not_mother');
     expect(r[3].tag).toBe('done');
   });
@@ -202,7 +202,7 @@ describe('engine API', () => {
     const one = (await api().get(`${V}/engine/pos/${b}`).set('Cookie', viewer.cookie).expect(200)).body.data;
     expect(one).toMatchObject({ uid: b, tag: 'short', recommended: 'cancel_short' });
     expect(one.decision).toMatch(/^Cancel short qty: loss Rs 3,000/);
-    expect(one.missing).toEqual(expect.arrayContaining(['Minimum fill %', 'Packing capacity']));
+    expect(one.missing).toEqual(expect.arrayContaining(['Packing capacity']));
     expect(one.lines[0]).toMatchObject({ sku: 'SKU1', remaining: 40, now: 10, short: 30 });
     expect(Array.isArray(one.options) && Array.isArray(one.timeline)).toBe(true);
     await api().get(`${V}/engine/pos/${a + b + 999}`).set('Cookie', viewer.cookie).expect(404);
@@ -210,12 +210,12 @@ describe('engine API', () => {
   });
 
   it('a newer stock load marks the run stale; the channel rules from the masters are used', async () => {
-    await insert('opw_channel_rules', { channel_id: m.channelId, po_type: 'B2B', priority: 1, closing_tat_days: 7, min_fill_pct: 90, partial_allowed: 1 });
+    await insert('opw_channel_rules', { channel_id: m.channelId, po_type: 'B2B', priority: 1, closing_tat_days: 7, partial_allowed: 0 });
     await seedStock(60);
     await seedPo('ENG-C', 100, 10000);
     await api().post(`${V}/engine/run`).set('Cookie', admin.cookie).expect(200);
     const [p] = await rows('SELECT * FROM opw_engine_pos ORDER BY id');
-    expect(p).toMatchObject({ tag: 'at_risk', send_units: 0 }); // 60 of 100 < 90 %
+    expect(p).toMatchObject({ tag: 'at_risk', send_units: 0 }); // 60 of 100, partial not allowed
     expect(Number(p.loss_value)).toBe(10000);
     await seedStock(200);
     expect((await api().get(`${V}/engine/status`).set('Cookie', viewer.cookie).expect(200)).body.data.stale).toBe(true);
