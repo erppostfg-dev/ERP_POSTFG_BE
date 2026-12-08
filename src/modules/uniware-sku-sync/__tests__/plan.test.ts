@@ -19,7 +19,7 @@ const item = (code: string, o: Partial<ItemMasterItem> = {}): ItemMasterItem => 
   gstCode: '18', enabled: true, type: 'SIMPLE', skuType: 'GOODS', skuCategory: 'MAIN', updated: '', components: [], ...o,
 });
 const reg = (id: number, code: string, o: Partial<RegistrySku> = {}): RegistrySku => ({
-  id, code, productName: `Name ${code}`, mrp: 100, ean: null, hsn: '33049990', gstRate: 18, enabled: true, type: 'SIMPLE', category: 'SINGLE', postfgHas: true, ...o,
+  id, code, productName: `Name ${code}`, mrp: 100, ean: null, hsn: '33049990', gstRate: 18, enabled: true, type: 'SIMPLE', category: 'SINGLE', brand: 'mCaffeine', postfgHas: true, ...o,
 });
 const sku = (id: string, code: string, o: Partial<PostfgSku> = {}): PostfgSku => ({
   id, code, productName: `Name ${code}`, mrp: 100, ean: null, hsn: '33049990', gstTaxType: '18', brand: 'mCaffeine', isActive: true, commonSkuId: null, ...o,
@@ -84,12 +84,21 @@ describe('planSync', () => {
       skus: [sku('11', 'A1')],
     });
     expect(p.registryUpdates).toEqual([{ id: 1, code: 'A1', set: {
-      product_name: 'New name', mrp: 499, ean_code: '8906129573963', hsn_code: '33049991', gst_rate: 2.5, uniware_category: 'COMBO',
+      product_name: 'New name', mrp: 499, ean_code: '8906129573963', hsn_code: '33049991', gst_rate: 2.5, uniware_category: 'COMBO', uniware_brand: 'Hyphen',
     } }]);
     expect(p.skuUpdates[0].set).toEqual({
       product_name: 'New name', mrp: 499, ean_code: '8906129573963', hsn_code: '33049991', gst_tax_type: '2.5', brand_name: 'Hyphen',
     });
     expect(p.linkCodes).toEqual(['A1']);
+  });
+
+  it('registry uniware_brand: canonical for new and existing rows; a blank or unknown brand keeps what the registry has', () => {
+    const p = plan({
+      items: [item('A1', { brand: 'MCAFFEINE SHADES' }), item('A2', { brand: '' }), item('A3', { brand: 'Nope' }), item('N1', { brand: 'FEIN' })],
+      registry: [reg(1, 'A1', { brand: null }), reg(2, 'A2', { brand: 'Hyphen' }), reg(3, 'A3', { brand: 'DND' })],
+    });
+    expect(p.registryUpdates).toEqual([{ id: 1, code: 'A1', set: { uniware_brand: 'mCaffeine' } }]);
+    expect(p.registryInserts.map((r) => [r.code, r.values.uniware_brand])).toEqual([['N1', 'Fien']]);
   });
 
   it('EAN: an invalid one or one another SKU holds stays out of the registry (listed); master_skus takes Uniware\'s', () => {

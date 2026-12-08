@@ -35,11 +35,11 @@ const bool = (v: unknown): boolean | null => (v === null || v === undefined ? nu
 /** Our side as the plan needs it (inside the transaction for apply, so it is the state that is written over). */
 const readState = async (m: EntityManager) => {
   const registry = (await m.query<Record<string, unknown>[]>(
-    `SELECT id, sku_code, product_name, mrp, ean_code, hsn_code, gst_rate, uniware_enabled, uniware_type, uniware_category, postfg_has FROM ${T.COMMON_SKUS}`,
+    `SELECT id, sku_code, product_name, mrp, ean_code, hsn_code, gst_rate, uniware_enabled, uniware_type, uniware_category, uniware_brand, postfg_has FROM ${T.COMMON_SKUS}`,
   )).map((r): RegistrySku => ({
     id: Number(r.id), code: String(r.sku_code), productName: (r.product_name as string | null) ?? null, mrp: num(r.mrp), ean: (r.ean_code as string | null) ?? null,
     hsn: (r.hsn_code as string | null) ?? null, gstRate: num(r.gst_rate), enabled: bool(r.uniware_enabled), type: (r.uniware_type as string | null) ?? null,
-    category: (r.uniware_category as string | null) ?? null, postfgHas: bool(r.postfg_has) === true,
+    category: (r.uniware_category as string | null) ?? null, brand: (r.uniware_brand as string | null) ?? null, postfgHas: bool(r.postfg_has) === true,
   }));
   const skus = (await m.query<Record<string, unknown>[]>(
     `SELECT id, pep_code, product_name, mrp, ean_code, hsn_code, gst_tax_type, brand_name, is_active, common_sku_id FROM ${T.MASTER_SKUS}`,
@@ -72,10 +72,10 @@ const readPrefgCodes = async (m: EntityManager): Promise<Set<string> | null> => 
 
 /** common_skus rows of the plan: bulk INSERT; a chunk that hits a duplicate is done row by row (registry.ts rules). */
 const insertRegistry = async (m: EntityManager, plan: SyncPlan): Promise<void> => {
-  const cols = ['sku_code', 'product_name', 'mrp', 'ean_code', 'hsn_code', 'gst_rate', 'uniware_enabled', 'uniware_type', 'uniware_category', 'created_by_app'];
+  const cols = ['sku_code', 'product_name', 'mrp', 'ean_code', 'hsn_code', 'gst_rate', 'uniware_enabled', 'uniware_type', 'uniware_category', 'uniware_brand', 'created_by_app'];
   const valuesOf = (r: { code: string; values: RegistryValues }, ean = r.values.ean_code) => [
     r.code, r.values.product_name, r.values.mrp, ean, r.values.hsn_code, r.values.gst_rate, r.values.uniware_enabled, r.values.uniware_type,
-    r.values.uniware_category, COMMON_APP.UNIWARE,
+    r.values.uniware_category, r.values.uniware_brand, COMMON_APP.UNIWARE,
   ];
   for (let i = 0; i < plan.registryInserts.length; i += 500) {
     const part = plan.registryInserts.slice(i, i + 500);

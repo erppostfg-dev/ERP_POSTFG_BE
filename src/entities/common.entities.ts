@@ -92,6 +92,10 @@ export class CommonSku {
   @Column({ name: 'uniware_category', type: 'varchar', length: 100, nullable: true })
   uniwareCategory: string | null;
 
+  /** Uniware's brand, canonical by common_brand_aliases (the Uniware SKU sync writes it; Pre-FG's import reads it). */
+  @Column({ name: 'uniware_brand', type: 'varchar', length: 100, nullable: true })
+  uniwareBrand: string | null;
+
   /** The last Uniware Item Master run that listed it. */
   @Column({ name: 'uniware_seen_at', type: 'datetime', precision: 6, nullable: true })
   uniwareSeenAt: Date | null;

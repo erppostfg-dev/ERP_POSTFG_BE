@@ -8,7 +8,8 @@ import { prefgClass } from './prefg-rule';
  * What one Uniware Item Master run changes (2026-12-02, owner's rules), worked out WITHOUT the database (the service
  * reads the state, this plans, the service writes the plan in one transaction - or only stores the report):
  *   a) common_skus: EVERY Uniware item (excluded test codes skipped): name, MRP, EAN, HSN, GST rate, enabled, type,
- *      category; new ones created_by_app 'uniware'. brand_id stays NULL here.
+ *      category, brand (uniware_brand, canonical as in b; blank / unknown = kept); new ones created_by_app 'uniware'.
+ *      brand_id (Pre-FG's) stays NULL here.
  *   b) master_skus: existing codes get name, MRP, EAN, HSN, gst_tax_type (the mapped rate as text, e.g. "2.5"), brand (canonical, by
  *      common_brand_aliases), is_active (disabled = 0, enabled = 1) and common_sku_id; new codes are added only when
  *      ENABLED (all types, bundles too), active.
@@ -39,6 +40,7 @@ export interface RegistrySku {
   enabled: boolean | null;
   type: string | null;
   category: string | null;
+  brand: string | null;
   postfgHas: boolean;
 }
 
@@ -79,6 +81,7 @@ export interface RegistryValues {
   uniware_enabled: number;
   uniware_type: string | null;
   uniware_category: string | null;
+  uniware_brand: string | null;
 }
 
 export interface FieldChange {
@@ -243,6 +246,7 @@ export const planSync = (input: PlanInput): SyncPlan => {
       uniware_enabled: it.enabled ? 1 : 0,
       uniware_type: !isBlank(it.type) ? cut(it.type, 20) : reg?.type ?? null,
       uniware_category: !isBlank(it.category) ? cut(it.category, 100) : reg?.category ?? null,
+      uniware_brand: typeof brand === 'string' ? reg?.brand ?? null : brand.brand,
     };
     if (reg) {
       if (isBlank(it.name)) blank('product_name', reg.productName, 'registry');
@@ -252,6 +256,7 @@ export const planSync = (input: PlanInput): SyncPlan => {
       const now: RegistryValues = {
         product_name: reg.productName, mrp: reg.mrp, ean_code: reg.ean, hsn_code: reg.hsn, gst_rate: reg.gstRate,
         uniware_enabled: reg.enabled === null ? -1 : reg.enabled ? 1 : 0, uniware_type: reg.type, uniware_category: reg.category,
+        uniware_brand: reg.brand,
       };
       const set: Partial<RegistryValues> = {};
       for (const k of Object.keys(want) as (keyof RegistryValues)[]) {
