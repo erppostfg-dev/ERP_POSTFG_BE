@@ -215,7 +215,7 @@ describe('settings', () => {
   it('defaults with nothing stored; save checks every value; history', async () => {
     const s = (await get(viewer, '/settings').expect(200)).body.data;
     expect(s.settings).toEqual({
-      b2bMinShelfMonths: 18, b2cReplenishDays: 15, recallCostPerUnit: 6, transferDays: 2, ftlMinKg: 400, dailyRunTime: '08:00',
+      b2bMinShelfMonths: 18, b2cReplenishDays: 15, replenishDaysMwhToCwh: 35, replenishDaysMarketplace: 45, recallCostPerUnit: 6, transferDays: 2, ftlMinKg: 400, dailyRunTime: '08:00',
       tieOrderB2b: 'hold,transfer,appointment_change,cancel_short', tieOrderB2c: 'cancel_short,hold,transfer,appointment_change',
       overrideReasons: 'Stock expected sooner;Channel relationship;Data incorrect;Other',
     });
