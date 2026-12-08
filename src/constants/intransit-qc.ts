@@ -121,7 +121,7 @@ export const QC_STEP = {
 // ---- portal robots (R2, 2026-12-03; plan ~/.claude/plans/qc-r2-robots-plan-v2.md) ------------------------------------
 
 /** The portals whose files a B2B build for today fetches by robot, in the order they are opened. */
-export const QC_PORTALS = ['zepto', 'purplle', 'instamart'] as const;
+export const QC_PORTALS = ['zepto', 'purplle', 'instamart', 'nykaa', 'blinkit'] as const;
 export type QcPortal = (typeof QC_PORTALS)[number];
 export type QcPortalReportKind = 'soh' | 'grn';
 
@@ -139,6 +139,10 @@ export const QC_PORTAL_REPORTS: readonly QcPortalReport[] = [
   { portal: 'zepto', report: 'grn', file: 'Zepto_GRN.csv', portalName: 'GRN' },
   { portal: 'purplle', report: 'grn', file: 'Purplle_GRN.csv', portalName: 'PO' },
   { portal: 'instamart', report: 'soh', file: 'Instamart_SOH.csv', portalName: 'Stock On Hand' },
+  // R3 (2026-12-08): Nykaa SOH + GRN in ONE login a day; Blinkit SOH (its GRN comes by mail)
+  { portal: 'nykaa', report: 'soh', file: 'Nykaa_SOH.csv', portalName: 'Inventory Details' },
+  { portal: 'nykaa', report: 'grn', file: 'Nykaa_GRN.csv', portalName: 'GRN Report' },
+  { portal: 'blinkit', report: 'soh', file: 'Blinkit_SOH.csv', portalName: 'SOH Details Excel' },
 ];
 
 /** Where each portal is (checked in the lab, 2026-11-19 .. 12-01). */
@@ -146,6 +150,13 @@ export const QC_PORTAL_URLS = {
   zepto: { login: 'https://brands.zepto.co.in/login', reports: 'https://brands.zepto.co.in/vendor/reports' },
   purplle: { login: 'https://purplle.finapiq.com/signIn', home: 'https://purplle.finapiq.com/vda?tab=vendor_portal', grn: 'https://purplle.finapiq.com/vda?tab=for_verification' },
   instamart: { login: 'https://partner.instamart.in/', downloads: 'https://partner.instamart.in/im-vendor/downloads' },
+  nykaa: {
+    login: 'https://seller.nykaa.com/login',
+    history: 'https://seller.nykaa.com/download-history',
+    grn: 'https://seller.nykaa.com/warehouse/grn-listing',
+    inventory: 'https://seller.nykaa.com/planning/catalogue/listing',
+  },
+  blinkit: { login: 'https://partnersbiz.com/', soh: 'https://partnersbiz.com/app/soh', requests: 'https://partnersbiz.com/app/report-requests' },
 } as const;
 
 /** The saved login of each portal (s3/caches.ts CACHE_FILES). */
@@ -153,7 +164,15 @@ export const QC_PORTAL_SESSION_FILE: Readonly<Record<QcPortal, string>> = {
   zepto: 'zepto-session.json',
   purplle: 'purplle-session.json',
   instamart: 'instamart-session.json',
+  nykaa: 'nykaa-session.json',
+  blinkit: 'blinkit-session.json',
 };
+
+/**
+ * Portals that must run in Chrome's new headless (the full browser, hidden) whatever QC_ROBOT_BROWSER says: Nykaa's
+ * bot check refused the headless shell (lab, 2026-11-19 / 12-01).
+ */
+export const QC_PORTAL_NEEDS_NEW_HEADLESS: readonly QcPortal[] = ['nykaa'];
 
 /** How a report of a build ended. */
 export const QC_PORTAL_STATUS = {

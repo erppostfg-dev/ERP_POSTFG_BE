@@ -77,7 +77,7 @@ import { logError } from '../../utils/classify-error';
 import { logContext } from '../../utils/log-context';
 import { runJob } from '../../utils/log-call';
 import { buildQc } from './qc/build';
-import { fetchPortals } from './qc/portals/fetch';
+import { fetchPortals, portalJobTimeoutMs } from './qc/portals/fetch';
 import { robotsAllowed } from './qc/portals/guard';
 import type { PortalJobResult } from './qc/portals/types';
 import type { QcResult } from './qc/pipeline';
@@ -1009,7 +1009,7 @@ const execute = async (id: string): Promise<void> => {
           runId: id, asOf: run.asOf as string, who, log: onLog, signal, outDir,
           refused: () => robotsAllowed({ storage: stored, db: AppDataSource.isInitialized }).reason,
           waiting: workersWaiting,
-          runJob: (portal, makeJob, onAsk) => runSellerHubJob<PortalJobResult>(`qc-${portal}`, makeJob, env.intransit.qcRobots.timeoutMin * 60_000, onLog, {
+          runJob: (portal, makeJob, onAsk) => runSellerHubJob<PortalJobResult>(`qc-${portal}`, makeJob, portalJobTimeoutMs(portal), onLog, {
             signal, onAsk, wrap: (go) => withLock(`qc:portal:${portal}`, go, 0),
           }),
         }),

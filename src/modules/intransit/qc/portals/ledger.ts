@@ -115,10 +115,71 @@ export const readDay = async (day: string): Promise<LedgerEntry[]> => {
   return rows.map((r) => parse(r.value)).filter((x): x is LedgerEntry => !!x);
 };
 
-/** Rows older than QC_PORTAL_LEDGER_DAYS go. */
+/** Rows older than QC_PORTAL_LEDGER_DAYS go (the requests and the logins of the day). */
 export const cleanupLedger = async (nowMs = Date.now()): Promise<void> => {
   await AppDataSource.query(
-    `DELETE FROM ${TABLES.APP_STATE} WHERE state_key LIKE ? AND updated_at < ?`,
-    [`${APP_STATE_KEY.QC_REQUESTS}:%`, new Date(nowMs - QC_PORTAL_LEDGER_DAYS * DAY_MS)],
+    `DELETE FROM ${TABLES.APP_STATE} WHERE (state_key LIKE ? OR state_key LIKE ?) AND updated_at < ?`,
+    [`${APP_STATE_KEY.QC_REQUESTS}:%`, `${APP_STATE_KEY.QC_LOGINS}:%`, new Date(nowMs - QC_PORTAL_LEDGER_DAYS * DAY_MS)],
+  );
+};
+
+// ---- a portal's logins of the day (2026-12-08) ----------------------------------------------------------------------
+
+/**
+ * qc:login:<portal>:<day>: logins with a mailed code that day, and a block (Nykaa's CAPTCHA, Blinkit's Cloudflare
+ * page) that keeps the robots off that portal until the next IST day. Never a bypass: a person decides.
+ */
+export interface LoginDay {
+  count: number;
+  lastAt?: string | null;
+  blocked?: string | null;
+  blockedAt?: string | null;
+}
+
+export const loginDayKey = (portal: QcPortal, day: string): string => `${APP_STATE_KEY.QC_LOGINS}:${portal}:${day}`;
+
+/** Why a login with a mailed code may not be made now, or null. max = null: no daily cap. */
+export const loginRefusal = (d: LoginDay | null, max: number | null): string | null => {
+  if (d?.blocked) return `blocked today at ${istTime(d.blockedAt)} (${d.blocked}) - not tried again before tomorrow; upload the file by hand`;
+  if (max !== null && (d?.count ?? 0) >= max) return `the ${max} login(s) allowed today were used (last at ${istTime(d?.lastAt)}) - upload the file by hand`;
+  return null;
+};
+
+export const readLoginDay = async (portal: QcPortal, day: string): Promise<LoginDay | null> => {
+  const [row] = (await AppDataSource.query(`SELECT value FROM ${TABLES.APP_STATE} WHERE state_key = ?`, [loginDayKey(portal, day)])) as { value: unknown }[];
+  if (!row?.value) return null;
+  return (typeof row.value === 'string' ? JSON.parse(row.value) : row.value) as LoginDay;
+};
+
+/**
+ * Counts one login with a mailed code BEFORE the code is asked for; refused (with why) when the day's cap is reached or
+ * the portal is blocked today. One UPDATE with the cap in its WHERE, so two builds cannot both pass.
+ */
+export const claimLogin = async (portal: QcPortal, day: string, max: number | null, nowMs = Date.now()): Promise<{ ok: true } | { ok: false; reason: string }> => {
+  const key = loginDayKey(portal, day);
+  const at = new Date(nowMs);
+  await AppDataSource.query(
+    `INSERT IGNORE INTO ${TABLES.APP_STATE} (state_key, value, updated_at) VALUES (?, CAST(? AS JSON), ?)`,
+    [key, JSON.stringify({ count: 0 } satisfies LoginDay), at],
+  );
+  const res = (await AppDataSource.query(
+    `UPDATE ${TABLES.APP_STATE}
+        SET value = JSON_SET(value, '$.count', CAST(JSON_EXTRACT(value, '$.count') AS UNSIGNED) + 1, '$.lastAt', ?), updated_at = ?
+      WHERE state_key = ?
+        AND (JSON_EXTRACT(value, '$.blocked') IS NULL OR JSON_TYPE(JSON_EXTRACT(value, '$.blocked')) = 'NULL')
+        AND (? IS NULL OR CAST(JSON_EXTRACT(value, '$.count') AS UNSIGNED) < ?)`,
+    [at.toISOString(), at, key, max, max],
+  )) as { affectedRows?: number };
+  if (res.affectedRows === 1) return { ok: true };
+  return { ok: false, reason: loginRefusal(await readLoginDay(portal, day), max) ?? 'not allowed now' };
+};
+
+/** Marks the portal blocked for the rest of the day (CAPTCHA / Cloudflare). */
+export const blockLoginDay = async (portal: QcPortal, day: string, why: string, nowMs = Date.now()): Promise<void> => {
+  const at = new Date(nowMs);
+  await AppDataSource.query(
+    `INSERT INTO ${TABLES.APP_STATE} (state_key, value, updated_at) VALUES (?, CAST(? AS JSON), ?)
+       ON DUPLICATE KEY UPDATE value = JSON_SET(value, '$.blocked', ?, '$.blockedAt', ?), updated_at = ?`,
+    [loginDayKey(portal, day), JSON.stringify({ count: 0, blocked: why, blockedAt: at.toISOString() } satisfies LoginDay), at, why.slice(0, 200), at.toISOString(), at],
   );
 };

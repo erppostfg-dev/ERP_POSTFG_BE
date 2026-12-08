@@ -4,7 +4,7 @@ import { env } from '../../../../config/env';
 import { APP_STATE_KEY, ERROR_CODES, QC_GRN_FILES, QC_PORTAL_REPORTS, QC_PORTAL_STATUS, QC_PORTALS, QcPortal, QcPortalReport, QcPortalReportKind, QcPortalStatus } from '../../../../constants';
 import { readQcFile, tableCsv } from '../files';
 import { mergeIntoHistory, QcWho, saveQcInput, saveRefusedQcInput } from '../store';
-import { claim, claimRefusal, cleanupLedger, decide, grnRange, istTime, LedgerEntry, ledgerKey, readDay, readEntry, updateEntry } from './ledger';
+import { blockLoginDay, claim, claimLogin, claimRefusal, cleanupLedger, decide, grnRange, istTime, LedgerEntry, ledgerKey, LoginDay, loginRefusal, readDay, readEntry, readLoginDay, updateEntry } from './ledger';
 import type { PortalCreds, PortalJob, PortalJobReport, PortalJobResult, WorkerAnswer, WorkerAsk } from './types';
 
 /*
@@ -33,7 +33,20 @@ export interface PortalReportStatus {
 }
 
 /** The portal prepares the report in a list (collect later); Purplle's Export hands the file over at once. */
-export const QUEUED: Readonly<Record<QcPortal, boolean>> = { zepto: true, purplle: false, instamart: true };
+export const QUEUED: Readonly<Record<QcPortal, boolean>> = { zepto: true, purplle: false, instamart: true, nykaa: true, blinkit: true };
+
+/** Logins with a mailed code allowed per IST day (null = no cap): Nykaa's CAPTCHA came after ~5 (user rule: 1). */
+export const maxLoginsOf = (portal: QcPortal): number | null => (portal === 'nykaa' ? env.intransit.qcRobots.nykaaMaxLogins : null);
+
+/** How long a portal's job looks for its reports: Nykaa cannot log in again later to collect, so longer. */
+export const lookMsOf = (portal: QcPortal): number => {
+  const q = env.intransit.qcRobots;
+  return portal === 'nykaa' ? Math.max(q.lookS * 1000, q.nykaaLookMin * 60_000) : q.lookS * 1000;
+};
+
+/** One portal job's time limit: its look time + ~6 min for the login and the clicks, at least QC_PORTAL_TIMEOUT_MIN. */
+export const portalJobTimeoutMs = (portal: QcPortal): number =>
+  Math.max(env.intransit.qcRobots.timeoutMin * 60_000, lookMsOf(portal) * 2 + 6 * 60_000);
 
 export type OnPortalAsk = (q: WorkerAsk) => Promise<Omit<WorkerAnswer, 'type' | 'id'>>;
 
@@ -66,9 +79,12 @@ export interface Ledger {
   claim: typeof claim;
   updateEntry: typeof updateEntry;
   cleanup: typeof cleanupLedger;
+  readLoginDay: typeof readLoginDay;
+  claimLogin: typeof claimLogin;
+  blockLoginDay: typeof blockLoginDay;
 }
 
-const realLedger: Ledger = { readDay, readEntry, claim, updateEntry, cleanup: cleanupLedger };
+const realLedger: Ledger = { readDay, readEntry, claim, updateEntry, cleanup: cleanupLedger, readLoginDay, claimLogin, blockLoginDay };
 
 export type IntakeResult = { ok: true; rows: number } | { ok: false; problem: string };
 
@@ -105,6 +121,8 @@ export const credsOf = (portal: QcPortal): { creds: PortalCreds } | { missing: s
   const q = env.intransit.qcRobots;
   if (portal === 'zepto') return q.zepto.user && q.zepto.password ? { creds: { user: q.zepto.user, password: q.zepto.password } } : { missing: 'ZEPTO_USER / ZEPTO_PASSWORD' };
   if (portal === 'purplle') return q.purplle.user && q.purplle.pan ? { creds: { user: q.purplle.user, pan: q.purplle.pan } } : { missing: 'PURPLLE_USER / PURPLLE_PAN' };
+  if (portal === 'nykaa') return q.nykaa.user ? { creds: { user: q.nykaa.user } } : { missing: 'NYKAA_USER' };
+  if (portal === 'blinkit') return q.blinkit.user ? { creds: { user: q.blinkit.user } } : { missing: 'BLINKIT_USER' };
   return q.instamart.user ? { creds: { user: q.instamart.user } } : { missing: 'INSTAMART_USER' };
 };
 
@@ -125,7 +143,7 @@ export const fetchPortals = async (deps: FetchDeps): Promise<PortalReportStatus[
 
   const refused = deps.refused();
   if (refused) {
-    log(`Portal robots skipped: ${refused} - upload the Zepto / Purplle / Instamart files by hand`);
+    log(`Portal robots skipped: ${refused} - upload the portal files by hand`);
     for (const rep of QC_PORTAL_REPORTS) set(rep, QC_PORTAL_STATUS.SKIPPED, { message: `robots off: ${refused}` });
     return result();
   }
@@ -135,6 +153,15 @@ export const fetchPortals = async (deps: FetchDeps): Promise<PortalReportStatus[
 
   /** The main process's side of a job's questions. */
   const onAsk = (portal: QcPortal): OnPortalAsk => async (ask) => {
+    if (ask.op === 'login') {
+      // counted in look-only too: the robot still logs in for real
+      const got = await ledger.claimLogin(portal, asOf, maxLoginsOf(portal), now());
+      return got.ok ? { ok: true } : { ok: false, reason: got.reason };
+    }
+    if (ask.op === 'block') {
+      await ledger.blockLoginDay(portal, asOf, ask.why, now());
+      return { ok: true };
+    }
     if (ask.op === 'update') {
       if (!ask.key.startsWith(`${APP_STATE_KEY.QC_REQUESTS}:${portal}:`) || !ask.key.endsWith(`:${asOf}`)) return { ok: false, reason: 'not this job\'s portal or day' };
       await ledger.updateEntry(ask.key, ask.patch);
@@ -188,7 +215,7 @@ export const fetchPortals = async (deps: FetchDeps): Promise<PortalReportStatus[
     if (behind) log(`${behind} other job(s) are waiting behind the portal robots`);
     const makeJob = (cacheDir: string): PortalJob => ({
       kind: 'qc-portal', portal, mode, lookOnly: q.lookOnly, reports, creds, cacheDir, outDir: path.join(deps.outDir, `${portal}-${mode}`), asOf,
-      lookMs: q.lookS * 1000, browser: q.browser, light: q.light,
+      lookMs: lookMsOf(portal), browser: q.browser, light: q.light,
     });
     try {
       return await settle(await deps.runJob(portal, makeJob, onAsk(portal)));
@@ -209,9 +236,25 @@ export const fetchPortals = async (deps: FetchDeps): Promise<PortalReportStatus[
   const later = new Map<QcPortal, { reports: QcPortalReportKind[]; creds: PortalCreds }>();
   for (const portal of QC_PORTALS) {
     const reps = QC_PORTAL_REPORTS.filter((r) => r.portal === portal);
+    if (q.portals.length && !q.portals.includes(portal)) {
+      for (const rep of reps) set(rep, QC_PORTAL_STATUS.SKIPPED, { message: 'this portal is not in QC_ROBOTS_PORTALS - upload the file by hand' });
+      continue;
+    }
     const c = (deps.creds ?? credsOf)(portal);
     if ('missing' in c) {
       for (const rep of reps) set(rep, QC_PORTAL_STATUS.SKIPPED, { message: `no login set (${c.missing})` });
+      continue;
+    }
+    // a CAPTCHA / Cloudflare page earlier today: not opened again before tomorrow (never worked around)
+    const day: LoginDay | null = await ledger.readLoginDay(portal, asOf).catch(() => null);
+    if (day?.blocked) {
+      const why = loginRefusal(day, null) as string;
+      for (const rep of reps) {
+        const e = today.get(keyOf(portal, rep.report));
+        if (e?.downloadedAt) set(rep, QC_PORTAL_STATUS.ALREADY, { requestedAt: e.clickedAt, downloadedAt: e.downloadedAt, rows: e.rows, message: `downloaded at ${istTime(e.downloadedAt)}` });
+        else set(rep, QC_PORTAL_STATUS.LOGIN_NEEDED, { requestedAt: e?.clickedAt, message: why });
+      }
+      log(`${portal}: not opened - ${why}`);
       continue;
     }
     const jobs: PortalJobReport[] = [];
