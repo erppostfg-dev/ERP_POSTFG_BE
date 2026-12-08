@@ -163,6 +163,7 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
 const summaryOf = (pos: EnginePoOut[], capacity: Record<string, unknown>, overdue: { units: number; lines: number }) => {
   const byTag: Record<string, { pos: number; remainingValue: number; lossValue: number }> = {};
   const missing: Record<string, number> = {};
+  const defaulted: Record<string, number> = {};
   const recommended: Record<string, number> = {};
   let send = 0, sendValue = 0, loss = 0, remaining = 0;
   for (const p of pos) {
@@ -170,12 +171,13 @@ const summaryOf = (pos: EnginePoOut[], capacity: Record<string, unknown>, overdu
     t.pos++; t.remainingValue += p.remainingValue; t.lossValue += p.lossValue;
     byTag[p.tag] = t;
     for (const m of p.missing) missing[m] = (missing[m] ?? 0) + 1;
+    for (const m of p.defaulted) defaulted[m] = (defaulted[m] ?? 0) + 1;
     if (p.recommended) recommended[p.recommended] = (recommended[p.recommended] ?? 0) + 1;
     send += p.sendUnits; sendValue += p.sendValue; loss += p.lossValue; remaining += p.remainingValue;
   }
   const r2 = (n: number) => Math.round(n * 100) / 100;
   for (const t of Object.values(byTag)) { t.remainingValue = r2(t.remainingValue); t.lossValue = r2(t.lossValue); }
-  return { pos: pos.length, byTag, recommended, missing, sendUnits: send, sendValue: r2(sendValue), lossValue: r2(loss), remainingValue: r2(remaining), capacity, overduePurchases: overdue };
+  return { pos: pos.length, byTag, recommended, missing, defaulted, sendUnits: send, sendValue: r2(sendValue), lossValue: r2(loss), remainingValue: r2(remaining), capacity, overduePurchases: overdue };
 };
 
 let running = false;
