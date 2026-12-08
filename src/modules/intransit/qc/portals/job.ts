@@ -1,14 +1,16 @@
 import fs from 'fs/promises';
 import path from 'path';
 import type { Page } from 'playwright';
-import { QC_PORTAL_SESSION_FILE, QC_PORTAL_STATUS, QcPortal } from '../../../../constants';
+import { QC_PORTAL_NEEDS_NEW_HEADLESS, QC_PORTAL_SESSION_FILE, QC_PORTAL_STATUS, QcPortal } from '../../../../constants';
 import { skipHeavyContent } from '../../sources/robot-files';
 import type { AskParent } from '../../worker-ask';
+import { blinkit } from './blinkit';
 import { Log, openPortalBrowser, pageState, savePortalSession } from './browser';
 import { guardInputs, guardReason } from './guard';
 import { instamart } from './instamart';
 import { LedgerEntry, ledgerKey } from './ledger';
-import { LoginNeeded, loginPortal } from './login';
+import { LoginGate, LoginNeeded, loginPortal } from './login';
+import { nykaa } from './nykaa';
 import { purplle } from './purplle';
 import type { PageRobot } from './robot';
 import type { PortalJob, PortalJobOutcome, PortalJobReport, PortalJobResult } from './types';
@@ -24,7 +26,7 @@ import { zepto } from './zepto';
  * QC_ROBOTS_LOOK_ONLY: steps 3-4 only look at the lists.
  */
 
-export const ROBOTS: Record<QcPortal, PageRobot> = { zepto, purplle, instamart };
+export const ROBOTS: Record<QcPortal, PageRobot> = { zepto, purplle, instamart, nykaa, blinkit };
 
 /** The main process must answer a claim within this, else the robot does not click. */
 export const CLAIM_ANSWER_MS = 30_000;
@@ -44,6 +46,21 @@ export interface PortalJobDeps {
 const realDeps: PortalJobDeps = { open: openPortalBrowser, login: loginPortal, robots: ROBOTS, guard: () => guardReason(guardInputs()) };
 
 type Step = { r: PortalJobReport; entry: LedgerEntry; done?: PortalJobOutcome; clickedAt?: string };
+
+/**
+ * The login's questions to the main process (2026-12-08): may a code be asked for (the day's cap, a block) - no answer
+ * in time = no login; and "blocked today" (CAPTCHA / Cloudflare).
+ */
+export const loginGate = (ask: AskParent): LoginGate => ({
+  async mayLogin() {
+    const a = await ask({ op: 'login' }, CLAIM_ANSWER_MS);
+    if (!a) return 'the server did not answer in time';
+    return a.ok ? null : a.reason ?? 'not allowed now';
+  },
+  async block(why) {
+    await ask({ op: 'block', why }, 5_000);
+  },
+});
 
 /** Step 3 for one report: claim, then click. Leaves `done` set when the report is finished here. */
 const requestOne = async (page: Page, robot: PageRobot, s: Step, job: PortalJob, log: Log, ask: AskParent): Promise<void> => {
@@ -86,12 +103,13 @@ export const runPortalJob = async (job: PortalJob, log: Log, ask: AskParent, dep
   const sessionFile = path.join(job.cacheDir, QC_PORTAL_SESSION_FILE[job.portal]);
   await fs.mkdir(job.outDir, { recursive: true });
   await fs.mkdir(job.cacheDir, { recursive: true });
-  const { browser, context, page } = await deps.open(sessionFile, { browser: job.browser, light: job.light });
+  const browserKind = QC_PORTAL_NEEDS_NEW_HEADLESS.includes(job.portal) ? 'new' : job.browser;
+  const { browser, context, page } = await deps.open(sessionFile, { browser: browserKind, light: job.light });
   const steps: Step[] = job.reports.map((r) => ({ r, entry: r.entry }));
   let codeUsedAt: string | undefined;
   try {
     try {
-      codeUsedAt = (await deps.login(job.portal, page, context, job.creds, sessionFile, log)).codeUsedAt ?? undefined;
+      codeUsedAt = (await deps.login(job.portal, page, context, job.creds, sessionFile, log, loginGate(ask))).codeUsedAt ?? undefined;
     } catch (err) {
       if (err instanceof LoginNeeded) return all(QC_PORTAL_STATUS.LOGIN_NEEDED, firstLine(err));
       throw err;

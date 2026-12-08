@@ -60,7 +60,11 @@ export interface PortalJobResult {
 
 export type WorkerAsk =
   | { type: 'ask'; id: number; op: 'claim'; entry: LedgerEntry }
-  | { type: 'ask'; id: number; op: 'update'; key: string; patch: Partial<LedgerEntry> };
+  | { type: 'ask'; id: number; op: 'update'; key: string; patch: Partial<LedgerEntry> }
+  /** Before a login with a mailed code: may it (the day's cap, a block)? Counted when ok (2026-12-08). */
+  | { type: 'ask'; id: number; op: 'login' }
+  /** The portal showed a CAPTCHA / Cloudflare page: no more visits today. */
+  | { type: 'ask'; id: number; op: 'block'; why: string };
 
 export interface WorkerAnswer {
   type: 'answer';

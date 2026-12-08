@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ERROR_CODES, type QcPortal } from '../../../constants';
 import { appError } from '../../../utils/AppError';
 import { FetchDeps, fetchPortals, Ledger, OnPortalAsk } from '../qc/portals/fetch';
-import { LedgerEntry, ledgerKey } from '../qc/portals/ledger';
+import { LedgerEntry, ledgerKey, LoginDay, loginDayKey, loginRefusal } from '../qc/portals/ledger';
 import type { PortalJob, PortalJobOutcome, PortalJobResult } from '../qc/portals/types';
 
 // The main-process side of the portal step, with a fake ledger, fake worker jobs and a fake intake (nothing real is opened).
@@ -10,8 +10,9 @@ import type { PortalJob, PortalJobOutcome, PortalJobResult } from '../qc/portals
 const DAY = '2026-12-03';
 const NOON = Date.parse(`${DAY}T12:00:00+05:30`);
 
-const memLedger = (rows: LedgerEntry[] = []): Ledger & { rows: Map<string, LedgerEntry> } => {
+const memLedger = (rows: LedgerEntry[] = []): Ledger & { rows: Map<string, LedgerEntry>; logins: Map<string, LoginDay> } => {
   const m = new Map(rows.map((e) => [ledgerKey(e.portal, e.report, e.day), e]));
+  const logins = new Map<string, LoginDay>();
   return {
     rows: m,
     readDay: async (day) => [...m.values()].filter((e) => e.day === day),
@@ -27,6 +28,19 @@ const memLedger = (rows: LedgerEntry[] = []): Ledger & { rows: Map<string, Ledge
       if (e) m.set(key, { ...e, ...patch });
     },
     cleanup: async () => undefined,
+    logins,
+    readLoginDay: async (portal, day) => logins.get(loginDayKey(portal, day)) ?? null,
+    claimLogin: async (portal, day, max) => {
+      const d = logins.get(loginDayKey(portal, day)) ?? { count: 0 };
+      const why = loginRefusal(d, max);
+      if (why) return { ok: false, reason: why };
+      logins.set(loginDayKey(portal, day), { ...d, count: d.count + 1, lastAt: new Date(NOON).toISOString() });
+      return { ok: true };
+    },
+    blockLoginDay: async (portal, day, why) => {
+      const d = logins.get(loginDayKey(portal, day)) ?? { count: 0 };
+      logins.set(loginDayKey(portal, day), { ...d, blocked: why, blockedAt: new Date(NOON).toISOString() });
+    },
   };
 };
 
@@ -77,14 +91,20 @@ describe('fetchPortals (the B2B build\'s portal step, 2026-12-03)', () => {
     const { deps, events } = setup({ refused: 'this is not the live database (mcaff_postfg_dev)' });
     const res = await fetchPortals(deps);
     expect(events).toEqual([]);
-    expect(res.map((r) => r.status)).toEqual(['skipped', 'skipped', 'skipped', 'skipped']);
+    expect(res.map((r) => r.status)).toEqual(Array(7).fill('skipped'));
   });
 
   it('a first build: one job per portal, every report claimed once, fetched, taken in, the ledger finished', async () => {
     const { deps, events, ledger } = setup();
     const res = await fetchPortals(deps);
-    expect(events).toEqual(['job zepto full soh:request,grn:request', 'job purplle full grn:request', 'job instamart full soh:request']);
-    expect(res.map((r) => `${r.file} ${r.status} ${r.rows}`)).toEqual(['Zepto_SOH.csv fetched 30', 'Zepto_GRN.csv fetched 12', 'Purplle_GRN.csv fetched 12', 'Instamart_SOH.csv fetched 30']);
+    expect(events).toEqual([
+      'job zepto full soh:request,grn:request', 'job purplle full grn:request', 'job instamart full soh:request',
+      'job nykaa full soh:request,grn:request', 'job blinkit full soh:request',
+    ]);
+    expect(res.map((r) => `${r.file} ${r.status} ${r.rows}`)).toEqual([
+      'Zepto_SOH.csv fetched 30', 'Zepto_GRN.csv fetched 12', 'Purplle_GRN.csv fetched 12', 'Instamart_SOH.csv fetched 30',
+      'Nykaa_SOH.csv fetched 30', 'Nykaa_GRN.csv fetched 12', 'Blinkit_SOH.csv fetched 30',
+    ]);
     const grn = ledger.rows.get(ledgerKey('zepto', 'grn', DAY));
     expect(grn).toMatchObject({ runId: '41', from: '2026-11-03', to: DAY, rowHint: 'h' });
     expect(grn?.downloadedAt).toBeTruthy();
@@ -110,10 +130,11 @@ describe('fetchPortals (the B2B build\'s portal step, 2026-12-03)', () => {
     const res = await fetchPortals(deps);
     expect(events).toEqual([
       'job zepto full soh:request,grn:request', 'job purplle full grn:request', 'job instamart full soh:request',
+      'job nykaa full soh:request,grn:request', 'job blinkit full soh:request',
       'sleep 300000',
       'job zepto collect soh:collect,grn:collect',
     ]);
-    expect(round).toBe(4);
+    expect(round).toBe(6);
     expect(res[0]).toMatchObject({ status: 'waiting' });
     expect(res[0].message).toMatch(/earlier copy is used/);
   });
@@ -144,7 +165,68 @@ describe('fetchPortals (the B2B build\'s portal step, 2026-12-03)', () => {
   it('a busy portal lock or a crashed job: skipped / failed, the build goes on', async () => {
     const { deps } = setup({ job: async (j) => { throw j.portal === 'zepto' ? appError(ERROR_CODES.INTRANSIT_BUSY, 'qc:portal:zepto') : new Error('the worker stopped (exit 1)'); } });
     const res = await fetchPortals(deps);
-    expect(res.map((r) => r.status)).toEqual(['skipped', 'skipped', 'failed', 'failed']);
+    expect(res.map((r) => r.status)).toEqual(['skipped', 'skipped', 'failed', 'failed', 'failed', 'failed', 'failed']);
+  });
+
+  it('Nykaa: one login with a code a day - the second ask is refused, with why', async () => {
+    const answers: string[] = [];
+    const job: JobFn = async (j, onAsk) => {
+      if (j.portal === 'nykaa') {
+        for (let i = 0; i < 2; i++) {
+          const a = await onAsk({ type: 'ask', id: 9, op: 'login' });
+          answers.push(a.ok ? 'ok' : `no: ${a.reason}`);
+        }
+      }
+      return clicking(() => ({}))(j, onAsk);
+    };
+    const { deps, ledger } = setup({ job });
+    await fetchPortals(deps);
+    expect(answers[0]).toBe('ok');
+    expect(answers[1]).toMatch(/^no: the 1 login\(s\) allowed today were used/);
+    expect(ledger.logins.get(loginDayKey('nykaa', DAY))?.count).toBe(1);
+  });
+
+  it('other portals have no daily login cap', async () => {
+    const answers: boolean[] = [];
+    const job: JobFn = async (j, onAsk) => {
+      if (j.portal === 'zepto') for (let i = 0; i < 3; i++) answers.push((await onAsk({ type: 'ask', id: 9, op: 'login' })).ok);
+      return clicking(() => ({}))(j, onAsk);
+    };
+    await fetchPortals(setup({ job }).deps);
+    expect(answers).toEqual([true, true, true]);
+  });
+
+  it('a CAPTCHA / Cloudflare block: that portal is not opened again today; what was downloaded stays', async () => {
+    const job: JobFn = async (j, onAsk) => {
+      if (j.portal === 'blinkit') {
+        await onAsk({ type: 'ask', id: 9, op: 'block', why: "the site's bot check (Cloudflare) refused the robot" });
+        return j.reports.map((r) => ({ report: r.report, status: 'login_needed' as const, message: 'blocked' }));
+      }
+      return clicking(() => ({}))(j, onAsk);
+    };
+    const { deps, ledger } = setup({ job });
+    await fetchPortals(deps);
+    expect(ledger.logins.get(loginDayKey('blinkit', DAY))?.blocked).toMatch(/Cloudflare/);
+    const again = setup({ ledger });
+    const res = await fetchPortals(again.deps);
+    expect(again.events).toEqual([]);
+    const b = res.find((r) => r.portal === 'blinkit');
+    expect(b).toMatchObject({ status: 'login_needed' });
+    expect(b?.message).toMatch(/blocked today at .*Cloudflare.*not tried again before tomorrow/);
+  });
+
+  it('QC_ROBOTS_PORTALS leaves the other portals out (upload by hand)', async () => {
+    const { env } = await import('../../../config/env');
+    const before = env.intransit.qcRobots.portals;
+    env.intransit.qcRobots.portals = ['zepto'];
+    try {
+      const { deps, events } = setup();
+      const res = await fetchPortals(deps);
+      expect(events).toEqual(['job zepto full soh:request,grn:request']);
+      expect(res.find((r) => r.portal === 'blinkit')?.message).toMatch(/QC_ROBOTS_PORTALS/);
+    } finally {
+      env.intransit.qcRobots.portals = before;
+    }
   });
 
   it('no login set: skipped with the setting names', async () => {

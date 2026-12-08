@@ -2,7 +2,7 @@ import os from 'os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import type { LedgerEntry } from '../qc/portals/ledger';
-import { PortalJobDeps, runPortalJob } from '../qc/portals/job';
+import { loginGate, PortalJobDeps, runPortalJob } from '../qc/portals/job';
 import { LoginNeeded } from '../qc/portals/login';
 import type { PageRobot } from '../qc/portals/robot';
 import type { PortalJob, WorkerAnswer } from '../qc/portals/types';
@@ -34,7 +34,7 @@ const deps = (events: string[], o: Partial<PortalJobDeps> = {}): PortalJobDeps =
   return {
     open: (async () => ({ browser: { close: async () => undefined }, context, page: { setDefaultTimeout: () => undefined } })) as unknown as PortalJobDeps['open'],
     login: async () => { events.push('login'); return { codeUsedAt: null }; },
-    robots: { zepto: robot, purplle: robot, instamart: robot },
+    robots: { zepto: robot, purplle: robot, instamart: robot, nykaa: robot, blinkit: robot },
     guard: () => null,
     ...o,
   };
@@ -85,7 +85,7 @@ describe('portal job (worker): click only after the main process claimed the day
     const ev: string[] = [];
     const d = deps(ev);
     const robot = fakeRobot(ev, { state: 'pending', note: 'being prepared' });
-    const res = await runPortalJob(job(), log, asker(ev, () => ({ ok: true })), { ...d, robots: { zepto: robot, purplle: robot, instamart: robot } });
+    const res = await runPortalJob(job(), log, asker(ev, () => ({ ok: true })), { ...d, robots: { zepto: robot, purplle: robot, instamart: robot, nykaa: robot, blinkit: robot } });
     expect(res.outcomes[0]).toMatchObject({ status: 'waiting', message: 'being prepared' });
   });
   it('the worker guard refuses -> nothing opened', async () => {
@@ -102,5 +102,30 @@ describe('portal job (worker): click only after the main process claimed the day
     const res = await runPortalJob(job(), log, asker(ev, () => ({ ok: true })), deps(ev, { login: async () => { throw new LoginNeeded('two code mails'); } }));
     expect(ev).toEqual([]);
     expect(res.outcomes[0]).toMatchObject({ status: 'login_needed', message: 'two code mails' });
+  });
+});
+
+describe('portal job: the login gate and the browser (R3, 2026-12-08)', () => {
+  it('the login gets a gate that asks the main process; refused = why, no answer = no login', async () => {
+    const ev: string[] = [];
+    const refused = loginGate(asker(ev, () => ({ ok: false, reason: 'the 1 login(s) allowed today were used' })));
+    expect(await refused.mayLogin()).toMatch(/allowed today were used/);
+    expect(await loginGate(asker(ev, () => null)).mayLogin()).toMatch(/did not answer/);
+    expect(await loginGate(asker(ev, () => ({ ok: true }))).mayLogin()).toBeNull();
+    await loginGate(asker(ev, () => ({ ok: true }))).block('a CAPTCHA was shown');
+    expect(ev).toEqual(['ask login', 'ask login', 'ask login', 'ask block']);
+  });
+  it('Nykaa always opens in the new headless, whatever QC_ROBOT_BROWSER says; others as set', async () => {
+    const kinds: string[] = [];
+    for (const portal of ['nykaa', 'zepto'] as const) {
+      const ev: string[] = [];
+      const d = deps(ev);
+      const open = d.open;
+      d.open = (async (f: string | null, o: { browser: 'new' | 'shell'; light: boolean }) => { kinds.push(`${portal} ${o.browser}`); return open(f, o); }) as PortalJobDeps['open'];
+      d.login = async (_p, _pg, _c, _cr, _s, _l, gate) => { ev.push(gate ? 'login with gate' : 'login'); return { codeUsedAt: null }; };
+      await runPortalJob(job({ portal, reports: [{ report: 'soh', action: 'request', entry: entry('soh', { portal }) }] }), log, asker(ev, () => ({ ok: true })), d);
+      expect(ev[0]).toBe('login with gate');
+    }
+    expect(kinds).toEqual(['nykaa new', 'zepto shell']);
   });
 });
