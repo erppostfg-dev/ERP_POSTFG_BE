@@ -23,7 +23,8 @@ import { ChannelMapping } from '../../common/apply-mapping';
  */
 
 export const FLIPKART_QCOM_HEADER_NAMES: Record<string, string[]> = {
-  'PO#': ['PO#', 'PO', 'PO Number', 'PO No', 'Purchase Order', 'Purchase Order Number'],
+  // 'Purchase Order No': prod 2026-12-08 (FLSW0CYNACXG) and 2026-12-01: the model's label; was 'no PO number read'.
+  'PO#': ['PO#', 'PO', 'PO Number', 'PO No', 'Purchase Order', 'Purchase Order Number', 'Purchase Order No', 'Purchase Order Id', 'PO Id'],
   'ORDER DATE': ['ORDER DATE', 'PO Date', 'Order Date'],
   'PO Expiry': ['PO Expiry', 'PO Expiry Date', 'Expiry Date'],
   'SHIPPED TO ADDRESS': ['SHIPPED TO ADDRESS', 'Shipped To', 'Ship To Address', 'Shipping Address'],
