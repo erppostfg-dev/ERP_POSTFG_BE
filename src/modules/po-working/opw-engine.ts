@@ -21,6 +21,8 @@ import { addDays, daysBetween } from './opw-open-pos';
  *      picked (`whyNot`); the PO says why the winner won (`decision`),
  *   5. packing capacity per warehouse per day (tables x units per table) in the same order: a full day moves later while
  *      it still meets the last dispatch day.
+ * user 2026-12-08: a channel / warehouse rule not set = the sheet's way (`defaulted`: earliest date first, part can go,
+ * no capacity limit, pickable on arrival), counted once for Masters & settings; only PO data gaps stay on the PO (`missing`).
  * Rules missing in the masters are listed per PO (`missing`) and the engine works on without them (no minimum fill,
  * partial allowed, no capacity limit, buffer / putaway 0, unknown PO type = B2B shelf life = the strict one).
  */
@@ -68,7 +70,7 @@ export interface EnginePoOut {
   uid: number; poNumber: string; warehouse: string | null; tag: OpwTag; recommended: OpwOption | null;
   dispatchDay: string | null; mode: string | null; lastDispatch: string | null; packDay: string | null;
   remainingUnits: number; remainingValue: number; sendUnits: number; sendValue: number; lossValue: number;
-  fillPct: number | null; missing: string[]; reasons: string[]; capacityShort: boolean; rescued: boolean;
+  fillPct: number | null; missing: string[]; defaulted: string[]; reasons: string[]; capacityShort: boolean; rescued: boolean;
   /** Step 6: in plain words, why the recommendation (or why none). */
   decision: string;
   lines: LineOut[]; timeline: TimelinePoint[]; options: OptionOut[];
@@ -106,6 +108,7 @@ interface Work {
   /** Last day stock may arrive and still be packed in time. */
   readyBy: string;
   missing: string[];
+  defaulted: string[];
 }
 
 /** The last dispatch day by the fastest mode; null = no deadline. */
@@ -250,18 +253,21 @@ export const runEngine = (input: EngineIn): EngineOut => {
 
   for (const po of input.pos) {
     const rules = po.warehouse ? input.warehouses.get(po.warehouse) : undefined;
+    // PO data gaps: shown on the PO
     const missing: string[] = [];
     if (!po.poType) missing.push(M.PO_TYPE);
-    if (po.priority === null) missing.push(M.PRIORITY);
-    if (po.partialAllowed === null) missing.push(M.PARTIAL);
-    if (!rules || rules.capacity === null) missing.push(M.CAPACITY);
-    if (!rules || rules.putawayDays === null) missing.push(M.PUTAWAY);
+    // rules not set: the sheet's way is used, listed once in Masters & settings (user 2026-12-08)
+    const defaulted: string[] = [];
+    if (po.priority === null) defaulted.push(M.PRIORITY);
+    if (po.partialAllowed === null) defaulted.push(M.PARTIAL);
+    if (!rules || rules.capacity === null) defaulted.push(M.CAPACITY);
+    if (!rules || rules.putawayDays === null) defaulted.push(M.PUTAWAY);
     if (!po.lanes.length) missing.push(M.LANE);
     if (!po.deadline) missing.push(M.DEADLINE);
     const remainingUnits = po.lines.reduce((a, l) => a + l.remaining, 0);
     const base = (tag: OpwTag, reasons: string[]): EnginePoOut => ({
       uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag, recommended: null, dispatchDay: null, mode: null, lastDispatch: lastDispatchOf(po), packDay: null,
-      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '',
+      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '',
       lines: po.lines.map((l) => ({ ...l, now: 0, coming: [], transfers: [], short: l.remaining })), timeline: [], options: [],
     });
     if (!po.warehouse || !po.isMother || !mothers.has(po.warehouse)) { results.push(base(T.NOT_MOTHER, ['The PO\'s warehouse is not a mother warehouse: B2B POs go from the mother warehouses only'])); continue; }
@@ -272,7 +278,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const buffer = 0; // user 2026-12-08: same-day dispatch, no buffer days
     const lastDispatch = lastDispatchOf(po);
     const readyBy = lastDispatch ? addDays(lastDispatch, -buffer) : addDays(today, OPW_ENGINE.HORIZON_DAYS);
-    works.push({ po, buffer, putaway: rules?.putawayDays ?? 0, lastDispatch, readyBy, missing });
+    works.push({ po, buffer, putaway: rules?.putawayDays ?? 0, lastDispatch, readyBy, missing, defaulted });
   }
 
   // the agreed order (user 2026-12-07)
@@ -472,7 +478,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       dispatchDay: plan?.dispatchDay ?? null, mode: plan?.mode ?? null, lastDispatch, packDay,
       remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: plan?.units ?? 0, sendValue: r2(plan?.value ?? 0),
       lossValue: r2(plan ? plan.loss! : lossOf(po, 0, 0)),
-      fillPct: Math.round(fillOf(po, plan?.units ?? 0) * 10) / 10, missing: w.missing, reasons, capacityShort, rescued: rescued.has(po.uid), decision, lines, timeline, options,
+      fillPct: Math.round(fillOf(po, plan?.units ?? 0) * 10) / 10, missing: w.missing, defaulted: w.defaulted, reasons, capacityShort, rescued: rescued.has(po.uid), decision, lines, timeline, options,
     });
   }
 

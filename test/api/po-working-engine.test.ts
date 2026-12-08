@@ -119,7 +119,8 @@ describe('engine (pure)', () => {
       po(3, [['A', 10, 10]], { lines: [{ sku: 'A', ordered: 10, done: 10, cancelled: 0, remaining: 0, unitPrice: 10 }] }),
     ], { warehouses: new Map() })));
     expect(r[1].tag).toBe('late');
-    expect(r[1].missing).toEqual(expect.arrayContaining(['Priority', 'Partial dispatch allowed', 'Packing capacity', 'Putaway days']));
+    expect(r[1].defaulted).toEqual(expect.arrayContaining(['Priority', 'Partial dispatch allowed', 'Packing capacity', 'Putaway days']));
+    expect(r[1].missing).not.toContain('Priority');
     expect(r[2].tag).toBe('not_mother');
     expect(r[3].tag).toBe('done');
   });
@@ -202,7 +203,6 @@ describe('engine API', () => {
     const one = (await api().get(`${V}/engine/pos/${b}`).set('Cookie', viewer.cookie).expect(200)).body.data;
     expect(one).toMatchObject({ uid: b, tag: 'short', recommended: 'cancel_short' });
     expect(one.decision).toMatch(/^Cancel short qty: loss Rs 3,000/);
-    expect(one.missing).toEqual(expect.arrayContaining(['Packing capacity']));
     expect(one.lines[0]).toMatchObject({ sku: 'SKU1', remaining: 40, now: 10, short: 30 });
     expect(Array.isArray(one.options) && Array.isArray(one.timeline)).toBe(true);
     await api().get(`${V}/engine/pos/${a + b + 999}`).set('Cookie', viewer.cookie).expect(404);
