@@ -49,6 +49,7 @@
   "GET /bulk-orders/settings/notifications",
   "GET /bulk-orders/settings/orgs",
   "GET /bulk-orders/skus",
+  "GET /bulk-orders/states",
   "GET /channel-pulls",
   "GET /channel-pulls/:key/items",
   "GET /channel-pulls/:key/robot",

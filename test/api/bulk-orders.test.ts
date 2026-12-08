@@ -245,7 +245,7 @@ describe('bulk orders: create', () => {
       neededBy: '2020-01-01', mode: 'Plane', lines: [{ pepCode: 'SKU_A', qty: 0, discountPct: 101 }, { pepCode: 'SKU_A', qty: 1.5, discountPct: 10.555 }],
     }).expect(400);
     expect(fields(res).sort()).toEqual([
-      'address.pincode', 'lines[0].discountPct', 'lines[0].qty', 'lines[1].discountPct', 'lines[1].pepCode', 'lines[1].qty',
+      'address.pincode', 'address.state', 'lines[0].discountPct', 'lines[0].qty', 'lines[1].discountPct', 'lines[1].pepCode', 'lines[1].qty',
       'brand', 'mode', 'neededBy', 'orderedBy', 'receiverName', 'receiverPhone',
     ].sort());
     expect(fields(await create(mkt, order({ lines: [] })).expect(400))).toEqual(['lines']);
