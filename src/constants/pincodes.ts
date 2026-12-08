@@ -26,6 +26,7 @@ export const PINCODES = {
   /** Rows written per INSERT by the loader. */
   BATCH: 1000,
   /** The server keeps the whole list in memory (~19K pincodes) and reads it again after this long. */
+  EMPTY_RETRY_MS: 60_000, // list empty / unreadable (before the load or the migration): read again after a minute
   REFRESH_MS: 6 * 60 * 60_000,
   ROUTE: '/pincodes/:pincode',
 } as const;
