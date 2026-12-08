@@ -26,6 +26,7 @@ export * from './uniware-outside-order.entity';
 export * from './po-uniware-state.entity';
 export * from './master-channel-sku.entity';
 export * from './master-appointment-remark.entity';
+export * from './master-pincode.entity';
 export * from './master-channel.entity';
 export * from './master-courier-partner.entity';
 export * from './master-courier-rate.entity';

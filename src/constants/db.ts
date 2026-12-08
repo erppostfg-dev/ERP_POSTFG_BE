@@ -65,6 +65,8 @@ export const TABLES = {
   MASTER_SHIPMENT_STATUSES: 'master_shipment_statuses',
   MASTER_FINAL_STATUS_MAP: 'master_final_status_map',
   MASTER_APPOINTMENT_REMARKS: 'master_appointment_remarks',
+  /** One row per Indian pincode: city + state (2026-12-08, constants/pincodes.ts). */
+  MASTER_PINCODES: 'master_pincodes',
   SHIPMENT_LOGS: 'shipment_logs',
   // PO Overview team access (2026-10-14): what each team may do per column group, and each person's facilities.
   TEAM_COLUMN_ACCESS: 'team_column_access',
