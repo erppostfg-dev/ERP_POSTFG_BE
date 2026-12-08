@@ -125,7 +125,8 @@ const fillOf = (po: EnginePoIn, sendUnits: number): number => {
   return ordered > 0 ? Math.min(100, ((done + sendUnits) / ordered) * 100) : 100;
 };
 /** The fill the channel needs (null = none). No partial = 100 %. */
-const neededFill = (po: EnginePoIn): number | null => (po.partialAllowed === false ? 100 : po.minFillPct);
+// user 2026-12-08: no minimum fill % (any part that can go is sent); only 'partial not allowed' needs the full PO
+const neededFill = (po: EnginePoIn): number | null => (po.partialAllowed === false ? 100 : null);
 const remainingValueOf = (po: EnginePoIn) => po.lines.reduce((s, l) => s + l.remaining * l.unitPrice, 0);
 /** Loss when sending `units` worth `value` (+ recall cost): the rest, or the whole PO when below the channel's fill. */
 const lossOf = (po: EnginePoIn, units: number, value: number, recall = 0): number => {
@@ -252,10 +253,8 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const missing: string[] = [];
     if (!po.poType) missing.push(M.PO_TYPE);
     if (po.priority === null) missing.push(M.PRIORITY);
-    if (po.minFillPct === null) missing.push(M.MIN_FILL);
     if (po.partialAllowed === null) missing.push(M.PARTIAL);
     if (!rules || rules.capacity === null) missing.push(M.CAPACITY);
-    if (!rules || rules.bufferDays === null) missing.push(M.BUFFER);
     if (!rules || rules.putawayDays === null) missing.push(M.PUTAWAY);
     if (!po.lanes.length) missing.push(M.LANE);
     if (!po.deadline) missing.push(M.DEADLINE);
@@ -270,7 +269,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       results.push(base(T.DONE, [po.uniwareSent ? OPW_PACKAGES.DONE_REASON : po.closedInUniware ? 'Uniware shows its sale order as complete / cancelled' : 'Nothing left to send: Uniware has everything allocated / in process / complete']));
       continue;
     }
-    const buffer = rules?.bufferDays ?? 0;
+    const buffer = 0; // user 2026-12-08: same-day dispatch, no buffer days
     const lastDispatch = lastDispatchOf(po);
     const readyBy = lastDispatch ? addDays(lastDispatch, -buffer) : addDays(today, OPW_ENGINE.HORIZON_DAYS);
     works.push({ po, buffer, putaway: rules?.putawayDays ?? 0, lastDispatch, readyBy, missing });
