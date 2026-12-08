@@ -1,6 +1,8 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import multer from 'multer';
-import { BULK_DOCS, BULK_ORDERS } from '../constants';
+import { BULK_DOCS, BULK_ORDERS, ERROR_CODES, PINCODES, errorMessage } from '../constants';
+import { appError } from '../utils/AppError';
+import { ensurePincodes, pincodeInfo } from '../modules/pincodes/pincodes';
 import { requireAuth } from '../modules/auth/auth.middleware';
 import {
   addBulkLocation,
@@ -72,6 +74,17 @@ const send = (fn: (req: Request) => Promise<unknown>, status = 200) => async (re
     next(err);
   }
 };
+
+// the pincode list in memory before any address is checked (2026-12-08; read once, again every few hours)
+router.use((_req, _res, next) => { ensurePincodes().then(() => next(), next); });
+/** City + state of a pincode (2026-12-08): the forms fill them; 404 PINCODE_NOT_FOUND = type them. */
+router.get(PINCODES.ROUTE, requireAuth, send(async (req) => {
+  const pin = String(req.params.pincode).trim();
+  if (!BULK_ORDERS.PINCODE_RE.test(pin)) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'pincode', code: ERROR_CODES.FIELD_BAD_FORMAT, message: errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, 'pincode', '6 digits (not starting with 0)') }]);
+  const info = pincodeInfo(pin);
+  if (!info) throw appError(ERROR_CODES.PINCODE_NOT_FOUND, pin);
+  return info;
+}));
 
 router.get(BULK_ORDERS.ROUTES.LIST, requireAuth, async (req, res, next) => {
   try {

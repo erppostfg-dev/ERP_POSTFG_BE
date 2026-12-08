@@ -8,6 +8,7 @@ import {
 import { LOG_SOURCE } from '../../constants/logging';
 import { BulkOrder, BulkOrderReceiver, MasterPurchaseOrder, PoUpload, ShipmentLog, UniwareCreate } from '../../entities';
 import { appError } from '../../utils/AppError';
+import { ensurePincodes, pincodeInfo } from '../pincodes/pincodes';
 import { logError } from '../../utils/classify-error';
 import { log } from '../../utils/logger';
 import { openS3File } from '../email-intake/s3-mirror.service';
@@ -108,8 +109,11 @@ const requestFor = async (upload: Pick<PoUpload, 'id' | 'source' | 'uniwareCsvUr
   if (mine.length > 1) return { missing: [`${mine.length} receivers (several addresses) on one sale order from a child warehouse: create it in Uniware by hand, or send it back and process it again (one sale order per receiver)`] };
   const all = await AppDataSource.getRepository(BulkOrderReceiver).count({ where: { orderId: String(o.id) } });
   const to = all > 1 && mine.length === 1 ? mine[0] : o;
+  // the state of the pincode list when the pincode is on it (2026-12-08): Uniware refused typed states ("jammu", "Kolkata")
+  await ensurePincodes();
+  const known = pincodeInfo(to.pincode);
   return buildCreateRequest(csv, {
-    name: to.receiverName, line1: to.addressLine, city: to.city, state: to.state, pincode: to.pincode, gstin: o.gstin,
+    name: to.receiverName, line1: to.addressLine, city: to.city || known?.city || '', state: known?.state ?? to.state, pincode: to.pincode, gstin: o.gstin,
     phone: to.receiverPhone || fallbackPhone || null,
   });
 };

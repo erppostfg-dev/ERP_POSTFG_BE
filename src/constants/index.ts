@@ -42,6 +42,7 @@ export * from './notices';
 export * from './otp-portals';
 export * from './cache';
 export * from './bulk-orders';
+export * from './pincodes';
 export * from './sale-order';
 export * from './statuses';
 export * from './users';

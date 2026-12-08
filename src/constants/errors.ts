@@ -95,6 +95,7 @@ export const ERRORS = {
   UNIWARE_CREATE_TOO_MANY: define(400, (max: number) => `Pick at most ${max} POs to create in Uniware at once`),
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts)
   BULK_ORDER_NOT_FOUND: define(404, (id: string) => `Bulk order ${id} not found`),
+  PINCODE_NOT_FOUND: define(404, (pin: string) => `Pincode ${pin} is not in our pincode list: type the city and state yourself`),
   BULK_TYPE_NOT_ALLOWED: define(403, (type: string, needed: string) => `You cannot ${needed} ${type} bulk orders: ask an admin for that role`),
   BULK_NO_ORDER_ACCESS: define(403, () => 'You have no access to bulk orders: ask an admin for a Bulk Orders role'),
   BULK_ORDER_NOT_PENDING: define(409, (po: string, status: string) => `${po} is no longer waiting for approval (now ${status.replace(/_/g, ' ')}): reload it`),

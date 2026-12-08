@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { pincodeInfo } from '../pincodes/pincodes';
 import { EntityManager, In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
@@ -166,14 +167,20 @@ interface AddressIn { line: string; city: string; state: string; pincode: string
 export const checkAddress = (c: Checker, v: unknown, field: string = F.ADDRESS): AddressIn => {
   const a = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
   if (!v || typeof v !== 'object') c.add(field, errorMessage(ERROR_CODES.FIELD_REQUIRED, field));
-  const out = {
+  const pincode = c.text(a[F.PINCODE], `${field}.${F.PINCODE}`, 10);
+  const valid = BULK_ORDERS.PINCODE_RE.test(pincode);
+  if (pincode && !valid) c.add(`${field}.${F.PINCODE}`, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, `${field}.${F.PINCODE}`, '6 digits (not starting with 0)'));
+  // a pincode of our list (2026-12-08, master_pincodes): its state is the one saved (Uniware refused typed ones like
+  // "jammu" / "Kolkata"), its city fills an empty one; an unknown pincode keeps what was typed (both required)
+  const known = valid ? pincodeInfo(pincode) : null;
+  const city = c.text(a[F.CITY], `${field}.${F.CITY}`, BULK_ORDERS.CITY_MAX, !known);
+  const state = c.text(a[F.STATE], `${field}.${F.STATE}`, BULK_ORDERS.CITY_MAX, !known);
+  return {
     line: c.text(a[F.LINE], `${field}.${F.LINE}`, BULK_ORDERS.ADDRESS_MAX),
-    city: c.text(a[F.CITY], `${field}.${F.CITY}`, BULK_ORDERS.CITY_MAX),
-    state: c.text(a[F.STATE], `${field}.${F.STATE}`, BULK_ORDERS.CITY_MAX),
-    pincode: c.text(a[F.PINCODE], `${field}.${F.PINCODE}`, 10),
+    city: city || known?.city || '',
+    state: known?.state ?? state,
+    pincode,
   };
-  if (out.pincode && !BULK_ORDERS.PINCODE_RE.test(out.pincode)) c.add(`${field}.${F.PINCODE}`, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, `${field}.${F.PINCODE}`, '6 digits (not starting with 0)'));
-  return out;
 };
 
 /**
