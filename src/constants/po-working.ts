@@ -78,6 +78,10 @@ export const OPW_DEFAULT_SETTINGS = {
   b2bMinShelfMonths: 18,
   /** B2C channels: replenish for this many days of their sales. */
   b2cReplenishDays: 15,
+  /** PM 8 Dec: replenish days for mother -> child warehouse transfers (MUM_WAREHOUSE2 -> mCaff_Mumbai3 ...). */
+  replenishDaysMwhToCwh: 35,
+  /** PM 8 Dec: replenish days for Amazon / Myntra / Flipkart. */
+  replenishDaysMarketplace: 45,
   /** Cost of recalling one unit (Rs), used in the loss of a "Recall" option. */
   recallCostPerUnit: 6,
   /** Days to move stock between our warehouses. */
@@ -107,6 +111,8 @@ export type OpwSettings = { -readonly [K in keyof typeof OPW_DEFAULT_SETTINGS]: 
 export const OPW_SETTING_RANGE: Record<Exclude<keyof OpwSettings, (typeof OPW_TEXT_SETTINGS)[number]>, { min: number; max: number; int?: boolean }> = {
   b2bMinShelfMonths: { min: 0, max: 60, int: true },
   b2cReplenishDays: { min: 0, max: 120, int: true },
+  replenishDaysMwhToCwh: { min: 0, max: 120, int: true },
+  replenishDaysMarketplace: { min: 0, max: 120, int: true },
   recallCostPerUnit: { min: 0, max: 10_000 },
   transferDays: { min: 0, max: 30, int: true },
   ftlMinKg: { min: 0, max: 100_000 },

@@ -13,7 +13,8 @@ import { historyOf, OpwActor, OpwHistoryItem, writeLog } from './opw-masters.ser
  */
 
 const LABELS: Record<keyof OpwSettings, string> = {
-  b2bMinShelfMonths: 'B2B minimum shelf life (months)', b2cReplenishDays: 'B2C replenish days', recallCostPerUnit: 'Recall cost per unit (Rs)',
+  b2bMinShelfMonths: 'B2B minimum shelf life (months)', b2cReplenishDays: 'B2C replenish days (other B2C channels)', replenishDaysMwhToCwh: 'Replenish days: mother -> child warehouse',
+  replenishDaysMarketplace: 'Replenish days: Amazon / Myntra / Flipkart', recallCostPerUnit: 'Recall cost per unit (Rs)',
   transferDays: 'Transfer days between warehouses', ftlMinKg: 'FTL minimum (kg)', dailyRunTime: 'Daily run time (IST)',
   tieOrderB2b: 'Same loss: order for B2B POs', tieOrderB2c: 'Same loss: order for B2C / D2C POs',
   overrideReasons: 'Override reasons (final action not the recommended one)',
