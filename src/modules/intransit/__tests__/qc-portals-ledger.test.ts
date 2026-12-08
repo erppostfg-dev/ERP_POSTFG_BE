@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claimRefusal, decide, grnRange, LedgerEntry, ledgerKey } from '../qc/portals/ledger';
+import { claimRefusal, decide, grnRange, LedgerEntry, ledgerKey, loginDayKey, loginRefusal } from '../qc/portals/ledger';
 
 const at = (istIso: string): number => Date.parse(`${istIso}+05:30`);
 const E = (p: Partial<LedgerEntry>): LedgerEntry => ({ portal: 'zepto', report: 'grn', day: '2026-12-03', runId: '9', claimedAt: '2026-12-03T05:00:00.000Z', ...p });
@@ -36,5 +36,16 @@ describe('ledger (each portal report requested once per IST day, 2026-12-03)', (
   it('at 01:00 IST (UTC still the day before) the claim and the GRN range use the IST day', () => {
     expect(claimRefusal('2026-12-04', at('2026-12-04T01:00'))).toBeNull();
     expect(grnRange('2026-12-04', 30)).toEqual({ from: '2026-11-04', to: '2026-12-04' });
+  });
+});
+
+describe("a portal's logins of the day (2026-12-08)", () => {
+  it('key', () => expect(loginDayKey('nykaa', '2026-12-08')).toBe('qc:login:nykaa:2026-12-08'));
+  it('cap reached, blocked, no cap', () => {
+    expect(loginRefusal(null, 1)).toBeNull();
+    expect(loginRefusal({ count: 0 }, 1)).toBeNull();
+    expect(loginRefusal({ count: 1, lastAt: '2026-12-08T02:00:00.000Z' }, 1)).toBe('the 1 login(s) allowed today were used (last at 07:30) - upload the file by hand');
+    expect(loginRefusal({ count: 9 }, null)).toBeNull();
+    expect(loginRefusal({ count: 0, blocked: 'a CAPTCHA was shown', blockedAt: '2026-12-08T02:00:00.000Z' }, null)).toMatch(/^blocked today at 07:30 \(a CAPTCHA was shown\)/);
   });
 });

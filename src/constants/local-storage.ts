@@ -51,4 +51,10 @@ export const APP_STATE_KEY = {
   FLIPKART_BULK: 'channel-pull:flipkart:bulk',
   /** B2B portal robots (2026-12-03): one row per report per IST day, qc:req:<portal>:<report>:<day> - requested once. */
   QC_REQUESTS: 'qc:req',
+  /**
+   * B2B portal robots (2026-12-08): one row per portal per IST day, qc:login:<portal>:<day> = {count, lastAt, blocked} -
+   * the logins with a mailed code (Nykaa: at most QC_NYKAA_MAX_LOGINS_PER_DAY), and a CAPTCHA / Cloudflare block that
+   * stops the portal for the rest of the day.
+   */
+  QC_LOGINS: 'qc:login',
 } as const;

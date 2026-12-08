@@ -240,7 +240,7 @@ export const env = {
     // QC / B2B report (2026-12-02): delivered more than this many days ago with no GRN = received (blank = 10, the
     // user's choice; 0 = never)
     qcDeliveredDays: /^\d+$/.test((process.env.QC_DELIVERED_DAYS ?? '').trim()) ? Number(process.env.QC_DELIVERED_DAYS) : null,
-    // B2B portal robots (R2, 2026-12-03): Zepto SOH + GRN, Purplle GRN, Instamart SOH fetched at a build for today. They
+    // B2B portal robots (R2 2026-12-03, R3 2026-12-08): Zepto SOH + GRN, Purplle GRN, Instamart SOH, Nykaa SOH + GRN, Blinkit SOH fetched at a build for today. They
     // run ONLY on the live server: QC_ROBOTS_ENABLED=true AND the prod database AND INTRANSIT_HOST_ID set and equal to
     // QC_ROBOTS_HOST (qc/portals/guard.ts). Laptop mode always turns them off. Logins: the lab .env's names.
     qcRobots: {
@@ -268,6 +268,15 @@ export const env = {
       zepto: { user: (process.env.ZEPTO_USER ?? '').trim(), password: process.env.ZEPTO_PASSWORD ?? '' },
       purplle: { pan: (process.env.PURPLLE_PAN ?? '').trim(), user: (process.env.PURPLLE_USER ?? '').trim() },
       instamart: { user: (process.env.INSTAMART_USER ?? '').trim() },
+      // R3 (2026-12-08): Nykaa (robot-only login, user 2026-12-01) and Blinkit PartnersBiz
+      nykaa: { user: (process.env.NYKAA_USER ?? '').trim() },
+      blinkit: { user: (process.env.BLINKIT_USER ?? '').trim() },
+      /** Nykaa shows an image CAPTCHA after ~5 logins a day: at most this many logins with a mailed code per IST day. */
+      nykaaMaxLogins: num('QC_NYKAA_MAX_LOGINS_PER_DAY', 1),
+      /** Nykaa cannot log in again to collect later, so its job looks this long for its reports (minutes). */
+      nykaaLookMin: num('QC_NYKAA_LOOK_MIN', 10),
+      /** The portals the robots open (comma list; blank = all). E.g. drop blinkit while Cloudflare blocks the server. */
+      portals: (process.env.QC_ROBOTS_PORTALS ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     },
     // The upload page warns when the daily inputs were saved more than this many hours apart.
     inputSpreadWarnHours: Number(process.env.INTRANSIT_INPUT_SPREAD_WARN_HOURS ?? 6),
