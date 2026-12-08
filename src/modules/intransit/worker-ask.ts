@@ -9,7 +9,9 @@ import type { WorkerAnswer, WorkerAsk } from './qc/portals/types';
 /** A question without its envelope (type, id). */
 export type Ask =
   | { op: 'claim'; entry: Extract<WorkerAsk, { op: 'claim' }>['entry'] }
-  | { op: 'update'; key: string; patch: Extract<WorkerAsk, { op: 'update' }>['patch'] };
+  | { op: 'update'; key: string; patch: Extract<WorkerAsk, { op: 'update' }>['patch'] }
+  | { op: 'login' }
+  | { op: 'block'; why: string };
 
 let nextId = 1;
 const waiting = new Map<number, (a: WorkerAnswer) => void>();

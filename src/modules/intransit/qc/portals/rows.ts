@@ -108,3 +108,92 @@ export const instamartLoggedIn = (url: string, text: string): boolean => {
   if (/session expired|log ?in again/i.test(text)) return false;
   return /\/im-vendor\b/i.test(url) && /Stock On Hand/i.test(text) && /Downloads/i.test(text);
 };
+
+// ---- Nykaa: Report History (/download-history) ----------------------------------------------------------------------
+
+/*
+ * A row (lab, 2026-12-01): "175355 Appointments_export_2026_12_01_164038 Appointments 01-Dec'26 4:40 PM Complete
+ * 01-Dec'26 4:40 PM Your report is ready ...". Ids only grow, so "ours" = a higher id than the newest before the click.
+ * Every report of the seller account is listed (people's too): the kind is told by the file name.
+ */
+
+export type NykaaKind = 'soh' | 'grn' | 'other';
+
+export interface NykaaRow {
+  index: number;
+  id: number;
+  kind: NykaaKind;
+  day: string | null;
+  status: 'complete' | 'failed' | 'pending';
+}
+
+const NYKAA_DATE = /\b(\d{1,2})-([A-Za-z]{3})'(\d{2})\b/;
+
+export const parseNykaaRow = (text: string, index: number): NykaaRow | null => {
+  const t = clean(text);
+  const m = /^(\d{3,})\b/.exec(t);
+  if (!m) return null;
+  const d = NYKAA_DATE.exec(t);
+  const mon = d ? MONTHS_SHORT.indexOf(d[2].toLowerCase()) : -1;
+  // the GRN listing's "GRN Report" = Goods Received Notification_export_...; the SKU-wise one is not ours
+  const kind: NykaaKind = /catalogue_?inventory/i.test(t) ? 'soh' : /goods received notification/i.test(t) && !/sku.?wise/i.test(t) ? 'grn' : 'other';
+  return {
+    index,
+    id: Number(m[1]),
+    kind,
+    day: d && mon >= 0 ? `20${d[3]}-${String(mon + 1).padStart(2, '0')}-${d[1].padStart(2, '0')}` : null,
+    status: /\bcomplete(d)?\b/i.test(t) ? 'complete' : /\bfail(ed)?\b/i.test(t) ? 'failed' : 'pending',
+  };
+};
+
+/** The newest row id now (the rowHint kept before the click); 0 = empty list. */
+export const nykaaTopId = (rows: NykaaRow[]): number => rows.reduce((a, r) => Math.max(a, r.id), 0);
+
+export type ListPick<R> = { state: 'ready'; row: R } | { state: 'failed'; row: R } | { state: 'pending' } | { state: 'none' };
+
+/** Our report's row: of the kind, newer than `since`; the newest such row. */
+export const pickNykaaRow = (rows: NykaaRow[], kind: 'soh' | 'grn', since: number): ListPick<NykaaRow> => {
+  const ours = rows.filter((r) => r.kind === kind && r.id > since).sort((a, b) => b.id - a.id);
+  const row = ours[0];
+  if (!row) return { state: 'none' };
+  if (row.status === 'complete') return { state: 'ready', row };
+  if (row.status === 'failed') return { state: 'failed', row };
+  return { state: 'pending' };
+};
+
+// ---- Blinkit: Report Requests (/app/report-requests) ----------------------------------------------------------------
+
+/* A row (lab, 2026-12-01): "4185106 SOH Details Excel success 01-12-2026 04:36 pm 4 sec -". */
+
+export interface BlinkitRow {
+  index: number;
+  id: number;
+  soh: boolean;
+  day: string | null;
+  status: 'success' | 'failed' | 'pending';
+}
+
+export const parseBlinkitRow = (text: string, index: number): BlinkitRow | null => {
+  const t = clean(text);
+  const m = /^(\d{3,})\b/.exec(t);
+  if (!m) return null;
+  const d = /\b(\d{2})-(\d{2})-(\d{4})\b/.exec(t);
+  return {
+    index,
+    id: Number(m[1]),
+    soh: /SOH Details Excel/i.test(t),
+    day: d ? `${d[3]}-${d[2]}-${d[1]}` : null,
+    status: /\bsuccess(ful)?\b/i.test(t) ? 'success' : /\bfail(ed|ure)?\b/i.test(t) ? 'failed' : 'pending',
+  };
+};
+
+export const blinkitTopSohId = (rows: BlinkitRow[]): number => rows.filter((r) => r.soh).reduce((a, r) => Math.max(a, r.id), 0);
+
+/** Our SOH request's row: an SOH row newer than `since`; the newest such row. */
+export const pickBlinkitRow = (rows: BlinkitRow[], since: number): ListPick<BlinkitRow> => {
+  const row = rows.filter((r) => r.soh && r.id > since).sort((a, b) => b.id - a.id)[0];
+  if (!row) return { state: 'none' };
+  if (row.status === 'success') return { state: 'ready', row };
+  if (row.status === 'failed') return { state: 'failed', row };
+  return { state: 'pending' };
+};
