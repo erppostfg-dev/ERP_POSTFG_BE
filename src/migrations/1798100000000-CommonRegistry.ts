@@ -48,6 +48,7 @@ const CREATE_COMMON = [
   uniware_enabled    TINYINT(1) NULL,
   uniware_type       VARCHAR(20) NULL,
   uniware_category   VARCHAR(100) NULL,
+  uniware_brand      VARCHAR(100) NULL,
   uniware_seen_at    DATETIME(6) NULL,
   prefg_has          TINYINT(1) NOT NULL DEFAULT 0,
   postfg_has         TINYINT(1) NOT NULL DEFAULT 0,
