@@ -1,5 +1,5 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { loadPincodes, pincodesFromDirectory, resetPincodes, stateName } from '../../src/modules/pincodes/pincodes';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ensurePincodes, loadPincodes, pincodeInfo, pincodesFromDirectory, resetPincodes, stateName } from '../../src/modules/pincodes/pincodes';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, insert, resetDb, rows } from '../helpers/db';
 import { covers } from '../helpers/routes';
@@ -49,6 +49,27 @@ describe('pincode master', () => {
       { pincode: '012345', district: 'Bad', state: 'GOA' },
     ]);
     expect(list).toEqual([{ pincode: '783123', city: 'Goalpara', state: 'Assam' }]);
+  });
+
+  it('an empty list (read before the load) is read again after a minute, not after 6 h', async () => {
+    await rows('DELETE FROM master_pincodes');
+    resetPincodes();
+    const t0 = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(t0);
+      await ensurePincodes();
+      expect(pincodeInfo('700027')).toBeNull();
+      await rows("INSERT INTO master_pincodes (pincode, city, state) VALUES ('700027', 'Kolkata', 'West Bengal')");
+      vi.setSystemTime(t0 + 30_000);
+      await ensurePincodes();
+      expect(pincodeInfo('700027')).toBeNull();
+      vi.setSystemTime(t0 + 61_000);
+      await ensurePincodes();
+      expect(pincodeInfo('700027')?.state).toBe('West Bengal');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a second load writes only what changed', async () => {

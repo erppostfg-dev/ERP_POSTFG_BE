@@ -16,15 +16,19 @@ let map = new Map<string, PincodeInfo>();
 let loadedAt = 0;
 let loading: Promise<void> | null = null;
 
+/** A loadedAt that makes ensurePincodes read again after EMPTY_RETRY_MS. */
+const retrySoon = (): number => Date.now() - PINCODES.REFRESH_MS + PINCODES.EMPTY_RETRY_MS;
+
 const load = async (): Promise<void> => {
   try {
     const rows = await AppDataSource.getRepository(MasterPincode).find({ select: { pincode: true, city: true, state: true } });
     map = new Map(rows.map((r) => [r.pincode, { pincode: r.pincode, city: r.city, state: r.state }]));
-    loadedAt = Date.now();
+    // an empty list (table not loaded yet) is read again after a minute, not after REFRESH_MS
+    loadedAt = rows.length ? Date.now() : retrySoon();
   } catch (err) {
     // the table may not exist yet (before the migration): no fill, try again at the next refresh
     logError(LOG_SOURCE.APP, '[pincodes] could not read master_pincodes: addresses keep the typed state until it is readable', err);
-    loadedAt = Date.now();
+    loadedAt = retrySoon();
   } finally {
     loading = null;
   }
