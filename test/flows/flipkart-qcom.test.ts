@@ -82,6 +82,9 @@ describe('Flipkart Qcom sheet -> processed.json (flipkart-qcom.handler)', () => 
     const po = await process({ header: { ...rest, 'PO Number': 'FASWN08497679', 'Order Date': '17-09-26' } });
     expect(po).toMatchObject({ po_number: 'FASWN08497679', po_date: '2026-09-17', total_qty: 756, po_value: 366462 });
     expect(po.field_sources).toMatchObject({ total_qty: 'calculated', po_value: 'calculated' });
+    // Prod 2026-12-08 (FLSW0CYNACXG): the model printed 'Purchase Order No' -> no PO number before the fix.
+    const purchaseOrderNo = await process({ header: { ...rest, 'Purchase Order No': 'FLSW0CYNACXG' } });
+    expect(purchaseOrderNo.po_number).toBe('FLSW0CYNACXG');
     const off = await process({ header: { ...raw.header, 'Total Amount': '366999' } });
     expect(off.warnings.map((w) => w.code)).toContain('PO_VALUE_MISMATCH');
   });
