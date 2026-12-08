@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { pincodeInfo } from '../pincodes/pincodes';
+import { pincodeInfo, stateOf } from '../pincodes/pincodes';
 import { EntityManager, In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
@@ -163,6 +163,14 @@ const discountProblem = (d: unknown, type: BulkOrderType | null): string =>
 
 interface AddressIn { line: string; city: string; state: string; pincode: string }
 
+/** A typed state in the list's spelling; one not on the list = a field issue ("Noida" is a city). '' stays '' (required: the caller). */
+const stateProblem = (c: Checker, typed: string, field: string): string => {
+  if (!typed) return '';
+  const s = stateOf(typed);
+  if (!s) c.add(field, errorMessage(ERROR_CODES.STATE_NOT_IN_LIST, field, typed));
+  return s ?? typed;
+};
+
 /** An address object under `field` (delivery `address`, Institutional `billingAddress`). */
 export const checkAddress = (c: Checker, v: unknown, field: string = F.ADDRESS): AddressIn => {
   const a = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
@@ -174,7 +182,9 @@ export const checkAddress = (c: Checker, v: unknown, field: string = F.ADDRESS):
   // "jammu" / "Kolkata"), its city fills an empty one; an unknown pincode keeps what was typed (both required)
   const known = valid ? pincodeInfo(pincode) : null;
   const city = c.text(a[F.CITY], `${field}.${F.CITY}`, BULK_ORDERS.CITY_MAX, !known);
-  const state = c.text(a[F.STATE], `${field}.${F.STATE}`, BULK_ORDERS.CITY_MAX, !known);
+  const typedState = c.text(a[F.STATE], `${field}.${F.STATE}`, BULK_ORDERS.CITY_MAX, !known);
+  // an unknown pincode: the state must be one of the list (2026-12-08, MKT-2026-0160 "Noida" refused by Uniware)
+  const state = known ? '' : stateProblem(c, typedState, `${field}.${F.STATE}`);
   return {
     line: c.text(a[F.LINE], `${field}.${F.LINE}`, BULK_ORDERS.ADDRESS_MAX),
     city: city || known?.city || '',
@@ -930,6 +940,9 @@ export const checkBulkReceiverRows = async (actor: BulkActor, body: Record<strin
       line: rc.text(r[F.LINE], F.LINE, BULK_ORDERS.ADDRESS_MAX), city: rc.text(r[F.CITY], F.CITY, BULK_ORDERS.CITY_MAX),
       state: rc.text(r[F.STATE], F.STATE, BULK_ORDERS.CITY_MAX), pincode: rc.text(pin, F.PINCODE, 10),
     };
+    // the pincode list's state wins; else the typed one must be a state (2026-12-08)
+    const knownPin = pincodeInfo(address.pincode);
+    address.state = knownPin ? knownPin.state : stateProblem(rc, address.state, F.STATE);
     if (address.pincode && !BULK_ORDERS.PINCODE_RE.test(address.pincode)) rc.add(F.PINCODE, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, F.PINCODE, '6 digits (not starting with 0)'));
     const code = rc.text(r[F.PEP_CODE], F.PEP_CODE, 100);
     const s = code ? skus.get(code.toUpperCase()) : undefined;

@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { PINCODE_LADAKH, PINCODE_LADAKH_DISTRICTS, PINCODE_NO_STATE, PINCODE_STATE_NAME, PINCODES } from '../../constants/pincodes';
+import { INDIAN_STATES, PINCODE_LADAKH, PINCODE_LADAKH_DISTRICTS, PINCODE_NO_STATE, PINCODE_STATE_NAME, PINCODES, STATE_ALIASES } from '../../constants/pincodes';
 import { MasterPincode } from '../../entities';
 import { LOG_SOURCE } from '../../constants/logging';
 import { log } from '../../utils/logger';
@@ -46,6 +46,15 @@ export const resetPincodes = (): void => { map = new Map(); loadedAt = 0; };
 
 /** City + state of a pincode from the list in memory (call ensurePincodes first); null = unknown. */
 export const pincodeInfo = (pincode: string | null | undefined): PincodeInfo | null => (pincode ? map.get(pincode.trim()) ?? null : null);
+
+const squashState = (s: string): string => s.toLowerCase().replace(/&/g, 'and').replace(/[^a-z]/g, '');
+const STATE_BY_KEY = new Map<string, string>([
+  ...Object.entries(STATE_ALIASES).map(([k, v]): [string, string] => [squashState(k), v]),
+  ...INDIAN_STATES.map((s): [string, string] => [squashState(s), s]),
+]);
+
+/** A typed state in the list's spelling ("west bengal" -> "West Bengal", "Orissa" -> "Odisha"); null = not a state ("Noida"). */
+export const stateOf = (typed: string | null | undefined): string | null => (typed ? STATE_BY_KEY.get(squashState(typed)) ?? null : null);
 
 /** The state we save for a directory row (our spelling; Leh / Kargil = Ladakh); null = the row has none. */
 export const stateName = (directoryState: string, district: string): string | null => {

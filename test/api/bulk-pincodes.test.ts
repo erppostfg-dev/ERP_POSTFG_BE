@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ensurePincodes, loadPincodes, pincodeInfo, pincodesFromDirectory, resetPincodes, stateName } from '../../src/modules/pincodes/pincodes';
+import { ensurePincodes, loadPincodes, pincodeInfo, pincodesFromDirectory, resetPincodes, stateName, stateOf } from '../../src/modules/pincodes/pincodes';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, insert, resetDb, rows } from '../helpers/db';
 import { covers } from '../helpers/routes';
@@ -9,7 +9,7 @@ import { covers } from '../helpers/routes';
  * (Uniware refused typed ones like "jammu" / "Kolkata") and fills an empty city; GET /bulk-orders/pincodes/:pincode
  * lets the forms fill them.
  */
-covers(['GET /bulk-orders/pincodes/:pincode']);
+covers(['GET /bulk-orders/pincodes/:pincode', 'GET /bulk-orders/states']);
 
 const V = '/api/v1/bulk-orders';
 const TOMORROW = new Date(Date.now() + 5.5 * 3600_000 + 86_400_000).toISOString().slice(0, 10);
@@ -108,5 +108,44 @@ describe('bulk order address: the pincode decides the state', () => {
     await api().post(V).set('Cookie', mkt.cookie).send(order({ line: 'Somewhere', city: 'Town', state: 'Goa', pincode: '999999' })).expect(201);
     const [o] = await rows<{ state: string }>('SELECT state FROM bulk_orders');
     expect(o.state).toBe('Goa');
+  });
+});
+
+/*
+ * State = one of the list (2026-12-08, user: "state = a dropdown"): MKT-2026-0160 had pincode 201318 (not in the
+ * pincode list) and state "Noida" (a city) -> Uniware refused the sale order 6 times.
+ */
+describe('state from the list when the pincode is unknown', () => {
+  it('stateOf: the list spelling, other spellings, cities refused', () => {
+    expect(stateOf('uttar pradesh')).toBe('Uttar Pradesh');
+    expect(stateOf('  WEST-BENGAL ')).toBe('West Bengal');
+    expect(stateOf('Orissa')).toBe('Odisha');
+    expect(stateOf('Jammu & Kashmir')).toBe('Jammu and Kashmir');
+    expect(stateOf('Noida')).toBeNull();
+    expect(stateOf('Kolkata')).toBeNull();
+    expect(stateOf('')).toBeNull();
+  });
+
+  it('GET /bulk-orders/states: needs a login; the 36 states / union territories', async () => {
+    await api().get(`${V}/states`).expect(401);
+    const list = (await api().get(`${V}/states`).set('Cookie', mkt.cookie).expect(200)).body.data as string[];
+    expect(list).toHaveLength(36);
+    expect(list).toEqual(expect.arrayContaining(['Uttar Pradesh', 'West Bengal', 'Ladakh', 'Delhi']));
+  });
+
+  it('an unknown pincode + a city in State (MKT-2026-0160) = 400 on address.state; a state in any case = saved in the list spelling', async () => {
+    const bad = await api().post(V).set('Cookie', mkt.cookie).send(order({ line: 'Tower N2, Eco Village 1', city: 'Uttar Pradesh', state: 'Noida', pincode: '201318' })).expect(400);
+    const d = (bad.body as { error: { details: { field: string; message: string }[] } }).error.details;
+    expect(d.map((x) => x.field)).toEqual(['address.state']);
+    expect(d[0].message).toContain('"Noida" is not a state');
+    await api().post(V).set('Cookie', mkt.cookie).send(order({ line: 'Tower N2, Eco Village 1', city: 'Greater Noida', state: 'uttar pradesh', pincode: '201318' })).expect(201);
+    const [o] = await rows<{ state: string }>('SELECT state FROM bulk_orders');
+    expect(o.state).toBe('Uttar Pradesh');
+  });
+
+  it('a known pincode still wins over a wrong typed state (no 400)', async () => {
+    await api().post(V).set('Cookie', mkt.cookie).send(order({ line: '5 Alipore Road', city: 'Alipore', state: 'Noida', pincode: '700027' })).expect(201);
+    const [o] = await rows<{ state: string }>('SELECT state FROM bulk_orders');
+    expect(o.state).toBe('West Bengal');
   });
 });
