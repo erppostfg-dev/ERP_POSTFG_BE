@@ -78,6 +78,22 @@ export const PO_UNIWARE_SYNC = {
    * SETTINGS_KEY: the ON / OFF switch (app_state, admin / developer; OFF = no timer run, no button / Sync now).
    */
   SYSTEM_FIELDS: ['uniwareStatus', 'syncError'] as readonly string[],
+  /**
+   * FILL ONLY EMPTY (2026-12-09, user): once Uniware says the PO is fully dispatched / COMPLETE, these team columns are
+   * filled from its answer WHERE EMPTY (never over a typed value; the PEPIMS sync may still bring a newer typed one).
+   * Courier / AWB left out: Uniware says SELF / its own codes, not the team's transporter names (needs logistics' map).
+   */
+  FILL_EMPTY: [
+    { col: 'dispatchDate', from: 'dispatchDate' },
+    { col: 'invoiceChallanNumber', from: 'invoiceCodes' },
+    { col: 'invoiceDate', from: 'invoiceDate' },
+    { col: 'invoiceValue', from: 'invoiceValue' },
+    { col: 'deliveryDate', from: 'deliveredDate' },
+  ] as const,
+  FILL_REMARK: 'filled from Uniware (was empty)',
+  /** One-time fill of POs already read (npm run po:uniware-fill): POs per chunk + pause between chunks (light on the DB). */
+  FILL_CHUNK: 200,
+  FILL_PAUSE_MS: 300,
   SETTINGS_KEY: 'po-uniware:settings',
   BUTTON_STATE_KEY: 'po-uniware:button',
   FOUND_REMARK: 'found in Uniware by the sync',

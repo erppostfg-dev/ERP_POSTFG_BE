@@ -72,14 +72,17 @@ describe('a run', () => {
     const r = await runPoSyncPass({ manual: true }, fake);
     expect(r.counts).toMatchObject({ picked: 2, read: 2, notInUniware: 1, changed: 1, done: 1, errors: 0 });
     expect(calls).toEqual([{ body: { code: 'erp_20261106001' }, facility: 'MUM_WAREHOUSE2' }, { body: { code: 'erp_20261106002' }, facility: 'GGN_WAREHOUSE' }]);
-    // the team's columns stay as people left them (PEPIMS-style); Uniware's answer is in po_uniware_state
-    expect(await read(shipped)).toMatchObject({ statusWarehouse: null, statusLogistics: null, dispatchDate: null, invoiceChallanNumber: null, syncError: null, uniwareStatus: expect.stringContaining('COMPLETE') });
+    // the team's statuses stay as people left them (PEPIMS-style); Uniware's answer is in po_uniware_state;
+    // 2026-12-09: fully out = EMPTY dispatch date / invoice filled from the same answer (fill-only-empty)
+    expect(await read(shipped)).toMatchObject({ statusWarehouse: null, statusLogistics: null, dispatchDate: expect.anything(), invoiceChallanNumber: 'PEP2627MH/0201', syncError: null, uniwareStatus: expect.stringContaining('COMPLETE') });
     expect(await uw(shipped)).toMatchObject({ so_code: '20270902302', so_status: 'COMPLETE', warehouse_step: 'Dispatched', fully_dispatched: 1, invoice_codes: 'PEP2627MH/0201' });
     expect(await read(missing)).toMatchObject({ statusWarehouse: null, uniwareStatus: 'Not in Uniware yet' });
     expect(await uw(missing)).toBeUndefined();
-    // no History row for a team field (only people change those now)
-    const logs = await rows<{ field_name: string | null }>('SELECT field_name FROM shipment_logs WHERE shipment_uid = ? AND field_name IS NOT NULL', [shipped]);
-    expect(logs).toEqual([]);
+    // History only for the filled empty fields (source uniware, the fill remark); no status written
+    const logs = await rows<{ field_name: string; remark: string; source: string }>('SELECT field_name, remark, source FROM shipment_logs WHERE shipment_uid = ? AND field_name IS NOT NULL ORDER BY id', [shipped]);
+    expect(logs.map((l) => l.field_name)).toEqual(expect.arrayContaining(['dispatchDate', 'invoiceChallanNumber']));
+    expect(logs.every((l) => l.remark === 'filled from Uniware (was empty)' && l.source === 'uniware')).toBe(true);
+    expect(logs.map((l) => l.field_name).filter((f) => /^status/.test(f))).toEqual([]);
 
     // done by Uniware's own answer: the time is kept; a timed run leaves both alone (read a moment ago)
     expect((await rows<{ d: unknown }>('SELECT uniwareDoneAt d FROM master_purchase_orders WHERE uid = ?', [shipped]))[0].d).not.toBeNull();
@@ -257,10 +260,12 @@ describe('routes', () => {
 
 describe('Uniware read-only columns + the switch (2026-12-01)', () => {
   it('a person\'s values are never overwritten; a new answer replaces the row, the same answer writes nothing', async () => {
-    const uid = await po('erp_20261201001', { statusWarehouse: 'Picking', dispatchDate: null, invoiceChallanNumber: null });
+    const uid = await po('erp_20261201001', { statusWarehouse: 'Picking', dispatchDate: '2026-11-30', invoiceChallanNumber: 'TYPED/1' });
     answer = () => ({ successful: true, saleOrderDTO: dto('so-get-rts.json') });
     await runPoSyncPass({ manual: true }, fake);
-    expect(await read(uid)).toMatchObject({ statusWarehouse: 'Picking', dispatchDate: null, invoiceChallanNumber: null });
+    // typed values stay even though Uniware has others (fill-only-empty never overwrites)
+    expect(await read(uid)).toMatchObject({ statusWarehouse: 'Picking', invoiceChallanNumber: 'TYPED/1' });
+    expect(String((await read(uid)).dispatchDate)).toMatch(/2026-11-30|Nov 30 2026/);
     const first = await uw(uid);
     expect(first).toMatchObject({ warehouse_step: 'Dispatched' });
     // same answer again: the row is not rewritten (same hash), nothing logged
