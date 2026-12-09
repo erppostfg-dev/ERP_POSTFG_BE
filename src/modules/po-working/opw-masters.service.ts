@@ -229,6 +229,20 @@ export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
         ORDER BY f.code, s.pep_code`),
     rowKey: WH_SKU_KEY(TABLES.OPW_SKU_REMARKS),
   },
+  // 2026-12-08: transfer days per pair (from a mother warehouse, to any warehouse); a pair not set = setting transferDays
+  [OPW_MASTER.TRANSFER_DAY]: {
+    table: TABLES.OPW_TRANSFER_DAYS, label: 'transfer days',
+    keys: [
+      { key: 'fromWarehouse', fileKey: 'fromWarehouse', label: 'From (mother warehouse)', col: 'from_facility_id', resolve: (m, v) => motherByCode(m, v) },
+      { key: 'toWarehouse', fileKey: 'toWarehouse', label: 'To warehouse', col: 'to_facility_id', resolve: (m, v) => facilityByCode(m, v) },
+    ],
+    fields: { days: { col: 'days', label: 'Transfer days', kind: 'int', range: OPW_LIMITS.WH_DAYS, required: true } },
+    list: (m) => m.query(
+      `SELECT t.id, a.code fromWarehouse, b.code toWarehouse, t.days, t.is_active isActive, t.updated_at updatedAt
+         FROM ${TABLES.OPW_TRANSFER_DAYS} t JOIN ${TABLES.MASTER_FACILITIES} a ON a.id = t.from_facility_id JOIN ${TABLES.MASTER_FACILITIES} b ON b.id = t.to_facility_id
+        ORDER BY a.code, b.code`),
+    rowKey: (m, id) => one<{ k: string }>(m, `SELECT CONCAT(a.code, ' -> ', b.code) k FROM ${TABLES.OPW_TRANSFER_DAYS} t JOIN ${TABLES.MASTER_FACILITIES} a ON a.id = t.from_facility_id JOIN ${TABLES.MASTER_FACILITIES} b ON b.id = t.to_facility_id WHERE t.id = ?`, [id]).then((r) => r?.k ?? id),
+  },
 };
 
 const MASTERS = Object.keys(SPECS);

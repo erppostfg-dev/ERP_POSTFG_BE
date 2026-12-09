@@ -101,6 +101,17 @@ describe('channel rules', () => {
 });
 
 describe('warehouses, rate cities, lanes, pincodes, cities, SKU packs', () => {
+  it('transfer days: from a MOTHER warehouse (code, exact case) to any warehouse, days 0-30 required, pair unique', async () => {
+    await insert('master_facilities', { code: 'GGN_WAREHOUSE', name: 'Gurgaon', is_active: 1, source: 'manual', uniware_export: 0, intransit_type: 'MWH' });
+    await send(admin, 'post', '/masters/transfer-days', { fromWarehouse: 'GGN_WAREHOUSE', toWarehouse: m.facilityCode, days: 4 }).expect(201);
+    expect((await get(viewer, '/masters/transfer-days').expect(200)).body.data[0]).toMatchObject({ fromWarehouse: 'GGN_WAREHOUSE', toWarehouse: m.facilityCode, days: 4 });
+    await send(admin, 'post', '/masters/transfer-days', { fromWarehouse: 'GGN_WAREHOUSE', toWarehouse: m.facilityCode, days: 5 }).expect(400); // pair twice
+    await send(admin, 'post', '/masters/transfer-days', { fromWarehouse: 'ggn_warehouse', toWarehouse: m.facilityCode, days: 2 }).expect(400); // not a mother (case)
+    const res = await send(admin, 'post', '/masters/transfer-days', { fromWarehouse: 'GGN_WAREHOUSE', toWarehouse: 'GGN_WAREHOUSE', days: 31 }).expect(400);
+    expect((res.body.error.details as { field: string }[]).map((d) => d.field)).toContain('days');
+    await send(viewer, 'post', '/masters/transfer-days', { fromWarehouse: 'GGN_WAREHOUSE', toWarehouse: m.facilityCode, days: 1 }).expect(403);
+  });
+
   it('warehouse by the facility id: packing capacity, buffer + putaway days (empty = not set)', async () => {
     await send(admin, 'post', '/masters/warehouses', { facilityId: m.facilityId, packingTables: 4, unitsPerTableDay: 450, bufferDays: 1 }).expect(201);
     expect((await get(viewer, '/masters/warehouses').expect(200)).body.data[0]).toMatchObject({ warehouse: m.facilityCode, packingTables: 4, unitsPerTableDay: 450, bufferDays: 1, putawayDays: null });

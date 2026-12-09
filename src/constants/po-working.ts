@@ -26,6 +26,8 @@ export const OPW_MASTER = {
   PINCODE: 'pincodes',
   CITY: 'cities',
   SKU_PACK: 'sku-packs',
+  /** 2026-12-08: transfer days per warehouse pair (from mother -> to warehouse); missing pair = setting transferDays. */
+  TRANSFER_DAY: 'transfer-days',
   /** Step 5 (2026-12-07): planners' virtual stock (promised, not in Uniware yet) per mother warehouse x SKU. */
   VIRTUAL_STOCK: 'virtual-stock',
   /** Step 5: planners' remark per mother warehouse x SKU on the SKU short tab. */

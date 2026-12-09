@@ -4,7 +4,7 @@ import { closeDb, count, insert, resetDb, rows } from '../helpers/db';
 import { seedMasters, type Masters } from '../helpers/fixtures';
 import { covers } from '../helpers/routes';
 import { istToday } from '../../src/modules/intransit/input-store';
-import { runEngine, type EngineIn, type EnginePoIn } from '../../src/modules/po-working/opw-engine';
+import { runEngine, transferDaysOf, type EngineIn, type EnginePoIn } from '../../src/modules/po-working/opw-engine';
 import { addDays } from '../../src/modules/po-working/opw-open-pos';
 
 /*
@@ -63,6 +63,15 @@ describe('engine (pure)', () => {
     // PO3 takes the other 50 MUM units too (loss 15,000 + 50 x 6 = 15,300 beats 20,000 with nothing sent)
     expect(r[3]).toMatchObject({ tag: 'transfer', sendUnits: 50, lossValue: 15300 });
     expect(out.pos.reduce((s, p) => s + p.lossValue, 0)).toBe(15600); // was 30,000 with PO2 dropped
+  });
+
+  it('transfer days per pair: a pair set too long = no transfer from there; not set = the setting', () => {
+    const pos = [po(1, [['A', 600, 100]], { deadline: at(5) })];
+    expect(byUid(runEngine(input(pos)))[1].lines[0].transfers).toEqual([{ from: 'MUM', qty: 100 }]); // 2 days (setting)
+    const far = byUid(runEngine(input(pos, { transferPairs: new Map([['MUMGGN', 20]]) })));
+    expect(far[1].lines[0].transfers).toEqual([]);
+    expect(transferDaysOf({ settings: { transferDays: 2, recallCostPerUnit: 6 }, transferPairs: new Map([['MUMGGN', 3]]) }, 'MUM', 'GGN')).toBe(3);
+    expect(transferDaysOf({ settings: { transferDays: 2, recallCostPerUnit: 6 } }, 'GGN', 'MUM')).toBe(2);
   });
 
   it('step 6: Allocate / Cancel short qty, why each option lost, how the loss is worked out, the decision', () => {

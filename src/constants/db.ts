@@ -167,6 +167,8 @@ export const TABLES = {
   OPW_CHANGE_LOGS: 'opw_change_logs',
   OPW_VIRTUAL_STOCK: 'opw_virtual_stock',
   OPW_SKU_REMARKS: 'opw_sku_remarks',
+  /** 2026-12-08: days to move stock from one warehouse to another (PM: depends on location). */
+  OPW_TRANSFER_DAYS: 'opw_transfer_days',
   OPW_STOCK_LOADS: 'opw_stock_loads',
   OPW_STOCK_BATCHES: 'opw_stock_batches',
   OPW_STOCK_SKUS: 'opw_stock_skus',
