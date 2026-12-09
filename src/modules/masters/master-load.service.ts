@@ -1,6 +1,6 @@
 import { DataSource, EntityManager, EntityTarget, ObjectLiteral } from 'typeorm';
 import {
-  COMMON_RENAME_SCRIPT,
+  COMMON_CODE_FIX,
   CSV_LIST_SEPARATOR,
   ERROR_CODES,
   MASTER_CSV_COLUMNS,
@@ -168,7 +168,7 @@ const planFacilities = async (db: DataSource, header: string[], recs: Rec[], o: 
     const existing = idx.find(code) ?? list(r.aliases).map((a) => idx.find(a)).find(Boolean) ?? null;
     if (existing) used.add(existing.id);
     // shared registry (2026-12-02, owner): a facility code is never renamed here (both ERPs and pep_erp hold it)
-    if (o.setCode && existing && existing.code !== code) throw appError(ERROR_CODES.COMMON_CODE_RENAME_REFUSED, existing.code, code, COMMON_RENAME_SCRIPT);
+    if (o.setCode && existing && existing.code !== code) throw appError(ERROR_CODES.COMMON_CODE_RENAME_REFUSED, existing.code, code, COMMON_CODE_FIX);
     const ca = codeAndAliases(existing, code, list(r.aliases), !!o.setCode, true);
     // parentFacility = the main warehouse of a child (exact code). Set after all adds, so a parent added by the same
     // file is found; a parent that does not exist rolls the whole load back.
