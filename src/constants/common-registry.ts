@@ -44,8 +44,8 @@ export const COMMON_OBJECTS: readonly string[] = [
   TABLES.COMMON_BRAND_ALIASES, TABLES.COMMON_TAX_CLASS_MAP, TABLES.COMMON_SKU_UNIWARE_DETAILS,
 ];
 
-/** Where a facility / SKU code rename is done (owner, 2026-11-30): only the erp-common-db script, never the app. */
-export const COMMON_RENAME_SCRIPT = 'erp-common-db/rename_code.sql';
+/** Codes never change (owner, 2026-12-09: users identify by them, case included): what to do instead. */
+export const COMMON_CODE_FIX = 'create the new code in Uniware and switch the old one off';
 
 /*
  * Release B (owner, 2026-12-07): who owns the shared fields. This app shows them and never writes them; new SKUs come

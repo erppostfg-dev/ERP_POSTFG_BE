@@ -114,6 +114,6 @@ describe('callers', () => {
     const [f] = await rows<{ common_facility_id: number; cid: number }>("SELECT f.common_facility_id, c.id cid FROM master_facilities f JOIN common_facilities c ON c.code = f.code WHERE f.code = 'GGN_WAREHOUSE'");
     expect(f.common_facility_id).toBe(f.cid);
     await expect(planMasterLoad(ds, 'facility', ['facility', 'aliases'], [{ facility: 'GGN_WAREHOUSE_NEW', aliases: 'GGN_WAREHOUSE' }], { source: MASTER_SOURCE.MANUAL, setCode: true }))
-      .rejects.toThrow(/code renames go through erp-common-db\/rename_code\.sql/);
+      .rejects.toThrow(/codes are permanent; create the new code in Uniware and switch the old one off/);
   });
 });
