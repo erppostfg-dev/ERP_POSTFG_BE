@@ -774,3 +774,37 @@ export class OpwFinalAction {
   @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
   createdAt: Date;
 }
+
+/** 2026-12-08: days to move stock from a MOTHER warehouse to another warehouse (PM: depends on location); a pair not set = setting transferDays. */
+@Entity({ name: TABLES.OPW_TRANSFER_DAYS })
+@Index('uq_opw_transfer_days_pair', ['fromFacilityId', 'toFacilityId'], { unique: true })
+export class OpwTransferDay {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  @Column({ name: 'from_facility_id', type: 'int' })
+  fromFacilityId: number;
+
+  @Column({ name: 'to_facility_id', type: 'int' })
+  toFacilityId: number;
+
+  @Column({ name: 'days', type: 'smallint', nullable: true })
+  days: number | null;
+
+  @Column({ name: 'is_active', type: 'boolean', default: true })
+  isActive: boolean;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'updated_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)', onUpdate: 'CURRENT_TIMESTAMP(6)' })
+  updatedAt: Date;
+
+  @ManyToOne(() => MasterFacility, { onDelete: 'RESTRICT', onUpdate: 'CASCADE' })
+  @JoinColumn({ name: 'from_facility_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_transfer_days_from' })
+  fromFacility?: MasterFacility;
+
+  @ManyToOne(() => MasterFacility, { onDelete: 'RESTRICT', onUpdate: 'CASCADE' })
+  @JoinColumn({ name: 'to_facility_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_transfer_days_to' })
+  toFacility?: MasterFacility;
+}

@@ -55,7 +55,13 @@ export interface EngineIn {
   mothers: string[];
   /** tieB2b / tieB2c: option order on the same loss (settings tieOrderB2b / tieOrderB2c; Allocate always first). */
   settings: { transferDays: number; recallCostPerUnit: number; tieB2b?: string[]; tieB2c?: string[] };
+  /** 2026-12-08: transfer days per pair, key `fromto` (warehouse codes); a pair not set = settings.transferDays. */
+  transferPairs?: Map<string, number>;
 }
+
+/** Days to move stock from one warehouse to another: the pair's own days, else the setting. */
+export const transferDaysOf = (input: Pick<EngineIn, 'settings' | 'transferPairs'>, from: string, to: string): number =>
+  input.transferPairs?.get(`${from}${to}`) ?? input.settings.transferDays;
 
 export interface TimelinePoint { day: string; units: number; value: number; loss: number; note: string }
 /** days = Hold: days waited; from = Recall: the warehouses; basis = how the loss is worked out; whyNot = why it lost. */
@@ -191,14 +197,15 @@ const allocate = (input: EngineIn, works: Work[], skip: Set<number>): Pass => {
   // 3 transfers from the other mother warehouses' stock left over, when they arrive in time and pay for themselves
   for (const w of live) {
     if (keepsShelfOnly(w)) continue;
-    const arrive = addDays(input.today, input.settings.transferDays + w.putaway);
-    if (arrive > w.readyBy) continue;
+    // only warehouses whose stock arrives in time (each pair has its own transfer days)
+    const inTime = input.mothers.filter((m) => m !== w.po.warehouse && addDays(input.today, transferDaysOf(input, m, w.po.warehouse!) + w.putaway) <= w.readyBy);
+    if (!inTime.length) continue;
     const a = out.get(w.po.uid)!;
     const b2b = isB2bStock(w.po.poType);
     w.po.lines.forEach((l, i) => {
       if (l.unitPrice <= input.settings.recallCostPerUnit) return;
       let short = l.remaining - a.now[i] - a.coming[i].reduce((s, c) => s + c.qty, 0);
-      const froms = input.mothers.filter((m) => m !== w.po.warehouse)
+      const froms = [...inTime]
         .sort((x, y) => usable(pools.get(key(y, l.sku)), b2b) - usable(pools.get(key(x, l.sku)), b2b));
       for (const from of froms) {
         if (short <= 0) break;
@@ -332,7 +339,9 @@ export const runEngine = (input: EngineIn): EngineOut => {
     }
     const moved = lines.reduce((s, l) => s + l.transfers.reduce((x, t) => x + t.qty, 0), 0);
     const movedValue = lines.reduce((s, l, i) => s + l.transfers.reduce((x, t) => x + t.qty, 0) * price(i), 0);
-    const arrive = addDays(today, input.settings.transferDays + w.putaway);
+    const usedFroms = [...new Set(lines.flatMap((l) => l.transfers.map((t) => t.from)))];
+    const moveDays = usedFroms.length ? Math.max(...usedFroms.map((f) => transferDaysOf(input, f, po.warehouse!))) : input.settings.transferDays;
+    const arrive = addDays(today, moveDays + w.putaway);
     if (moved) timeline.push({ day: arrive, units: cu + moved, value: r2(cv + movedValue), loss: r2(lossOf(po, cu + moved, cv + movedValue, moved * input.settings.recallCostPerUnit)), note: `Transfer in: ${[...new Set(lines.flatMap((l) => l.transfers.map((t) => t.from)))].join(', ')}` });
     timeline.sort((x, y) => x.day.localeCompare(y.day));
     if (lastDispatch && w.readyBy > today && !timeline.some((t) => t.day === w.readyBy)) {
@@ -379,7 +388,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       options.push(opt({
         option: O.TRANSFER, feasible: fits(d), dispatchDay: d, mode: modeFor(po, d), units: cu + moved, value: r2(cv + movedValue),
         loss: r2(lossOf(po, cu + moved, cv + movedValue, moved * recallCost)), basis: basisOf(po, cu + moved, cv + movedValue, moved, recallCost), from: froms,
-        note: `${moved} units from ${froms.join(', ')} (${input.settings.transferDays} day transfer, ${rs(recallCost)} a unit)`,
+        note: `${moved} units from ${froms.join(', ')} (${moveDays} day transfer, ${rs(recallCost)} a unit)`,
       }, misses(d)));
     }
     // appointment change: only a booked appointment can move; stock coming AFTER the last pack day that nobody took

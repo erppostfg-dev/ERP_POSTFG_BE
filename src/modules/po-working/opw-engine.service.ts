@@ -69,6 +69,12 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
   }));
   const putawayOf = (wh: string) => warehouses.get(wh)?.putawayDays ?? 0;
 
+  // 2026-12-08: transfer days per warehouse pair (a pair not set = setting transferDays)
+  const pairRows = await AppDataSource.query<Raw[]>(
+    `SELECT a.code f, b.code t, x.days d FROM ${TABLES.OPW_TRANSFER_DAYS} x JOIN ${TABLES.MASTER_FACILITIES} a ON a.id = x.from_facility_id
+       JOIN ${TABLES.MASTER_FACILITIES} b ON b.id = x.to_facility_id WHERE x.is_active = 1 AND x.days IS NOT NULL`);
+  const transferPairs = new Map<string, number>(pairRows.map((r) => [`${txt(r.f)}${txt(r.t)}`, num(r.d)]));
+
   // stock now: usable batches, free = qty - blocked, fresh = shelf life >= the B2B setting (no expiry = fresh), aged = the rest not expired
   const freshFrom = (() => { const t = new Date(`${dataDay}T00:00:00Z`); t.setUTCMonth(t.getUTCMonth() + settings.b2bMinShelfMonths); return t.toISOString().slice(0, 10); })();
   const batches = await AppDataSource.query<Raw[]>(
@@ -154,7 +160,7 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
       finalAction: finals.get(r.uid)?.action ?? null, uniwareSent: sent,
     };
   });
-  return { input: { today, pos, pools, incoming, warehouses, mothers, settings: {
+  return { input: { today, pos, pools, incoming, warehouses, mothers, transferPairs, settings: {
     transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit,
     tieB2b: tieOrderOf(settings.tieOrderB2b) ?? undefined, tieB2c: tieOrderOf(settings.tieOrderB2c) ?? undefined,
   } }, open, overdue };
