@@ -137,13 +137,9 @@ const PEP_UPDATE: MasterBulkColumn[] = [
   { key: 'productType', label: 'Product type', type: 'text', max: T_MAX, required: false, help: 'Product type, spelled as on the PEP SKUs page. Empty = keep.', example: 'Single' },
   owned('mrp', 'MRP', '499', UNIWARE), owned('gstTaxType', 'GST %', '18', UNIWARE), owned('eanCode', 'EAN code', '8906129570016', UNIWARE),
   owned('hsnCode', 'HSN code', '33049990', UNIWARE),
-  ...optional([
-    { key: 'lengthMm', label: 'Length (mm)', type: 'decimal', min: 0.01, required: true, help: 'Millimetres, above 0.', example: '60' },
-    { key: 'widthMm', label: 'Width (mm)', type: 'decimal', min: 0.01, required: true, help: 'Millimetres, above 0.', example: '60' },
-    { key: 'heightMm', label: 'Height (mm)', type: 'decimal', min: 0.01, required: true, help: 'Millimetres, above 0.', example: '120' },
-    { key: 'weightG', label: 'Weight (g)', type: 'decimal', min: 0.01, required: true, help: 'Grams, above 0.', example: '110' },
-    { key: 'shelfLife', label: 'Shelf life (days)', type: 'int', min: 1, max: 3650, required: true, help: 'Whole days, 1-3650.', example: '730' },
-  ]),
+  // 2026-12-09 (owner): Uniware also owns the item details; the nightly sync copies them
+  owned('lengthMm', 'Length (mm)', '60', UNIWARE), owned('widthMm', 'Width (mm)', '60', UNIWARE), owned('heightMm', 'Height (mm)', '120', UNIWARE),
+  owned('weightG', 'Weight (g)', '110', UNIWARE), owned('shelfLife', 'Shelf life (days)', '730', UNIWARE),
   { key: 'bulkOrderable', label: 'Bulk orders', type: 'yesno', required: false, help: 'Yes / No: shown in the Bulk Orders portal. Empty = keep.', example: 'No' },
   REMARK_COL,
 ];

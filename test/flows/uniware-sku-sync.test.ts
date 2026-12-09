@@ -200,3 +200,58 @@ describe('Uniware SKU sync', () => {
     expect((await api().get(`${P}/runs/999999`).set('Cookie', admin.cookie)).status).toBe(404);
   });
 });
+
+describe('Uniware SKU sync: item details step (2026-12-09, Uniware owns dimensions / weight / shelf life / expiry rule)', () => {
+  const dto = (code: string, o: Record<string, unknown> = {}) => ({
+    skuCode: code, id: 911, name: `Uniware ${code}`, length: 50, width: 50, height: 180, weight: 291, shelfLife: 1095,
+    determineExpiryFrom: 'MANUFACTURING_DATE', enabled: true, type: 'SIMPLE', customFieldValues: [{ fieldName: 'SKU_Category', fieldValue: 'MAIN' }], ...o,
+  });
+  const detailsFetcher = async (codes: string[]) => {
+    const items = new Map<string, Record<string, unknown> | null>();
+    const failed: { code: string; error: string }[] = [];
+    for (const c of codes) {
+      if (c === 'MCaf44') failed.push({ code: c, error: 'network down (test)' });
+      else if (c === 'MCaf42') items.set(c, null); // Uniware does not know it
+      else if (c === 'MCaf41') items.set(c, dto(c, { length: 0, width: null, height: '', weight: null, shelfLife: null, determineExpiryFrom: '' }));
+      else items.set(c, dto(c));
+    }
+    return { items, failed };
+  };
+
+  it('apply: full items into common_sku_uniware_details, Uniware values over ours, a blank never clears, History; a second run changes nothing', async () => {
+    await rows("UPDATE master_skus SET length_mm = 10, width_mm = 10, height_mm = 10, weight_g = 5, shelf_life = 720 WHERE pep_code IN ('MCaf40', 'MCaf41')");
+    const runId = await openRun('apply', 'test');
+    const r = await runUniwareSkuSync({ runId, mode: 'apply', fetcher, detailsFetcher });
+    expect(r.summary).toMatchObject({ detailsFailed: 1, detailsUnknown: 1 });
+    expect(r.summary.detailsRead).toBeGreaterThan(5);
+    expect(r.summary.skusDetailsUpdated).toBeGreaterThan(0);
+
+    expect(await one("SELECT length_mm, width_mm, height_mm, weight_g, shelf_life, determine_expiry_from FROM master_skus WHERE pep_code = 'MCaf40'"))
+      .toEqual({ length_mm: '50.00', width_mm: '50.00', height_mm: '180.00', weight_g: '291.00', shelf_life: 1095, determine_expiry_from: 'MANUFACTURING_DATE' });
+    // Uniware blank / zero: ours kept
+    expect(await one("SELECT length_mm, weight_g, shelf_life FROM master_skus WHERE pep_code = 'MCaf41'")).toEqual({ length_mm: '10.00', weight_g: '5.00', shelf_life: 720 });
+
+    const d = await one<{ name: string; length_mm: string; sku_category: string; item_json: { skuCode: string } }>(
+      "SELECT d.name, d.length_mm, d.sku_category, d.item_json FROM common_sku_uniware_details d JOIN common_skus cs ON cs.id = d.common_sku_id WHERE cs.sku_code = 'MCaf40'");
+    expect(d).toMatchObject({ name: 'Uniware MCaf40', length_mm: '50.00', sku_category: 'MAIN' });
+    expect(d.item_json.skuCode).toBe('MCaf40');
+    expect(await count('common_sku_uniware_details', "sku_code IN ('MCaf42', 'MCaf44')")).toBe(0);
+
+    const log = await one<{ n: string }>("SELECT COUNT(*) n FROM master_change_logs WHERE row_key = 'MCaf40' AND field_name = 'lengthMm'");
+    expect(Number(log.n)).toBe(1);
+    const run = await one<{ report: { detailsChanged: { count: number }; detailsFailed: { items: { code: string }[] }; detailsUnknown: { items: string[] } } }>(
+      'SELECT report FROM uniware_sku_sync_runs WHERE id = ?', [runId]);
+    expect(run.report.detailsFailed.items.map((f) => f.code)).toEqual(['MCaf44']);
+    expect(run.report.detailsUnknown.items).toEqual(['MCaf42']);
+    expect(run.report.detailsChanged.count).toBeGreaterThan(0);
+
+    const again = await runUniwareSkuSync({ runId: await openRun('apply', 'test'), mode: 'apply', fetcher, detailsFetcher });
+    expect(again.summary.skusDetailsUpdated).toBe(0);
+  });
+
+  it('report mode runs no details step', async () => {
+    const r = await runUniwareSkuSync({ runId: await openRun('report', 'test'), mode: 'report', fetcher, detailsFetcher });
+    expect(r.summary.detailsRead).toBeUndefined();
+    expect(await count('common_sku_uniware_details')).toBe(0);
+  });
+});

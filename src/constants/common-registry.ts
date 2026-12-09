@@ -41,7 +41,7 @@ export const COMMON_LEN = { SKU_CODE: 100, SKU_NAME: 500, FACILITY_CODE: 100, FA
 /** Every common_* object; the guard test (test/meta/common-guard.test.ts) keeps later migrations off them. */
 export const COMMON_OBJECTS: readonly string[] = [
   TABLES.COMMON_USERS, TABLES.COMMON_USER_APP_MAP, TABLES.COMMON_SKUS, TABLES.COMMON_FACILITIES, TABLES.COMMON_FACILITY_ENTITIES,
-  TABLES.COMMON_BRAND_ALIASES, TABLES.COMMON_TAX_CLASS_MAP,
+  TABLES.COMMON_BRAND_ALIASES, TABLES.COMMON_TAX_CLASS_MAP, TABLES.COMMON_SKU_UNIWARE_DETAILS,
 ];
 
 /** Where a facility / SKU code rename is done (owner, 2026-11-30): only the erp-common-db script, never the app. */
@@ -54,6 +54,10 @@ export const COMMON_RENAME_SCRIPT = 'erp-common-db/rename_code.sql';
  */
 export const COMMON_FIELD_OWNER = { UNIWARE: 'Uniware (the nightly Uniware sync)', PREFG: "Pre-FG (the facility's entities)" } as const;
 /** PEP SKU form / bulk keys Uniware owns (its "enabled" = is_active, switched by the sync only). */
-export const UNIWARE_OWNED_SKU_FIELDS: readonly string[] = ['productName', 'brand', 'mrp', 'gstTaxType', 'eanCode', 'hsnCode'];
+export const UNIWARE_OWNED_SKU_FIELDS: readonly string[] = [
+  'productName', 'brand', 'mrp', 'gstTaxType', 'eanCode', 'hsnCode',
+  // 2026-12-09 (owner): Uniware also owns the item details the nightly sync copies (catalog/itemType/get)
+  'lengthMm', 'widthMm', 'heightMm', 'weightG', 'shelfLife',
+];
 /** Warehouse form / bulk keys (= masters:load facility CSV columns) Pre-FG owns. */
 export const PREFG_OWNED_FACILITY_FIELDS: readonly string[] = ['entity', 'state', 'billToGstin', 'shipToGstin'];
