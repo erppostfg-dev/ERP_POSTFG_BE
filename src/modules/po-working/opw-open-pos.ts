@@ -1,12 +1,13 @@
 import { AppDataSource } from '../../config/data-source';
-import { OPW_MODES, OPW_OPEN, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
+import { OPW_MODES, OPW_OPEN, OPW_PACKAGES, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
 import { istToday } from '../intransit/input-store';
+import { uniwareSent, uniwareStates } from './opw-packages';
 
 /*
  * Open PO Working step 3 (2026-12-07): the PO level list. READ ONLY from PO Overview (master / details purchase orders,
  * filled by the pipeline and by our teams) + the step 1 masters (channel rules, rate cities, lanes) + the step 2 open
  * sale order lines (opw_so_lines of the current stock load, when there is one). Nothing is written.
- *   open      = Active, no dispatch date, no team status saying cancelled / dispatched / delivered / lost, PO date within
+ *   open      = not finished in Uniware (PO Uniware sync: dispatched / complete / cancelled), Active, no dispatch date, no team status saying cancelled / dispatched / delivered / lost, PO date within
  *               OPW_OPEN.MAX_AGE_DAYS, group in OPW_OPEN.GROUPS
  *   deadline  = Current Appointment Date -> First Appointment Date (COPT) -> PO Expiry Date (labelsLink, clean date
  *               only) -> PO date + channel closing TAT (user 2026-12-07)
@@ -134,6 +135,13 @@ export const listOpenPos = async () => {
   const truncated = pos.length > OPW_OPEN.MAX_ROWS;
   if (truncated) pos.length = OPW_OPEN.MAX_ROWS;
 
+  // 2026-12-09 (user): a PO Uniware already finished (fully dispatched / complete / cancelled, per the PO Uniware sync) is
+  // no work left: left out of the list, the engine and every total, even while PO Overview's own columns still say open
+  const states = await uniwareStates(pos.map((p) => Number(p.uid)));
+  const finished = (uid: number) => { const st = states.get(uid); return uniwareSent(st) || st?.soStatus === OPW_PACKAGES.SO_CANCELLED; };
+  const doneInUniware = pos.filter((p) => finished(Number(p.uid))).length;
+  if (doneInUniware) pos.splice(0, pos.length, ...pos.filter((p) => !finished(Number(p.uid))));
+
   // line totals (updated qty / value win, as PO Overview shows them), in chunks of uids
   const lineTotals = new Map<number, { qty: number; value: number; lines: number }>();
   for (let i = 0; i < pos.length; i += OPW_OPEN.IN_CHUNK) {
@@ -199,5 +207,5 @@ export const listOpenPos = async () => {
     counts.set(k, c);
   }
   const warehouses = [...counts.values()].sort((a, b) => Number(b.isMother) - Number(a.isMother) || b.count - a.count || a.code.localeCompare(b.code));
-  return { today, maxAgeDays: OPW_OPEN.MAX_AGE_DAYS, stock: so.loadId ? { loadId: so.loadId, dataDay: so.dataDay } : null, truncated, warehouses, rows };
+  return { today, maxAgeDays: OPW_OPEN.MAX_AGE_DAYS, stock: so.loadId ? { loadId: so.loadId, dataDay: so.dataDay } : null, truncated, doneInUniware, warehouses, rows };
 };
