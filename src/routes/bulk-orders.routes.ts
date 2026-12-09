@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import multer from 'multer';
-import { BULK_DOCS, BULK_ORDERS, ERROR_CODES, PINCODES, errorMessage } from '../constants';
+import { BULK_DOCS, BULK_ORDERS, ERROR_CODES, INDIAN_STATES, PINCODES, errorMessage } from '../constants';
 import { appError } from '../utils/AppError';
 import { ensurePincodes, pincodeInfo } from '../modules/pincodes/pincodes';
 import { requireAuth } from '../modules/auth/auth.middleware';
@@ -85,6 +85,9 @@ router.get(PINCODES.ROUTE, requireAuth, send(async (req) => {
   if (!info) throw appError(ERROR_CODES.PINCODE_NOT_FOUND, pin);
   return info;
 }));
+
+/** The states an address may carry (2026-12-08): the forms' State dropdown. */
+router.get(PINCODES.STATES_ROUTE, requireAuth, send(() => Promise.resolve([...INDIAN_STATES])));
 
 router.get(BULK_ORDERS.ROUTES.LIST, requireAuth, async (req, res, next) => {
   try {

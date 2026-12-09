@@ -29,4 +29,25 @@ export const PINCODES = {
   EMPTY_RETRY_MS: 60_000, // list empty / unreadable (before the load or the migration): read again after a minute
   REFRESH_MS: 6 * 60 * 60_000,
   ROUTE: '/pincodes/:pincode',
+  /** 2026-12-08: the states an address may carry (form dropdown). */
+  STATES_ROUTE: '/states',
 } as const;
+
+/*
+ * The states / union territories an address may carry (2026-12-08, user: "state = a dropdown"; MKT-2026-0160 typed
+ * "Noida", 201318 not in the pincode list -> Uniware refused it 6 times). Spelled as master_pincodes (= what Uniware
+ * took: "West Bengal" for MKT-2026-0099); all 36 are in the prod list.
+ */
+export const INDIAN_STATES = [
+  'Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh',
+  'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jammu and Kashmir',
+  'Jharkhand', 'Karnataka', 'Kerala', 'Ladakh', 'Lakshadweep', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya',
+  'Mizoram', 'Nagaland', 'Odisha', 'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura',
+  'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
+] as const;
+/** Other spellings people type -> the list's name (compared without case, spaces, punctuation; "&" = "and"). */
+export const STATE_ALIASES: Record<string, string> = {
+  Orissa: 'Odisha', Pondicherry: 'Puducherry', Chattisgarh: 'Chhattisgarh', Uttaranchal: 'Uttarakhand', 'J&K': 'Jammu and Kashmir',
+  'New Delhi': 'Delhi', 'NCT of Delhi': 'Delhi', 'Andaman and Nicobar': 'Andaman and Nicobar Islands',
+  'Dadra and Nagar Haveli': 'Dadra and Nagar Haveli and Daman and Diu', 'Daman and Diu': 'Dadra and Nagar Haveli and Daman and Diu',
+};
