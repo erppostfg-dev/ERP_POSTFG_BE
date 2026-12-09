@@ -141,7 +141,11 @@ export const listPoReview = async (query: PoReviewListQuery): Promise<{ items: P
   // Failed: a dismissed PO (Failed tab "Dismiss", 2026-11-04) is kept but not listed
   if (query.status === UPLOAD_STATUS.FAILED) qb.andWhere("JSON_EXTRACT(u.errorDetails, '$.dismissed') IS NULL");
   if (query.channel) qb.andWhere('u.channel = :channel', { channel: query.channel });
-  if (query.q) qb.andWhere('(u.poNumber LIKE :q OR u.fileName LIKE :q)', { q: `%${query.q}%` });
+  // search (2026-12-09: Processed searches all dates on the server): PO number, file, channel, sale order code, ingest ID
+  if (query.q) {
+    const byId = /^\d+$/.test(query.q) ? ' OR u.id = :qid' : '';
+    qb.andWhere(`(u.poNumber LIKE :q OR u.fileName LIKE :q OR u.channel LIKE :q OR po.orderNo1 LIKE :q${byId})`, { q: `%${query.q}%`, qid: query.q });
+  }
   if (query.ids) qb.andWhere('u.id IN (:...ids)', { ids: query.ids.length ? query.ids : ['0'] });
   // Completed POs not yet uploaded into Uniware always show, whatever the date range (user, 2026-10-19).
   const range: string[] = [];
