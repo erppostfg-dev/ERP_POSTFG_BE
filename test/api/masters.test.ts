@@ -177,11 +177,11 @@ describe('Edit', () => {
   const edit = (type: string, id: number, body: object) => api().patch(`${P}/edit/${type}/${id}`).set('Cookie', admin.cookie).send(body);
 
   it('saves only what changed, logs old -> new per field with the remark', async () => {
-    const res = await edit('pep_sku', m.pepSkuId, { changes: { shelfLife: 365, productType: 'SIMPLE' }, original: { shelfLife: 730 }, remark: 'shorter life' }).expect(200);
-    expect(res.body.data.changed).toEqual(['shelfLife']);
-    expect((await rows<{ shelf_life: number }>('SELECT shelf_life FROM master_skus WHERE id = ?', [m.pepSkuId]))[0].shelf_life).toBe(365);
+    const res = await edit('pep_sku', m.pepSkuId, { changes: { productType: 'Combo', bulkOrderable: 'No' }, original: { productType: 'SIMPLE' }, remark: 'is a combo' }).expect(200);
+    expect(res.body.data.changed).toEqual(['productType']);
+    expect((await rows<{ product_type: string }>('SELECT product_type FROM master_skus WHERE id = ?', [m.pepSkuId]))[0].product_type).toBe('Combo');
     const logs = await rows('SELECT action, field_name, old_value, new_value, remark FROM master_change_logs');
-    expect(logs).toEqual([{ action: 'field_changed', field_name: 'shelfLife', old_value: '730', new_value: '365', remark: 'shorter life' }]);
+    expect(logs).toEqual([{ action: 'field_changed', field_name: 'productType', old_value: 'SIMPLE', new_value: 'Combo', remark: 'is a combo' }]);
   });
 
   it('keeps keys locked and refuses unknown fields', async () => {
@@ -201,23 +201,25 @@ describe('Edit', () => {
       changes: { productName: 'X', brand: 'Y', mrp: 1, gstTaxType: '5', eanCode: '8906000000017', hsnCode: '33049990', shelfLife: 100 },
     }).expect(400);
     const fields = sku.body.error.details as { field: string; code: string; message: string }[];
-    expect(fields.filter((d) => d.code === 'FIELD_LOCKED').map((d) => d.field).sort()).toEqual(['brand', 'eanCode', 'gstTaxType', 'hsnCode', 'mrp', 'productName']);
+    expect(fields.filter((d) => d.code === 'FIELD_LOCKED').map((d) => d.field).sort()).toEqual(['brand', 'eanCode', 'gstTaxType', 'hsnCode', 'mrp', 'productName', 'shelfLife']);
     expect(fields.find((d) => d.field === 'mrp')!.message).toBe('mrp comes from Uniware (the nightly Uniware sync): it cannot be edited here');
     const wh = await edit('facility', m.facilityId, { changes: { entity: 'X', state: 'Goa', billToGstin: '27AAACI1234A1Z5', shipToGstin: '27AAACI1234A1Z5', name: 'Ok' } }).expect(400);
     expect((wh.body.error.details as { field: string; code: string }[]).map((d) => [d.field, d.code]).sort())
       .toEqual([['billToGstin', 'FIELD_LOCKED'], ['entity', 'FIELD_LOCKED'], ['shipToGstin', 'FIELD_LOCKED'], ['state', 'FIELD_LOCKED']]);
     expect(await rows('SELECT mrp, shelf_life FROM master_skus')).toEqual([{ mrp: '499.00', shelf_life: 730 }]);
     expect(await count('master_change_logs')).toBe(0);
-    // still editable: product type, sizes, shelf life, bulk orders; and the warehouse's own fields
-    await edit('pep_sku', m.pepSkuId, { changes: { productType: 'Combo', weightG: 130, bulkOrderable: 'Yes' } }).expect(200);
+    // sizes and shelf life are Uniware's too since 2026-12-09
+    expect((await edit('pep_sku', m.pepSkuId, { changes: { weightG: 130 } }).expect(400)).body.error.details[0]).toMatchObject({ field: 'weightG', code: 'FIELD_LOCKED' });
+    // still editable: product type, bulk orders; and the warehouse's own fields
+    await edit('pep_sku', m.pepSkuId, { changes: { productType: 'Combo', bulkOrderable: 'Yes' } }).expect(200);
     await edit('facility', m.facilityId, { changes: { name: 'Bhiwandi WH' } }).expect(200);
   });
 
   it('409 when someone else changed the field meanwhile, with what it is now; nothing saved', async () => {
-    await edit('pep_sku', m.pepSkuId, { changes: { shelfLife: 520 }, original: { shelfLife: 730 } }).expect(200);
-    const res = await edit('pep_sku', m.pepSkuId, { changes: { shelfLife: 530 }, original: { shelfLife: 730 } }).expect(409);
-    expect(res.body.error).toMatchObject({ code: 'MASTER_EDIT_CONFLICT', details: [{ field: 'shelfLife', now: 520 }] });
-    expect((await rows<{ shelf_life: number }>('SELECT shelf_life FROM master_skus WHERE id = ?', [m.pepSkuId]))[0].shelf_life).toBe(520);
+    await edit('pep_sku', m.pepSkuId, { changes: { productType: 'Combo' }, original: { productType: 'SIMPLE' } }).expect(200);
+    const res = await edit('pep_sku', m.pepSkuId, { changes: { productType: 'Kit' }, original: { productType: 'SIMPLE' } }).expect(409);
+    expect(res.body.error).toMatchObject({ code: 'MASTER_EDIT_CONFLICT', details: [{ field: 'productType', now: 'Combo' }] });
+    expect((await rows<{ product_type: string }>('SELECT product_type FROM master_skus WHERE id = ?', [m.pepSkuId]))[0].product_type).toBe('Combo');
   });
 
   it('channel SKU margin is edited as a percent and stored as a fraction; a new PEP code sets pep_sku_id', async () => {
@@ -298,12 +300,12 @@ describe('switch on / off', () => {
 
 describe('History and Recent changes', () => {
   it("a row's History lists its changes newest first, with who", async () => {
-    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { shelfLife: 550 } }).expect(200);
+    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { productType: 'Combo' } }).expect(200);
     await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { bulkOrderable: 'Yes' } }).expect(200);
     const viewer = await loginAs('operations-executive');
     const res = await api().get(`${P}/history/pep_sku/${m.pepSkuId}`).set('Cookie', viewer.cookie).expect(200);
-    expect(res.body.data.map((h: { field: string }) => h.field)).toEqual(['bulkOrderable', 'shelfLife']);
-    expect(res.body.data[1]).toMatchObject({ field: 'shelfLife', oldValue: '730', newValue: '550', byEmail: admin.email, type: 'pep_sku', from: 'masters' });
+    expect(res.body.data.map((h: { field: string }) => h.field)).toEqual(['bulkOrderable', 'productType']);
+    expect(res.body.data[1]).toMatchObject({ field: 'productType', oldValue: 'SIMPLE', newValue: 'Combo', byEmail: admin.email, type: 'pep_sku', from: 'masters' });
   });
 
   it('refuses an unknown master or a bad id; needs the page of that master', async () => {
@@ -314,7 +316,7 @@ describe('History and Recent changes', () => {
   });
 
   it('Recent changes: every master, filter by master, days 1-365', async () => {
-    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { shelfLife: 550 } }).expect(200);
+    await api().patch(`${P}/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { productType: 'Combo' } }).expect(200);
     await api().patch(`${P}/edit/location/${m.locationId}`).set('Cookie', admin.cookie).send({ changes: { city: 'Thane' } }).expect(200);
     const all = await api().get(`${P}/changes`).set('Cookie', admin.cookie).expect(200);
     expect(all.body.data.map((h: { type: string }) => h.type).sort()).toEqual(['location', 'pep_sku']);
