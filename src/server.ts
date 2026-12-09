@@ -35,6 +35,7 @@ import { log, logEvent } from './utils/logger';
 import { startCache, stopCache } from './modules/cache/cache.service';
 import { logCrashes, startProcessMonitor } from './utils/process-monitor';
 import { startDiskCheck } from './modules/admin/server-health.service';
+import { startNoticeMailer } from './modules/notices/notices.service';
 
 const start = async (): Promise<void> => {
   logCrashes();
@@ -117,6 +118,8 @@ const start = async (): Promise<void> => {
   const robotSchedule = AppDataSource.isInitialized && !env.laptopMode ? startRobotSchedule() : undefined;
   // How full the disk is, every hour (2026-11-04; warning / error in the log for CloudWatch). Not on a laptop.
   const diskCheck = !env.laptopMode ? startDiskCheck() : undefined;
+  // Urgent notice emails (2026-12-09): important notices with 'also email', 15 min after, to who has not seen them. Not on a laptop.
+  const noticeMailer = AppDataSource.isInitialized && !env.laptopMode ? startNoticeMailer() : undefined;
   // Myntra STRs: no retry timer since 2026-11-27 (user: "don't keep on trying, it blocks the Myntra session"): waiting
   // STRs run with the next STR email, Run robot now or Connect & run only.
 
@@ -208,6 +211,7 @@ const start = async (): Promise<void> => {
     openSaleMail?.stop();
     invoiceAttach?.stop();
     diskCheck?.stop();
+    if (noticeMailer) clearInterval(noticeMailer);
     await worker?.stop();
     if (recheckTimer) clearInterval(recheckTimer);
     if (releaseTimer) clearInterval(releaseTimer);
