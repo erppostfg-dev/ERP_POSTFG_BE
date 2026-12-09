@@ -4,6 +4,7 @@ import type { ComboCheckResult } from './combo-check';
 import type { NewSku, SkuFill, SkuReviewSettings } from './sku-fill';
 import type { WhSummaryRow } from './stages/wh-summary';
 import path from 'path';
+import { withOurColumns } from './columns';
 import { Frame } from './frame';
 import { readCsv } from './io';
 
@@ -131,10 +132,20 @@ export class Context {
     this.inputs.set(name, Promise.resolve(frame));
   }
 
-  /** All-text read of an input CSV, cached for the run (frames are never changed in place, so sharing is safe). */
+  /**
+   * All-text read of an input CSV, cached for the run (frames are never changed in place, so sharing is safe). A
+   * header written differently or under another name of one of our columns is read as ours (columns.ts), and logged.
+   */
   readInput(name: string): Promise<Frame> {
     let f = this.inputs.get(name);
-    if (!f) this.inputs.set(name, (f = readCsv(this.inputPath(name))));
+    if (!f) {
+      f = readCsv(this.inputPath(name)).then((df) => {
+        const { frame, renamed } = withOurColumns(name, df);
+        if (renamed.length) this.log(`  ${name}: read column ${renamed.join(', ')}`);
+        return frame;
+      });
+      this.inputs.set(name, f);
+    }
     return f;
   }
 

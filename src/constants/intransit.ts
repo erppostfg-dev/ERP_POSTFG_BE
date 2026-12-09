@@ -82,6 +82,11 @@ export interface InputFile {
   required: string[];
   /** Alternatives: at least one column of each list must be present. */
   oneOf?: string[][];
+  /**
+   * Other names a channel uses (or used) for one of the columns above, e.g. { 'STR Code': ['PO Code'] }: the file's
+   * header is read as our column (columns.ts; the case, spaces and punctuation of a header never matter).
+   */
+  aliases?: Record<string, string[]>;
   /** The connector that can fetch this file. */
   /** 'pepims' = read from PEPIMS's tracker at build (Shipment_Status, PO_Format). */
   connector?: IntransitSource | typeof PEPIMS_CONNECTOR | typeof D2C_TRANSFERS_CONNECTOR;
@@ -147,6 +152,8 @@ export const INPUT_CATALOG: readonly InputFile[] = [
   {
     name: 'Myntra_GRN.csv', group: 'daily-upload', source: 'Myntra Partner Portal - STR inward (or the Partner Portal robot)', connector: 'myntra', fetchKey: 'grn', fetchable: 'today-only',
     required: ['STR Code', 'Lot Status', 'Inward Qty'],
+    // Myntra's Lot View calls the STR column 'PO Code' since Dec 2026 (the same STN... codes)
+    aliases: { 'STR Code': ['PO Code'] },
   },
   {
     name: 'FK_SOH.csv', group: 'daily-upload', source: 'Flipkart Seller Hub - inventory (or the Seller Hub robot / Flipkart API)', connector: 'flipkart', fetchKey: 'soh', fetchable: 'today-only',
