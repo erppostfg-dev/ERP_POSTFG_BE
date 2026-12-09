@@ -178,7 +178,7 @@ describe('bulk orders: SKU search', () => {
     // save of another field drops the list the same way)
     const admin = await loginAs('admin');
     await rows('UPDATE master_skus SET mrp = 150 WHERE id = ?', [skuA]);
-    await api().patch(`/api/v1/masters/edit/pep_sku/${skuA}`).set('Cookie', admin.cookie).send({ changes: { shelfLife: 400 } }).expect(200);
+    await api().patch(`/api/v1/masters/edit/pep_sku/${skuA}`).set('Cookie', admin.cookie).send({ changes: { productType: 'Combo' } }).expect(200);
     expect(await mrpOf()).toBe(150);
   });
 });
