@@ -102,6 +102,20 @@ describe('PO Review lists and one PO', () => {
     expect(refused.body.error.details.map((d: { field: string }) => d.field)).toEqual(['changedSince']);
   });
 
+  it('q (2026-12-09): finds a PO by PO number, sale order code, channel or ingest ID; nothing else comes', async () => {
+    const done = await runPo(bigBasketPo(m, { po_number: 'IRA90000077' }));
+    await reviewPo();
+    const code = (await api().get(`${V}/po-review?status=completed`).set('Cookie', reviewer.cookie).expect(200)).body.data[0].saleOrderCode as string;
+    expect(code).toBeTruthy();
+    const ids = async (q: string) => ((await api().get(`${V}/po-review?status=completed&q=${encodeURIComponent(q)}`).set('Cookie', reviewer.cookie).expect(200)).body.data as { uploadId: string }[]).map((x) => x.uploadId);
+    expect(await ids('90000077')).toEqual([done.id]);
+    expect(await ids(code.slice(-6))).toEqual([done.id]);
+    expect(await ids(done.id)).toEqual([done.id]);
+    expect(await ids('nothing-like-this')).toEqual([]);
+    const channel = ((await api().get(`${V}/po-review?status=completed`).set('Cookie', reviewer.cookie).expect(200)).body.data[0].channel as string);
+    expect(await ids(channel.slice(0, 4))).toEqual([done.id]);
+  });
+
   it('PO Date and Processed At on both lists (In Review: date read from the PO, before any saved PO)', async () => {
     const done = await runPo(bigBasketPo(m, { po_date: '2026-10-20' }));
     const bad = await runPo(bigBasketPo(m, { po_number: 'IRA90000002', po_date: '2026-10-21T00:00:00Z', delivery_facility_code: 'WMS-UNKNOWN', delivery_pincode: '999999' }));
