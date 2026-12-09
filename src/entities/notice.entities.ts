@@ -66,9 +66,12 @@ export class Notice {
   @Column({ name: 'emailed_at', type: 'datetime', precision: 6, nullable: true })
   emailedAt: Date | null;
 
-  /** Shown until then, deleted after (sender picks 1 / 2 / 7 days). */
-  @Column({ name: 'expires_at', type: 'datetime', precision: 6 })
-  expiresAt: Date;
+  /**
+   * Shown until then, deleted after (sender picks 1 / 2 / 7 days). NULL = created_at + 2 days (rows written by the old
+   * code while dev / prod still run it after the migration: nullable so that code keeps working).
+   */
+  @Column({ name: 'expires_at', type: 'datetime', precision: 6, nullable: true })
+  expiresAt: Date | null;
 }
 
 /** 2026-12-09: who has seen which notice (one row per person per notice they opened): "Seen 7 of 12" + who to email. */

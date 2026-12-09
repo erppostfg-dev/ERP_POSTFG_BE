@@ -91,6 +91,10 @@ const unknownPerson = (id: number): Person => ({ id, name: id === NOTICES.SYSTEM
 const bad = (field: string, message: string) => appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field, code: ERROR_CODES.VALIDATION_FAILED, message }]);
 const isEveryone = (n: Notice) => n.toUserId === null && !n.toRoles?.length && !n.toTeams?.length && !n.toUsers?.length;
 const teamLabel = (t: string) => PO_TEAM_LABEL[t as PoTeam] ?? t;
+/** When it goes: expires_at, or created_at + 2 days for a row the old code wrote (NULL). */
+const endOf = (n: Notice): Date => n.expiresAt ?? new Date(n.createdAt.getTime() + NOTICES.KEEP_MS);
+/** Active rows: expires_at not passed, or (old rows) created in the last 2 days. */
+const activeWhere = () => [{ expiresAt: MoreThanOrEqual(new Date()) }, { expiresAt: IsNull(), createdAt: MoreThanOrEqual(new Date(Date.now() - NOTICES.KEEP_MS)) }];
 
 /** Forget the snapshot (the next bell re-reads it). Tests call this after resetting the DB. */
 export const clearNoticeCache = (): void => {
@@ -99,8 +103,15 @@ export const clearNoticeCache = (): void => {
 };
 
 const sweep = async (): Promise<void> => {
-  const res = await AppDataSource.getRepository(Notice).delete({ expiresAt: LessThan(new Date()) });
+  // ids first (plain read, no locks), then delete by id only: a range DELETE locked index gaps and deadlocked with a
+  // bell being opened at the same moment (notice_reads insert checks its notice row)
+  const repo = AppDataSource.getRepository(Notice);
+  const gone = await repo.find({
+    select: { id: true },
+    where: [{ expiresAt: LessThan(new Date()) }, { expiresAt: IsNull(), createdAt: LessThan(new Date(Date.now() - NOTICES.KEEP_MS)) }],
+  });
   lastSweep = Date.now();
+  const res = gone.length ? await repo.delete({ id: In(gone.map((n) => n.id)) }) : { affected: 0 };
   if (res.affected) log.info(LOG_SOURCE.APP, `[notices] deleted ${res.affected} notice(s) past their days`);
 };
 
@@ -113,7 +124,7 @@ const load = async (): Promise<Snapshot> => {
   if (Date.now() - lastSweep > 3_600_000) await sweep();
   const [enabled, notices, seenRows, roles] = await Promise.all([
     readSettings(),
-    AppDataSource.getRepository(Notice).find({ where: { expiresAt: MoreThanOrEqual(new Date()) }, order: { id: 'DESC' } }),
+    AppDataSource.getRepository(Notice).find({ where: activeWhere(), order: { id: 'DESC' } }),
     AppDataSource.getRepository(NoticeSeen).find(),
     AppDataSource.getRepository(Role).find({ select: { key: true, label: true } }),
   ]);
@@ -136,7 +147,7 @@ const snapshot = async (): Promise<Snapshot> => {
 
 /** For me: to everyone, to me, or to a role I have / my team / a list I am on (once, whatever matches). */
 const forMe = (n: Notice, me: Actor) => {
-  if (n.fromUserId === me.id || n.expiresAt < new Date()) return false;
+  if (n.fromUserId === me.id || endOf(n) < new Date()) return false;
   if (isEveryone(n) || n.toUserId === me.id) return true;
   return Boolean(n.toUsers?.includes(me.id) || n.toRoles?.some((r) => me.roles.includes(r)) || (me.team && n.toTeams?.includes(me.team)));
 };
@@ -164,7 +175,7 @@ const view = (s: Snapshot, n: Notice, me: Actor): NoticeView => {
     mentionedMe: !sent && Boolean(n.mentions?.includes(me.id)),
     important: n.important, email: n.emailWanted, emailedAt: n.emailedAt?.toISOString() ?? null,
     read: sent || BigInt(n.id) <= seen,
-    createdAt: n.createdAt.toISOString(), expiresAt: n.expiresAt.toISOString(),
+    createdAt: n.createdAt.toISOString(), expiresAt: endOf(n).toISOString(),
     takeBackUntil: sent && Date.now() < backUntil ? new Date(backUntil).toISOString() : null,
     mentions: (n.mentions ?? []).map(person),
   };
@@ -177,7 +188,7 @@ export const myNotices = async (actor: Actor): Promise<MyNotices> => {
   const base = { enabled: s.enabled, canSendEveryone: manager, canSendGroups: manager, canEmail: manager };
   if (!s.enabled) return { ...base, unread: 0, items: [] };
   const now = new Date();
-  const mine = s.notices.filter((n) => forMe(n, actor) || (n.fromUserId === actor.id && n.expiresAt >= now)).slice(0, NOTICES.LIST_MAX);
+  const mine = s.notices.filter((n) => forMe(n, actor) || (n.fromUserId === actor.id && endOf(n) >= now)).slice(0, NOTICES.LIST_MAX);
   const items = mine.map((n) => view(s, n, actor));
   return { ...base, unread: items.filter((i) => !i.sent && !i.read).length, items };
 };
@@ -323,7 +334,7 @@ export const sendNotice = async (body: Record<string, unknown>, actor: Actor): P
   if (body.replyToId !== undefined) {
     const id = typeof body.replyToId === 'string' || typeof body.replyToId === 'number' ? String(body.replyToId) : '';
     if (!/^\d{1,18}$/.test(id)) throw bad('replyToId', 'replyToId must be a notice id');
-    const original = await repo.findOneBy({ id, expiresAt: MoreThanOrEqual(new Date()) });
+    const original = await repo.findOne({ where: activeWhere().map((w) => ({ ...w, id })) });
     if (!original || !forMe(original, actor) || isEveryone(original) || original.fromUserId === NOTICES.SYSTEM_FROM) throw appError(ERROR_CODES.NOTICE_REPLY_NOT_ALLOWED);
     row.toUserId = original.fromUserId;
     row.replyToId = String(original.id);
@@ -350,7 +361,7 @@ export const sendNotice = async (body: Record<string, unknown>, actor: Actor): P
 
 const mineOrManager = async (id: string, actor: Actor): Promise<Notice> => {
   if (!/^\d{1,18}$/.test(id)) throw appError(ERROR_CODES.NOTICE_NOT_FOUND, id);
-  const n = await AppDataSource.getRepository(Notice).findOneBy({ id, expiresAt: MoreThanOrEqual(new Date()) });
+  const n = await AppDataSource.getRepository(Notice).findOne({ where: activeWhere().map((w) => ({ ...w, id })) });
   if (!n) throw appError(ERROR_CODES.NOTICE_NOT_FOUND, id);
   if (n.fromUserId !== actor.id && !isManager(actor)) throw appError(ERROR_CODES.NOTICE_NOT_YOURS);
   return n;
