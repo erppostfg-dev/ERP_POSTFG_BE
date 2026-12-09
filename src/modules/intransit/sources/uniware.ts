@@ -306,17 +306,23 @@ export interface UniwareItem extends UniwareItemType {
   shelfLife: number | null;
 }
 
-/** The full item of `sku`, or null when Uniware does not know the SKU. Other errors (login, network) are thrown. */
-export const getItem = async (api: UniwareApi, sku: string): Promise<UniwareItem | null> => {
-  type Dto = Record<string, unknown> & { componentItemTypes?: { itemTypeDTO?: { skuCode?: string }; quantity?: number }[] };
-  let body: { itemTypeDTO?: Dto };
+export type UniwareItemDto = Record<string, unknown> & { componentItemTypes?: { itemTypeDTO?: { skuCode?: string }; quantity?: number }[] };
+
+/** Uniware's raw itemTypeDTO of `sku`, or null when Uniware does not know it. Other errors (login, network) are thrown. */
+export const getItemDto = async (api: UniwareApi, sku: string): Promise<UniwareItemDto | null> => {
+  let body: { itemTypeDTO?: UniwareItemDto };
   try {
     body = await api.post(ITEM_TYPE_PATH, { skuCode: sku });
   } catch (err) {
     if (err instanceof Error && err.message.startsWith(`${ITEM_TYPE_PATH} refused`)) return null;
     throw err;
   }
-  const d = body.itemTypeDTO;
+  return body.itemTypeDTO ?? null;
+};
+
+/** The full item of `sku`, or null when Uniware does not know the SKU. Other errors (login, network) are thrown. */
+export const getItem = async (api: UniwareApi, sku: string): Promise<UniwareItem | null> => {
+  const d = await getItemDto(api, sku);
   if (!d) return null;
   const str = (v: unknown): string | null => (v === null || v === undefined || String(v).trim() === '' ? null : String(v).trim());
   const num = (v: unknown): number | null => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));

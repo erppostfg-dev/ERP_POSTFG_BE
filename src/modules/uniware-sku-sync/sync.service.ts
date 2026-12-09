@@ -14,6 +14,7 @@ import { insertMany, updateMany } from '../intransit/masters-db';
 import type { Part } from '../intransit/masters-import';
 import { addedWith, logMasterChanges, MasterLogEntry } from '../masters/master-log';
 import { forgetMasters } from '../masters/masters.cache';
+import { DetailsFetcher, runDetailsStep } from './details';
 import { ItemMasterFetcher, parseItemMaster } from './item-master';
 import { brandKey, planSync, PostfgSku, RegistrySku, RegistryValues, summaryOf, SyncPlan, taxKey } from './plan';
 
@@ -179,7 +180,8 @@ export const openRun = async (mode: UniwareSkuSyncMode, by: string): Promise<num
  * Runs the sync on run row `runId`: fetch, plan, and (apply) write. The run row is closed either way; an error is
  * re-thrown after it is recorded.
  */
-export const runUniwareSkuSync = async (o: { runId: number; mode: UniwareSkuSyncMode; fetcher: ItemMasterFetcher }): Promise<SyncRunResult> => {
+/** detailsFetcher: the item details step after an apply run (details.ts); left out = no details step (tests). */
+export const runUniwareSkuSync = async (o: { runId: number; mode: UniwareSkuSyncMode; fetcher: ItemMasterFetcher; detailsFetcher?: DetailsFetcher }): Promise<SyncRunResult> => {
   const runs = AppDataSource.getRepository(UniwareSkuSyncRun);
   try {
     const master = parseItemMaster(await o.fetcher());
@@ -196,9 +198,22 @@ export const runUniwareSkuSync = async (o: { runId: number; mode: UniwareSkuSync
       const m = AppDataSource.manager;
       plan = planSync({ items: master.items, ...(await readState(m)), prefgCodes: await readPrefgCodes(m) });
     }
-    const summary = { ...summaryOf(plan), rows: master.rows };
+    const summary: Record<string, number> = { ...summaryOf(plan), rows: master.rows };
+    let report: Record<string, unknown> = { ...plan.report };
+    if (o.mode === UNIWARE_SKU_SYNC_MODE.APPLY && o.detailsFetcher) {
+      // after the Item Master commit: a details failure is recorded on the run, never undoes the SKU sync
+      try {
+        const d = await runDetailsStep({ runId: o.runId, plan, fetcher: o.detailsFetcher });
+        Object.assign(summary, d.summary);
+        report = { ...report, ...d.report };
+      } catch (e) {
+        summary.detailsStepFailed = 1;
+        report.detailsError = (e instanceof Error ? e.message : String(e)).slice(0, 500);
+        log.error(LOG_SOURCE.APP, `[uniware-sku-sync] run #${o.runId}: item details step failed: ${String(report.detailsError)}`);
+      }
+    }
     await AppDataSource.query(`UPDATE ${T.UNIWARE_SKU_SYNC_RUNS} SET status = ?, finished_at = ?, summary = CAST(? AS JSON), report = CAST(? AS JSON) WHERE id = ?`,
-      [UNIWARE_SKU_SYNC_STATUS.SUCCEEDED, new Date(), JSON.stringify(summary), JSON.stringify(plan.report), o.runId]);
+      [UNIWARE_SKU_SYNC_STATUS.SUCCEEDED, new Date(), JSON.stringify(summary), JSON.stringify(report), o.runId]);
     log.info(LOG_SOURCE.APP, `[uniware-sku-sync] run #${o.runId} (${o.mode}) done: ${JSON.stringify(summary)}`);
     return { runId: o.runId, mode: o.mode, summary };
   } catch (e) {

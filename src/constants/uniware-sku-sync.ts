@@ -72,6 +72,12 @@ export const UNIWARE_SKU_SYNC = {
   REPORT_LIST_MAX: 5000,
   /** Runs shown by the status route. */
   RUNS_LISTED: 10,
+  /**
+   * Item details step (2026-12-09, owner: Uniware owns dimensions / weight / shelf life / expiry rule): after an apply
+   * run, catalog/itemType/get for the SKUs the run added or changed, those without details, and REFRESH_PER_RUN of the
+   * oldest (so all ~4,000 are re-read about weekly). CONCURRENCY parallel calls.
+   */
+  DETAILS: { REFRESH_PER_RUN: 600, CONCURRENCY: 4 },
   ROUTES: { STATUS: '/data-sync/uniware-skus', RUN: '/data-sync/uniware-skus', RUN_ONE: '/data-sync/uniware-skus/runs/:id' },
   BODY: { MODE: 'mode' },
   /** A Pre-FG database name read by the report (env UNIWARE_SYNC_PREFG_DB): a plain identifier only. */
