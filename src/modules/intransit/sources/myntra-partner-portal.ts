@@ -142,7 +142,8 @@ const inPortal = (page: Page, timeoutMs: number): Promise<boolean> =>
 /**
  * The team chooser pops up on the Dashboard right after a login (watched 28-Oct): click the "FBM/PPMP/MDirect" card,
  * which selects PARTNER_SELLER (its radio is hidden inside the card), then DONE. Without it the session stays on the
- * account's default team, whose Lot View names the STR column "PO Code" instead of "STR Code".
+ * account's default team, whose Lot View named the STR column "PO Code" instead of "STR Code" (since Dec 2026 the
+ * FBM/PPMP/MDirect team's Lot View says "PO Code" too, with the same STN... codes; both names are read).
  */
 const chooseTeam = async (page: Page, log: Log, required = true): Promise<void> => {
   const card = page.getByText(TEAM_CARD, { exact: true }).first();

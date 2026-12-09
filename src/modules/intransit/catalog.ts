@@ -1,5 +1,6 @@
 import { unzipSync } from 'fflate';
 import { HEADER_SCAN_BYTES, INPUT_BY_NAME, INTRANSIT_TEMPLATE_NAME } from '../../constants';
+import { matchColumns } from './columns';
 import { pyStrip } from './frame';
 import { decodeText, tokenizeCsv } from './io';
 
@@ -13,6 +14,11 @@ export const headerOf = (raw: Uint8Array): string[] => {
   const head = raw.subarray(0, HEADER_SCAN_BYTES);
   const [first = []] = tokenizeCsv(decodeText(head));
   return first.map((c) => pyStrip(c).replace(/^﻿+/, ''));
+};
+
+const shown = (header: string[]): string => {
+  const cols = header.filter(Boolean);
+  return cols.length > 40 ? `${cols.slice(0, 40).join(', ')} ... (${cols.length} in all)` : cols.join(', ');
 };
 
 /** Problems with an uploaded file (empty list = fine). `name` must be a catalog name. */
@@ -32,10 +38,14 @@ export const validateInput = (name: string, raw: Uint8Array): string[] => {
   if (isZip) return ['this is an Excel file - save it as CSV first'];
   const header = headerOf(raw);
   if (!header.some(Boolean)) return ['no header row found'];
+  // a header written differently, or one of the column's other names, counts (columns.ts)
+  const { found } = matchColumns(name, header);
   const problems: string[] = [];
-  const missing = spec.required.filter((c) => !header.includes(c));
+  const missing = spec.required.filter((c) => !found.has(c));
   if (missing.length) problems.push(`missing columns: ${missing.join(', ')}`);
-  for (const options of spec.oneOf ?? []) if (!options.some((c) => header.includes(c))) problems.push(`needs one of: ${options.join(' / ')}`);
+  for (const options of spec.oneOf ?? []) if (!options.some((c) => found.has(c))) problems.push(`needs one of: ${options.join(' / ')}`);
+  // say what the file has, so a renamed column can be seen at once (and added to the catalog's aliases)
+  if (problems.length) problems.push(`the file's columns: ${shown(header)}`);
   return problems;
 };
 

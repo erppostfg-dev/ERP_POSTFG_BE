@@ -42,6 +42,7 @@ import { ComboCheckResult } from './combo-check';
 import { ConnectorConfig, ConnectorOptions, ConnectorResult, onlyList } from './connectors';
 import { IntransitSettings, resolveFromDate } from './context';
 import { validateInput } from './catalog';
+import { dbHeaderStore, watchHeaders } from './header-watch';
 import { cachesIn, cachesOut } from './s3/caches';
 import { s3Source } from './s3/inputs';
 import { buildFolderName, monthlyKey, weeklyKey } from './s3/layout';
@@ -1043,6 +1044,9 @@ const execute = async (id: string): Promise<void> => {
       const snap = stored ? await snapshotFromStore(run.asOf as string, path.join(dir, 'input')) : null;
       const inputsUsed = snap ? snap.used : await snapshotInputs(dir, run.asOf as string);
       if (inputsUsed.earlier.length) onLog(`earlier copies used: ${inputsUsed.earlier.map((e) => `${e.name} (${e.date})`).join(', ')}`);
+      // a channel that added, dropped or renamed a column is said here, also when the build still passes (never fails it)
+      const headerNotes = await watchHeaders(path.join(dir, 'input'), run.asOf as string, dbHeaderStore, onLog).catch(() => [] as string[]);
+      for (const note of headerNotes) onLog(`WARNING ${note}`);
       const caches = stored ? path.join(dir, 'cache') : cacheDir();
       const loaded = stored ? await cachesIn(caches) : null;
       const uniware = missingConnectorKeys(INTRANSIT_SOURCE.UNIWARE).length ? null : env.intransit.uniware;
@@ -1077,7 +1081,7 @@ const execute = async (id: string): Promise<void> => {
       }
       // every daily input in one workbook, a dated tab per file (the mail links to it); never fails the build
       await setStep(INTRANSIT_STEP.INPUTS_BOOK);
-      const warnings = [...(result.warnings ?? [])];
+      const warnings = [...headerNotes, ...(result.warnings ?? [])];
       try {
         const book = (await runInWorker({ kind: 'inputs-book', inputDir: settings.inputDir, files: bookInputs(run.asOf as string, inputsUsed, snap?.inputsUsed), outFile: path.join(dir, INPUTS_BOOK_FILE) }, env.intransit.runTimeoutMs, onLog, signal)) as { tabs: unknown[]; bytes: number };
         onLog(`inputs workbook: ${book.tabs.length} tab(s), ${Math.round(book.bytes / 1048576)} MB`);
