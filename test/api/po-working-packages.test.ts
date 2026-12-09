@@ -65,7 +65,7 @@ describe('packages from Uniware (read only)', () => {
     });
   });
 
-  it('stages on the PO list, the engine counts Uniware-dispatched POs as done, packed column in capacity, nothing written', async () => {
+  it('stages on the PO list, POs finished in Uniware (dispatched / cancelled) left out and their stock freed, packed column in capacity, nothing written', async () => {
     await insert('opw_stock_batches', { load_id: load, facility_code: WH, sku_code: m.pepCode, expiry_date: null, kind: 'usable', qty: 10, blocked_qty: 0 });
     const sent = await seedPo('PK-SENT', 10, at(2)); // first in line, but Uniware has it dispatched
     const later = await seedPo('PK-LATER', 10, at(9)); // gets the 10 units because PK-SENT is done
@@ -86,16 +86,15 @@ describe('packages from Uniware (read only)', () => {
 
     const list = (await api().get(`${V}/open-pos`).set('Cookie', viewer.cookie).expect(200)).body.data;
     const row = (uid: number) => list.rows.find((r: { uid: number }) => r.uid === uid);
-    expect(row(sent).pack).toMatchObject({ stage: 'dispatched', allSent: true, allRts: true, ready: true });
-    expect(row(sent).engine.tag).toBe('done');
+    // 2026-12-09: finished in Uniware = no work left = not on the list (counted in doneInUniware)
+    expect(row(sent)).toBeUndefined();
+    expect(row(cancelled)).toBeUndefined();
+    expect(list.doneInUniware).toBe(2);
     expect(row(later).engine.tag).toBe('ready'); // PK-SENT's stock went to it
     expect(row(packed).pack).toMatchObject({ stage: 'packed', packages: 2, rtsPackages: 1, allSent: true, allRts: false, ready: false });
     expect(row(rts).pack).toMatchObject({ stage: 'rts', packages: 1, rtsPackages: 1, ready: true });
     expect(row(part).pack).toMatchObject({ stage: 'picklist_part', packages: 0, allSent: false });
     expect(row(none).pack).toMatchObject({ stage: 'not_read', packages: 0 });
-    expect(row(cancelled).pack.stage).toBe('cancelled_in_uniware');
-    const why = (await api().get(`${V}/engine/pos/${sent}`).set('Cookie', viewer.cookie).expect(200)).body.data;
-    expect(why.reasons[0]).toMatch(/dispatched \(Uniware sync\)/);
 
     // capacity: packed (not RTS) = own column; RTS = off the tables; picking = allocated
     const cap = (await api().get(`${V}/capacity`).set('Cookie', viewer.cookie).expect(200)).body.data;
