@@ -21,6 +21,23 @@ export const PO_REVIEW_QUERY = {
   TO: 'to',
   PAGE: 'page',
   PAGE_SIZE: 'pageSize',
+  /** 2026-12-09: only POs changed since this cursor (meta.cursor of the last answer); see REVIEW_DELTA. */
+  CHANGED_SINCE: 'changedSince',
+} as const;
+
+/**
+ * GET /po-review?changedSince=<cursor> (2026-12-09, user: "don't overwhelm"): a live change sends only the POs changed
+ * since the screen's last load (was: every open screen reloaded every row, ~400 MB / day on prod). The cursor is the
+ * DATABASE's clock (no time-zone mix-up), handed out in meta.cursor of every list answer and read back as it was given.
+ */
+export const REVIEW_DELTA = {
+  /** The cursor as handed out: 'YYYY-MM-DD HH:MM:SS' (database time). */
+  CURSOR_PATTERN: /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+  CURSOR_RULE: "the meta.cursor of an earlier answer ('YYYY-MM-DD HH:MM:SS')",
+  /** updated_at keeps whole seconds: look this many seconds before the cursor (a row may come twice, never be missed). */
+  OVERLAP_SEC: 2,
+  /** More changed POs than this = answer meta.full (the screen loads its whole list once instead). */
+  MAX_IDS: 500,
 } as const;
 
 /** from / to are calendar days (YYYY-MM-DD), taken in Indian time. */
