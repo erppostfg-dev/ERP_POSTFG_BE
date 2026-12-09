@@ -1,4 +1,4 @@
-import { Column, Entity, Index, PrimaryColumn, PrimaryGeneratedColumn } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne, PrimaryColumn, PrimaryGeneratedColumn } from 'typeorm';
 import { TABLES } from '../constants/db';
 
 /**
@@ -7,6 +7,7 @@ import { TABLES } from '../constants/db';
  */
 @Entity({ name: TABLES.NOTICES })
 @Index('idx_notices_created', ['createdAt'])
+@Index('idx_notices_expires', ['expiresAt'])
 export class Notice {
   @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
   id: string;
@@ -34,6 +35,59 @@ export class Notice {
 
   @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
   createdAt: Date;
+
+  /*
+   * 2026-12-09 groups: to_user_id NULL + all three NULL = everyone; otherwise the notice goes to every active person with
+   * one of these roles OR in one of these PO Overview teams OR in this list (picked + @mentioned), ONCE each (worked out
+   * when the bell is read: still one row per notice).
+   */
+  @Column({ name: 'to_roles', type: 'json', nullable: true })
+  toRoles: string[] | null;
+
+  @Column({ name: 'to_teams', type: 'json', nullable: true })
+  toTeams: string[] | null;
+
+  @Column({ name: 'to_users', type: 'json', nullable: true })
+  toUsers: number[] | null;
+
+  /** The people @mentioned in the text (also in to_users): their copy says "mentioned you". */
+  @Column({ name: 'mentions', type: 'json', nullable: true })
+  mentions: number[] | null;
+
+  /** Important: red, its own sound, stays on screen until OK. */
+  @Column({ name: 'important', type: 'boolean', default: false })
+  important: boolean;
+
+  /** Important + "also email" (NOTICES.EMAIL): emailed after 15 min to whoever has not seen it. */
+  @Column({ name: 'email_wanted', type: 'boolean', default: false })
+  emailWanted: boolean;
+
+  /** The email job took it (sent, or nobody left to email). */
+  @Column({ name: 'emailed_at', type: 'datetime', precision: 6, nullable: true })
+  emailedAt: Date | null;
+
+  /** Shown until then, deleted after (sender picks 1 / 2 / 7 days). */
+  @Column({ name: 'expires_at', type: 'datetime', precision: 6 })
+  expiresAt: Date;
+}
+
+/** 2026-12-09: who has seen which notice (one row per person per notice they opened): "Seen 7 of 12" + who to email. */
+@Entity({ name: TABLES.NOTICE_READS })
+@Index('idx_notice_reads_user', ['userId'])
+export class NoticeRead {
+  @PrimaryColumn({ name: 'notice_id', type: 'bigint' })
+  noticeId: string;
+
+  @PrimaryColumn({ name: 'user_id', type: 'int' })
+  userId: number;
+
+  @Column({ name: 'read_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  readAt: Date;
+
+  /** fk_notice_reads_notice: gone with its notice. */
+  @ManyToOne(() => Notice, { onDelete: 'CASCADE', onUpdate: 'NO ACTION' })
+  @JoinColumn({ name: 'notice_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_notice_reads_notice' })
+  notice?: Notice;
 }
 
 /** The newest notice id each person has seen (opened the bell): everything up to it counts as read. */
