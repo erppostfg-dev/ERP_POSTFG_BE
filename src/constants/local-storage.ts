@@ -57,4 +57,9 @@ export const APP_STATE_KEY = {
    * stops the portal for the rest of the day.
    */
   QC_LOGINS: 'qc:login',
+  /**
+   * In-transit inputs' headers (2026-12-09): intransit:headers:<file> = {columns, day} of the last copy a D2C build
+   * read, so a build can say when a channel added, dropped or renamed a column (header-watch.ts).
+   */
+  INTRANSIT_HEADERS: 'intransit:headers',
 } as const;
