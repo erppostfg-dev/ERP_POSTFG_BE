@@ -14,6 +14,7 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  */
 const COMMON = [
     'common_users', 'common_user_app_map', 'common_skus', 'common_facilities', 'common_facility_entities', 'common_brand_aliases', 'common_tax_class_map',
+    'common_sku_uniware_details',
 ];
 
 const CREATE_COMMON = [
@@ -96,6 +97,31 @@ const CREATE_COMMON = [
   gst_rate  DECIMAL(5,2) NOT NULL,
   PRIMARY KEY (code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+    // Uniware catalog/itemType/get per registry SKU (2026-12-08, owner: "keep everything in the common db"): the Uniware
+    // SKU sync writes it nightly; Uniware owns it. Same columns as pep_erp.common_sku_uniware_details.
+    `CREATE TABLE IF NOT EXISTS common_sku_uniware_details (
+  common_sku_id BIGINT NOT NULL,
+  sku_code VARCHAR(100) NOT NULL,
+  uniware_item_id BIGINT NULL,
+  name VARCHAR(500) NULL, description TEXT NULL, brand VARCHAR(100) NULL,
+  category_code VARCHAR(100) NULL, sku_category VARCHAR(100) NULL,
+  type VARCHAR(20) NULL, sku_type VARCHAR(20) NULL, scan_type VARCHAR(20) NULL, enabled TINYINT(1) NULL,
+  mrp DECIMAL(12,2) NULL, base_price DECIMAL(12,2) NULL, cost_price DECIMAL(12,2) NULL,
+  ean VARCHAR(100) NULL, upc VARCHAR(100) NULL, isbn VARCHAR(100) NULL, scan_identifier VARCHAR(100) NULL,
+  hsn_code VARCHAR(50) NULL, gst_tax_type_code VARCHAR(50) NULL, tax_type_code VARCHAR(50) NULL,
+  length_mm DECIMAL(10,2) NULL, width_mm DECIMAL(10,2) NULL, height_mm DECIMAL(10,2) NULL, weight_g DECIMAL(12,3) NULL,
+  color VARCHAR(100) NULL, size VARCHAR(100) NULL,
+  shelf_life_days INT NULL, expirable TINYINT(1) NULL, determine_expiry_from VARCHAR(50) NULL,
+  grn_expiry_tolerance INT NULL, dispatch_expiry_tolerance INT NULL, return_expiry_tolerance INT NULL,
+  batch_group_code VARCHAR(50) NULL, min_order_size INT NULL,
+  fragile TINYINT(1) NULL, dangerous_good TINYINT(1) NULL, kit_sku TINYINT(1) NULL,
+  components JSON NULL, custom_fields JSON NULL, tags JSON NULL,
+  item_json JSON NOT NULL,
+  fetched_at DATETIME(6) NOT NULL,
+  PRIMARY KEY (common_sku_id),
+  UNIQUE KEY uq_cud_sku_code (sku_code),
+  CONSTRAINT fk_cud_common_sku FOREIGN KEY (common_sku_id) REFERENCES common_skus (id) ON DELETE CASCADE
+) ENGINE=InnoDB COMMENT='Full Uniware catalog/itemType/get per registry SKU (read-only copy; Uniware owns it)'`,
 ];
 
 // Seeds (owner decisions 01/02-12-2026). INSERT IGNORE keeps re-runs harmless.

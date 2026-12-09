@@ -154,13 +154,13 @@ describe('the other masters (same engine)', () => {
     expect(f.columns.add).toBeUndefined();
     expect(f.columns.update.map((c: { key: string }) => c.key)).not.toContain('active');
     const ro = f.columns.update.filter((c: { readOnly?: boolean }) => c.readOnly).map((c: { key: string }) => c.key);
-    expect(ro).toEqual(['pepCode', 'productName', 'brand', 'mrp', 'gstTaxType', 'eanCode', 'hsnCode']);
+    expect(ro).toEqual(['pepCode', 'productName', 'brand', 'mrp', 'gstTaxType', 'eanCode', 'hsnCode', 'lengthMm', 'widthMm', 'heightMm', 'weightG', 'shelfLife']);
     expect(f.columns.update.find((c: { key: string }) => c.key === 'mrp').help).toMatch(/comes from Uniware/);
     expect((await post('pep_sku', 'check', { mode: 'add', rows: [{ pepCode: 'MCAFF_NEW_1' }] }).expect(400)).body.error.code).toBe('VALIDATION_FAILED');
     expect(await count('master_skus')).toBe(1);
   });
 
-  it('PEP SKUs: Update = current data in form units; shelf life + Bulk orders saved at once; a Uniware field or Active changed = a row problem', async () => {
+  it('PEP SKUs: Update = current data in form units; product type + Bulk orders saved at once; a Uniware field (MRP, shelf life) or Active changed = a row problem', async () => {
     const [cur] = await currentOf('pep_sku');
     expect(cur).toMatchObject({ id: String(m.pepSkuId), pepCode: m.pepCode, mrp: '499', gstTaxType: '18', shelfLife: '730', bulkOrderable: 'No' });
     expect(cur.active).toBeUndefined();
@@ -169,10 +169,14 @@ describe('the other masters (same engine)', () => {
     const off = (await post('pep_sku', 'check', { mode: 'update', rows: [{ ...cur, active: 'No' }] }).expect(200)).body.data.rows[0];
     expect(off.action).toBe('error');
     expect(off.errors.join(' ')).toMatch(/switched on \/ off in Uniware/);
-    const done = (await post('pep_sku', 'apply', { mode: 'update', fileName: 'skus.xlsx', rows: [{ ...cur, shelfLife: '365', bulkOrderable: 'Yes' }] }).expect(200)).body.data;
+    // 2026-12-09: Uniware owns shelf life / dimensions too
+    const life = (await post('pep_sku', 'check', { mode: 'update', rows: [{ ...cur, shelfLife: '365' }] }).expect(200)).body.data.rows[0];
+    expect(life.action).toBe('error');
+    expect(life.errors.join(' ')).toMatch(/Shelf life/);
+    const done = (await post('pep_sku', 'apply', { mode: 'update', fileName: 'skus.xlsx', rows: [{ ...cur, productType: 'Combo', bulkOrderable: 'Yes' }] }).expect(200)).body.data;
     expect(done.counts).toMatchObject({ update: 1, needsApproval: 0 });
-    const [sku] = await rows<{ mrp: string; shelf_life: number; bulk_orderable: number }>('SELECT mrp, shelf_life, bulk_orderable FROM master_skus');
-    expect([Number(sku.mrp), sku.shelf_life, Number(sku.bulk_orderable)]).toEqual([499, 365, 1]);
+    const [sku] = await rows<{ mrp: string; shelf_life: number; product_type: string; bulk_orderable: number }>('SELECT mrp, shelf_life, product_type, bulk_orderable FROM master_skus');
+    expect([Number(sku.mrp), sku.shelf_life, sku.product_type, Number(sku.bulk_orderable)]).toEqual([499, 730, 'Combo', 1]);
   });
 
   it('Channels: Add (slug rule, alias of another channel refused); Update type / expiry days (min above max refused)', async () => {

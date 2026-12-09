@@ -369,7 +369,7 @@ describe('APIs on the cache', () => {
     await insert('master_skus', { pep_code: 'DIRECT_SQL_1', product_name: 'direct', mrp: 10 });
     expect((await list()).length).toBe(before);
     // a PEP SKU is no longer added on the page (Release B: Uniware sync); an edit drops the cached list the same way
-    await api().patch(`/api/v1/masters/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { shelfLife: 365 } }).expect(200);
+    await api().patch(`/api/v1/masters/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { productType: 'Combo' } }).expect(200);
     expect((await list()).map((s) => s.pepCode)).toEqual(expect.arrayContaining(['DIRECT_SQL_1', m.pepCode]));
   });
 

@@ -7,6 +7,7 @@ import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { uniwareCatalog, UNIWARE_KEYS } from '../intransit/sources/uniware';
 import { dataSyncRunning, istClock, readKey, saveKey } from '../pepims-sync/sync-runner';
+import { DetailsFetcher, uniwareDetailsFetcher } from './details';
 import { ItemMasterFetcher, uniwareItemMasterFetcher } from './item-master';
 import { openRun, runUniwareSkuSync, SyncRunResult } from './sync.service';
 
@@ -49,10 +50,11 @@ const applyBlocked = (): string | null => {
 };
 
 /** The live Item Master through the .env Uniware login (UNIWARE_*; password grant only). */
-const liveFetcher = (): ItemMasterFetcher => {
+const liveFetchers = (): { fetcher: ItemMasterFetcher; detailsFetcher: DetailsFetcher } => {
   const u = env.intransit.uniware;
   if (!u.tenant || !u.username || !u.password) throw appError(ERROR_CODES.UNIWARE_SKU_SYNC_NO_LOGIN, UNIWARE_KEYS.join(', '));
-  return uniwareItemMasterFetcher(uniwareCatalog(u));
+  const api = uniwareCatalog(u);
+  return { fetcher: uniwareItemMasterFetcher(api), detailsFetcher: uniwareDetailsFetcher(api) };
 };
 
 /** The run in progress (this server's, or another's row still running and not stale), or null. */
@@ -66,7 +68,7 @@ const busyRun = async (): Promise<number | null> => {
  * Starts a run: 409 when one runs or apply is not allowed here. wait = resolve when it is done (nightly, tests);
  * otherwise it goes on in the background and the run id is returned at once. fetcher: tests give a fixture.
  */
-export const startUniwareSkuSync = async (o: { by: string; mode?: UniwareSkuSyncMode; fetcher?: ItemMasterFetcher; wait?: boolean }) => {
+export const startUniwareSkuSync = async (o: { by: string; mode?: UniwareSkuSyncMode; fetcher?: ItemMasterFetcher; detailsFetcher?: DetailsFetcher; wait?: boolean }) => {
   const mode = o.mode ?? env.uniwareSkuSync.mode;
   if (mode === UNIWARE_SKU_SYNC_MODE.APPLY) {
     const why = applyBlocked();
@@ -78,10 +80,11 @@ export const startUniwareSkuSync = async (o: { by: string; mode?: UniwareSkuSync
   try {
     const busy = await busyRun();
     if (busy !== null) throw appError(ERROR_CODES.UNIWARE_SKU_SYNC_RUNNING, busy);
-    const fetcher = o.fetcher ?? liveFetcher();
+    // a fixture fetcher (tests) brings no details step unless detailsFetcher is given too
+    const { fetcher, detailsFetcher } = o.fetcher ? { fetcher: o.fetcher, detailsFetcher: o.detailsFetcher } : liveFetchers();
     runId = await openRun(mode, o.by);
     running = runId;
-    const job = runUniwareSkuSync({ runId, mode, fetcher }).finally(() => {
+    const job = runUniwareSkuSync({ runId, mode, fetcher, detailsFetcher }).finally(() => {
       running = null;
     });
     if (o.wait) return { state: 'done' as const, ...(await job) };
