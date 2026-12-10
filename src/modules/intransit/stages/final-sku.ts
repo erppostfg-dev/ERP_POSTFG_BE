@@ -31,6 +31,23 @@ const MISS_TYPE = 'Final SKU Mapping Not Found';
 const lowerAll = (col: readonly string[]): string[] => col.map((v) => v.toLowerCase());
 const units0 = (col: Col): number[] => toNumeric(col).map((v) => v ?? 0);
 const roundUnits = (df: Frame, col = 'Final Units'): Frame => df.set(col, units0(df.get(col)).map(roundHalfEven));
+/** roundUnits on Final Units and each extra units column. */
+const roundAll = (df: Frame, ex: readonly string[]): Frame => ex.reduce((f, c) => roundUnits(f, c), roundUnits(df));
+/** groupBy(...).agg spec summing Final Units and each extra units column (= .sum('Final Units') when there is none). */
+const sumUnits = (ex: readonly string[]): Record<string, [string, 'sum']> => Object.fromEntries(['Final Units', ...ex].map((c) => [c, [c, 'sum']]));
+/** Per row: Final Units or any extra units column non-zero. */
+const anyUnits = (df: Frame, ex: readonly string[]): boolean[] => {
+  const cols = ['Final Units', ...ex].map((c) => units0(df.get(c)));
+  return Array.from({ length: df.length }, (_, i) => cols.some((c) => c[i] !== 0));
+};
+
+/**
+ * Units columns besides Final Units carried through the splits and Sheet35 (the QC report's Open PO Qty, 2026-12-10):
+ * multiplied by a combo's Split Qty, summed like Final Units, a row kept when any of them is non-zero, one more
+ * Final Sheet35(2) column counted in its Total. The D2C report has none (D2C_FINAL_SKU_RULES): today's output exactly.
+ */
+export interface FinalSkuRules { extraUnits: readonly string[] }
+export const D2C_FINAL_SKU_RULES: FinalSkuRules = { extraUnits: [] };
 
 const finalMap = async (ctx: Context): Promise<Map<string, string>> => {
   const fsm = await readClean(ctx, 'Final SKU Mapping.csv');
@@ -94,7 +111,7 @@ const loadSplit = async (ctx: Context, fname: string): Promise<Frame> => {
  * Explode rows matching splitDf into their components (units x Split Qty). Rows missing on idCol retry on their
  * raw 'SKU Code'. Unmatched rows pass through as themselves if they carry non-zero units.
  */
-const explode = (base: Frame, idCol: string, splitDf: Frame): Frame => {
+const explode = (base: Frame, idCol: string, splitDf: Frame, extra: readonly string[] = []): Frame => {
   let key = stripped(base.get(idCol));
   let keyl = lowerAll(key);
   const mapped = new Set(splitDf.get('_joinkey'));
@@ -116,10 +133,10 @@ const explode = (base: Frame, idCol: string, splitDf: Frame): Frame => {
   ex = ex.set('Split SKU', fillna(ex.get('Split SKU'), ex.get('_key')));
   ex = ex.set('Split Source', 'Split mapping');
   const qty = toNumeric(ex.get('Split Qty')).map((q) => q ?? 1);
-  ex = ex.set('Final Units', units0(ex.get('Final Units')).map((u, i) => u * qty[i]));
+  for (const c of ['Final Units', ...extra]) ex = ex.set(c, units0(ex.get(c)).map((u, i) => u * qty[i]));
   ex = ex.drop(['Split Qty', '_joinkey']);
 
-  let passthru = miss.filter(units0(miss.get('Final Units')).map((u) => u !== 0));
+  let passthru = miss.filter(anyUnits(miss, extra));
   passthru = passthru.assign({ 'Split SKU': passthru.get('_key'), 'Split Source': 'Pass-through (no split mapping)' });
   return Frame.concat([ex, passthru]);
 };
@@ -136,13 +153,13 @@ const markConsider = (df: Frame, skuCols: string[], notConsider: Set<string>): s
   return flag.map((f) => (f ? 'No' : 'Yes'));
 };
 
-const buildSplit = (base: Frame, idCol: string, splitDf: Frame, outName: string, notConsider: Set<string>): Frame => {
-  let ex = explode(base, idCol, splitDf);
+const buildSplit = (base: Frame, idCol: string, splitDf: Frame, outName: string, notConsider: Set<string>, extra: readonly string[] = []): Frame => {
+  let ex = explode(base, idCol, splitDf, extra);
   ex = ex.set('Split SKU', canonValues(ex.get('Split SKU')));
-  let out = ex.groupBy(GROUP_KEY, false).sum('Final Units').rename({ 'Split SKU': outName });
+  let out = ex.groupBy(GROUP_KEY, false).agg(sumUnits(extra)).rename({ 'Split SKU': outName });
   out = out.set('Consider?', markConsider(out, [outName, 'SKU Code'], notConsider));
-  out = out.select([outName, 'SKU Code', 'Final Location', ...CHAN_COLS, 'Entity', 'Split Source', 'Consider?', 'Final Units']);
-  return roundUnits(out).sortValues([outName, 'Final Location', 'Channel Name']);
+  out = out.select([outName, 'SKU Code', 'Final Location', ...CHAN_COLS, 'Entity', 'Split Source', 'Consider?', 'Final Units', ...extra]);
+  return roundAll(out, extra).sortValues([outName, 'Final Location', 'Channel Name']);
 };
 
 const sheet35Master = async (ctx: Context): Promise<Frame> => {
@@ -152,21 +169,21 @@ const sheet35Master = async (ctx: Context): Promise<Frame> => {
   return m.select(present(m, ['_m_key', ...SHEET35_FIELDS]));
 };
 
-const buildSheet35 = async (ctx: Context, split2: Frame, master: Frame, notConsider: Set<string>): Promise<Frame> => {
-  let s35 = split2.groupBy(['Split2 SKU', 'Entity', 'Final Location', ...CHAN_COLS], false).sum('Final Units');
+const buildSheet35 = async (ctx: Context, split2: Frame, master: Frame, notConsider: Set<string>, extra: readonly string[] = []): Promise<Frame> => {
+  let s35 = split2.groupBy(['Split2 SKU', 'Entity', 'Final Location', ...CHAN_COLS], false).agg(sumUnits(extra));
   s35 = s35.set('_key', lowerAll(stripped(s35.get('Split2 SKU'))));
   s35 = s35.mergeLeft(master, ['_key'], ['_m_key']).drop(['_m_key', '_key']);
   s35 = s35.set('Found in Sheet35 Master', yesNo(s35.get('SKU Name').map((v) => !isNa(v))));
   // Unmatched rows survive only with non-zero units.
-  const units = units0(s35.get('Final Units'));
-  s35 = s35.filter(s35.get('Found in Sheet35 Master').map((f, i) => f === 'Yes' || units[i] !== 0));
+  const units = anyUnits(s35, extra);
+  s35 = s35.filter(s35.get('Found in Sheet35 Master').map((f, i) => f === 'Yes' || units[i]));
   s35 = s35.set('Consider?', markConsider(s35, ['Split2 SKU'], notConsider));
   for (const c of SHEET35_FIELDS) if (s35.has(c)) s35 = s35.set(c, fillna(s35.get(c), ''));
   const blank = stripped(s35.get('SKU Name')).map((n) => n === '');
   const names = skuNameMap(await readClean(ctx, 'Export-Inventory Snapshot.csv'));
   s35 = s35.setWhere(blank, 'SKU Name', lowerAll(stripped(s35.get('Split2 SKU'))).map((k) => names.get(k) ?? ''));
-  const order = ['Split2 SKU', 'Entity', ...SHEET35_FIELDS, 'Final Location', ...CHAN_COLS, 'Consider?', 'Final Units', 'Found in Sheet35 Master'];
-  s35 = roundUnits(s35.select(present(s35, order)));
+  const order = ['Split2 SKU', 'Entity', ...SHEET35_FIELDS, 'Final Location', ...CHAN_COLS, 'Consider?', 'Final Units', ...extra, 'Found in Sheet35 Master'];
+  s35 = roundAll(s35.select(present(s35, order)), extra);
   return s35.sortValues(['Split2 SKU', 'Final Location', 'Channel Name']);
 };
 
@@ -189,8 +206,11 @@ export const reportBucket = (channelType: string, location: string): string => {
   return c;
 };
 
-/** Sheet35(2) pivoted: one Final Units column per reporting bucket (reportBucket). */
-const buildFinalSheet35 = (s35: Frame): Frame => {
+/**
+ * Sheet35(2) pivoted: one Final Units column per reporting bucket (reportBucket); each extra units column summed (not
+ * pivoted) before Total Final Units, which counts it.
+ */
+const buildFinalSheet35 = (s35: Frame, extra: readonly string[] = []): Frame => {
   const pivotKey = present(s35, ['Split2 SKU', 'Entity', ...SHEET35_FIELDS, 'Stock Type', 'Consider?', 'Found in Sheet35 Master']);
   const ctRaw = stripped(s35.get('Channel type'));
   const loc = lowerAll(stripped(s35.get('Final Location')));
@@ -199,6 +219,7 @@ const buildFinalSheet35 = (s35: Frame): Frame => {
 
   // groupby(pivotKey + [Channel type]).sum().unstack("Channel type", fill_value=0)
   const units = fs.get('Final Units') as number[];
+  const extraCols = extra.map((c) => units0(fs.get(c)));
   const rows = fs.groupBy(pivotKey, false);
   const present_ = [...new Set(ct)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const ctCols = [...CT_ORDER.filter((c) => present_.includes(c)), ...present_.filter((c) => !CT_ORDER.includes(c))];
@@ -207,9 +228,10 @@ const buildFinalSheet35 = (s35: Frame): Frame => {
     const byCt = new Map<string, number>();
     for (const i of g.rows) byCt.set(ct[i], (byCt.get(ct[i]) ?? 0) + units[i]);
     const vals = ctCols.map((c) => roundHalfEven(byCt.get(c) ?? 0));
-    return [...g.key, ...vals, vals.reduce((t, v) => t + v, 0)];
+    const extras = extraCols.map((col) => roundHalfEven(g.rows.reduce((t, i) => t + col[i], 0)));
+    return [...g.key, ...vals, ...extras, [...vals, ...extras].reduce((t, v) => t + v, 0)];
   });
-  return Frame.fromRows([...pivotKey, ...ctCols, 'Total Final Units'], data).sortValues(['Total Final Units'], false);
+  return Frame.fromRows([...pivotKey, ...ctCols, ...extra, 'Total Final Units'], data).sortValues(['Total Final Units'], false);
 };
 
 /**
@@ -239,31 +261,34 @@ const unsyncedSheet35 = async (ctx: Context, un: Frame, fmap: Map<string, string
 };
 
 /** SKUs (Consider? = Yes) in src with no entry in the next reference file. */
-const buildGap = (src: Frame, skuCol: string, knownKeys: Set<Cell>, extraCols: string[] = []): Frame => {
+const buildGap = (src: Frame, skuCol: string, knownKeys: Set<Cell>, extraCols: string[] = [], extra: readonly string[] = []): Frame => {
   const k = lowerAll(stripped(src.get(skuCol)));
   const consider = src.get('Consider?');
   const gap = src.filter(k.map((key, i) => !knownKeys.has(key) && consider[i] === 'Yes'));
   const grp = [skuCol, ...present(src, [...extraCols, ...GAP_CHAN_COLS, 'Consider?'])];
-  if (gap.empty) return Frame.empty([...grp, 'Row Count', 'Final Units']);
+  if (gap.empty) return Frame.empty([...grp, 'Row Count', 'Final Units', ...extra]);
   const out = gap
     .groupBy(grp, false)
-    .agg({ 'Final Units': ['Final Units', 'sum'], 'Row Count': ['Final Units', 'size'] })
-    .select([...grp, 'Row Count', 'Final Units']);
-  return roundUnits(out).sortValues(['Final Units'], false);
+    .agg({ 'Final Units': ['Final Units', 'sum'], 'Row Count': ['Final Units', 'size'], ...Object.fromEntries(extra.map((c) => [c, [c, 'sum']])) })
+    .select([...grp, 'Row Count', 'Final Units', ...extra]);
+  return roundAll(out, extra).sortValues(['Final Units'], false);
 };
 
 /** (SKUs missing from Final SKU Mapping, the _S combo subset with a proposed code). */
-const buildFinalSkuGaps = (comb: Frame, fmap: Map<string, string>, notConsider: Set<string>): [Frame, Frame] => {
+const buildFinalSkuGaps = (comb: Frame, fmap: Map<string, string>, notConsider: Set<string>, extra: readonly string[] = []): [Frame, Frame] => {
   const sku = stripped(comb.get('SKU Code'));
-  let c = comb.assign({ _sku: sku, 'Final Units': units0(comb.get('Final Units')) });
+  let c = comb.assign({ _sku: sku, 'Final Units': units0(comb.get('Final Units')), ...Object.fromEntries(extra.map((e) => [e, units0(comb.get(e))])) });
   c = c.filter(sku.map((v) => !fmap.has(v.toLowerCase())));
   let notMapped = c
     .groupBy(['_sku'], false)
-    .agg({ 'SKU Name': ['SKU Name', 'first'], 'Row Count': ['Final Units', 'size'], 'Final Units': ['Final Units', 'sum'] })
+    .agg({
+      'SKU Name': ['SKU Name', 'first'], 'Row Count': ['Final Units', 'size'], 'Final Units': ['Final Units', 'sum'],
+      ...Object.fromEntries(extra.map((e) => [e, [e, 'sum']])),
+    })
     .rename({ _sku: 'SKU Code' });
-  notMapped = roundUnits(notMapped);
+  notMapped = roundAll(notMapped, extra);
   notMapped = notMapped.set('Consider?', markConsider(notMapped, ['SKU Code'], notConsider));
-  notMapped = notMapped.select(['SKU Code', 'SKU Name', 'Consider?', 'Row Count', 'Final Units']).sortValues(['Final Units'], false);
+  notMapped = notMapped.select(['SKU Code', 'SKU Name', 'Consider?', 'Row Count', 'Final Units', ...extra]).sortValues(['Final Units'], false);
 
   const codes = notMapped.get('SKU Code') as string[];
   let cand = notMapped.filter(codes.map((code) => COMBO_RE.test(code) && code.toLowerCase().endsWith('_s')));
@@ -273,13 +298,13 @@ const buildFinalSkuGaps = (comb: Frame, fmap: Map<string, string>, notConsider: 
     'Is Available in Final SKU Mapping': yesNo(finalCode.map((f) => fmap.has(f.toLowerCase()))),
   });
   cand = cand
-    .select(['SKU Code', 'SKU Name', 'Final SKU Code', 'Is Available in Final SKU Mapping', 'Consider?', 'Row Count', 'Final Units'])
+    .select(['SKU Code', 'SKU Name', 'Final SKU Code', 'Is Available in Final SKU Mapping', 'Consider?', 'Row Count', 'Final Units', ...extra])
     .sortValues(['Final Units'], false);
   return [notMapped, cand];
 };
 
 /** Add the Final SKU Mapping misses to Missing_Items_Report (replacing earlier ones). */
-const appendFinalSkuMisses = (mi: Frame, misses: Frame[]): Frame => {
+const appendFinalSkuMisses = (mi: Frame, misses: Frame[], extra: readonly string[] = []): Frame => {
   const kept = mi.has('Missing Type') ? mi.filter(mi.get('Missing Type').map((t) => t !== MISS_TYPE)) : mi;
   if (!misses.length) return kept;
   const fm = Frame.concat(misses)
@@ -297,11 +322,15 @@ const appendFinalSkuMisses = (mi: Frame, misses: Frame[]): Frame => {
     'Stock Type': fm.get('Remark'),
     'Row Count': fm.get('Row Count'),
     'Total Units': 0,
+    ...Object.fromEntries(extra.map((c) => [c, 0])),
   }, fm.length);
   return Frame.concat([kept, out.select(kept.columns.filter((c) => out.has(c)))]);
 };
 
-export const run = async (ctx: Context): Promise<void> => {
+export const run = (ctx: Context): Promise<void> => runFinalSku(ctx, D2C_FINAL_SKU_RULES);
+
+export const runFinalSku = async (ctx: Context, rules: FinalSkuRules): Promise<void> => {
+  const ex = rules.extraUnits;
   const fmap = await finalMap(ctx);
   const ntc = await readClean(ctx, 'SKU-Not To Consider.csv');
   const notConsider = new Set(lowerAll(s(ntc.get(ntc.columns[0]))).filter((v) => v !== ''));
@@ -314,14 +343,15 @@ export const run = async (ctx: Context): Promise<void> => {
   }
 
   const combSoh = ctx.get('df_combined_soh');
-  const comb = combSoh.set('Final Units', units0(combSoh.get('Final Units')));
+  let comb = combSoh.set('Final Units', units0(combSoh.get('Final Units')));
+  for (const c of ex) comb = comb.set(c, comb.has(c) ? units0(comb.get(c)) : 0);
 
   const sp1 = await loadSplit(ctx, 'Split1.csv');
   const sp2 = await loadSplit(ctx, 'Split2.csv');
-  const split1 = buildSplit(comb, 'Final SKU Code', sp1, 'Split1 SKU', notConsider);
-  const split2 = buildSplit(split1, 'Split1 SKU', sp2, 'Split2 SKU', notConsider); // chains off Split1
+  const split1 = buildSplit(comb, 'Final SKU Code', sp1, 'Split1 SKU', notConsider, ex);
+  const split2 = buildSplit(split1, 'Split1 SKU', sp2, 'Split2 SKU', notConsider, ex); // chains off Split1
   const master = await sheet35Master(ctx);
-  let s35 = await buildSheet35(ctx, split2, master, notConsider);
+  let s35 = await buildSheet35(ctx, split2, master, notConsider, ex);
   // blank SKU Name / MRP / COGS of counted rows: product master, Uniware, COGS = 20% of MRP (2026-11-02)
   const review = ctx.settings.skuReview;
   if (review) {
@@ -332,7 +362,7 @@ export const run = async (ctx: Context): Promise<void> => {
   ctx.set('df_split1', split1);
   ctx.set('df_split2', split2);
   ctx.set('df_sheet35', s35);
-  ctx.set('df_final_sheet35', buildFinalSheet35(s35));
+  ctx.set('df_final_sheet35', buildFinalSheet35(s35, ex));
   ctx.log(`splits: Split1 ${fmtInt(split1.length)} | Split2 ${fmtInt(split2.length)} | Sheet35 ${fmtInt(s35.length)} rows`);
   if (ctx.frames.has('df_unsynced_inventory')) {
     const un = await unsyncedSheet35(ctx, ctx.get('df_unsynced_inventory'), fmap, sp1, sp2, master, notConsider, s35);
@@ -341,14 +371,14 @@ export const run = async (ctx: Context): Promise<void> => {
   }
 
   const combGap = comb.set('Consider?', markConsider(comb, ['Final SKU Code', 'SKU Code'], notConsider));
-  ctx.set('df_gap_split1', buildGap(combGap, 'Final SKU Code', new Set(sp1.get('_joinkey')), ['SKU Name']).rename({ 'Final SKU Code': 'SKU Code' }));
-  ctx.set('df_gap_split2', buildGap(split1, 'Split1 SKU', new Set(sp2.get('_joinkey'))));
-  ctx.set('df_gap_sheet35', buildGap(split2, 'Split2 SKU', new Set(master.get('_m_key'))));
+  ctx.set('df_gap_split1', buildGap(combGap, 'Final SKU Code', new Set(sp1.get('_joinkey')), ['SKU Name'], ex).rename({ 'Final SKU Code': 'SKU Code' }));
+  ctx.set('df_gap_split2', buildGap(split1, 'Split1 SKU', new Set(sp2.get('_joinkey')), [], ex));
+  ctx.set('df_gap_sheet35', buildGap(split2, 'Split2 SKU', new Set(master.get('_m_key')), [], ex));
 
-  const [notMapped, codeMissing] = buildFinalSkuGaps(comb, fmap, notConsider);
+  const [notMapped, codeMissing] = buildFinalSkuGaps(comb, fmap, notConsider, ex);
   ctx.set('df_final_sku_not_mapped', notMapped);
   ctx.set('df_final_sku_code_missing', codeMissing);
-  ctx.set('df_missing_items', appendFinalSkuMisses(ctx.get('df_missing_items'), misses));
+  ctx.set('df_missing_items', appendFinalSkuMisses(ctx.get('df_missing_items'), misses, ex));
   ctx.log(`missing items: ${fmtInt(ctx.get('df_missing_items').length)} rows`);
 
   // new SKUs / marketplace codes and the other issues: the server asks about them (2026-11-02). The combo check runs

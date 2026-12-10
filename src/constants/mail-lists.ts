@@ -20,6 +20,7 @@ export const MAIL_LIST = {
   INTRANSIT_FETCH_FAILURE: 'intransit-fetch-failure',
   INTRANSIT_FACILITY_CHANGES: 'intransit-facility-changes',
   MYNTRA_STR: 'myntra-str',
+  B2B_DAILY: 'b2b-daily',
 } as const;
 export type MailListKey = (typeof MAIL_LIST)[keyof typeof MAIL_LIST];
 
@@ -28,6 +29,12 @@ export const MAIL_LISTS: readonly MailListDef[] = [
     key: MAIL_LIST.INTRANSIT_DAILY,
     name: 'In-transit daily report',
     description: 'GMV, units and COGS per warehouse (stock on hand + in transit) of an in-transit build, with its Stock and B2C-Format-Data-Planning workbooks attached. Sent from the Send mail button on the report of a build.',
+    area: 'In-transit Stock',
+  },
+  {
+    key: MAIL_LIST.B2B_DAILY,
+    name: 'B2B daily report',
+    description: 'Quick-commerce / B2B channels of a B2B build: stock on hand, in transit per status (Working, Working Hold, RTS, Intransit, Manual Check), open PO units, total units, GMV and COGS per channel, with a link to the B2B page. Sent from the Send mail button on the B2B report.',
     area: 'In-transit Stock',
   },
   {
