@@ -100,6 +100,9 @@ export interface ReferenceNoFacts {
 
 const cityKey = (c: string | null | undefined): string => (c ?? '').trim().toLowerCase();
 
+/** Same city (Masters > Warehouses city, both filled): the one rule for ReferenceNo and the picklist inward PO. */
+export const isSameCity = (a: string | null | undefined, b: string | null | undefined): boolean => !!cityKey(a) && cityKey(a) === cityKey(b);
+
 /**
  * The inward PO's ReferenceNo (user, 2026-11-30): the invoice number (display code, else code; never the package code);
  * the SO code when sender and receiver are in the same city (Masters > Warehouses city, e.g. MUM_WAREHOUSE2 ->
@@ -108,7 +111,7 @@ const cityKey = (c: string | null | undefined): string => (c ?? '').trim().toLow
 export const inwardReferenceNo = (f: ReferenceNoFacts): { value: string } | { block: string } => {
   if (!cityKey(f.senderCity)) return { block: `no city for ${f.sender ?? 'the sending warehouse'}: fill it in Masters > Warehouses` };
   if (!cityKey(f.receivingCity)) return { block: `no city for ${f.receiving ?? 'the receiving warehouse'}: fill it in Masters > Warehouses` };
-  if (cityKey(f.senderCity) === cityKey(f.receivingCity)) return f.soCode ? { value: f.soCode } : { block: 'its transfer has no sale order in Uniware' };
+  if (isSameCity(f.senderCity, f.receivingCity)) return f.soCode ? { value: f.soCode } : { block: 'its transfer has no sale order in Uniware' };
   const no = f.invoice.invoiceDisplayCode || f.invoice.invoiceCode;
   return no ? { value: no } : { block: 'waiting for the invoice number from Uniware' };
 };
@@ -123,13 +126,31 @@ export interface InwardReserveFacts {
   receivingCity: string | null;
   route: { vendorCode?: string | null } | null;
   invoice: Pick<PoInvoice, 'dispatchedAt' | 'packageStatus' | 'inwardPoState' | 'inwardPoCode' | 'skuQty' | 'invoiceDisplayCode' | 'invoiceCode'>;
+  /** The transfer's other invoices (re-pick check, 2026-12-09). */
+  others?: Pick<PoInvoice, 'shippingPackageCode' | 'packageStatus' | 'inwardPoState' | 'inwardPoCode'>[];
 }
+
+/** Picklist made (or further) on a same-city lane: the inward PO may be made before dispatch (user, 2026-12-09). */
+export const picklistReady = (f: Pick<InwardReserveFacts, 'senderCity' | 'receivingCity'> & { invoice: Pick<PoInvoice, 'packageStatus'> }): boolean =>
+  isSameCity(f.senderCity, f.receivingCity) && D2C_PACKAGE_STATUS.PICKLIST.includes((f.invoice.packageStatus ?? '').toUpperCase());
+
+/**
+ * A cancelled package of the transfer that still has an inward PO (made, or being made): Uniware re-picked the goods
+ * into a new package. Its inward PO must be cancelled in Uniware before a new one is made (user, 2026-12-09: wait).
+ */
+export const repickHold = (others: InwardReserveFacts['others']): string | null => {
+  const held = (others ?? []).find((o) => o.packageStatus === D2C_PACKAGE_STATUS.CANCELLED && !!o.inwardPoState
+    && ([R.CREATED, R.REQUESTED, R.UNKNOWN] as string[]).includes(o.inwardPoState));
+  return held ? `earlier package ${held.shippingPackageCode} was cancelled and has inward PO ${held.inwardPoCode ?? '-'}: cancel it in Uniware first, then create this one` : null;
+};
 
 /** Why an inward PO cannot be made for this invoice now, or null (plan 5.5 reserve). */
 export const inwardReserveBlock = (f: InwardReserveFacts): string | null => {
   const i = f.invoice;
   if (f.soState !== R.CREATED || !f.soCode) return 'its transfer has no sale order in Uniware';
-  if (!i.dispatchedAt || i.packageStatus === D2C_PACKAGE_STATUS.CANCELLED) return 'the invoice is not dispatched';
+  if (i.packageStatus === D2C_PACKAGE_STATUS.CANCELLED) return 'the invoice is not dispatched';
+  // same city: from the picklist on (2026-12-09); else only once dispatched
+  if (!i.dispatchedAt && !picklistReady(f)) return isSameCity(f.senderCity, f.receivingCity) ? 'no picklist yet in Uniware' : 'the invoice is not dispatched';
   if (i.inwardPoState === R.CREATED) return `it already has inward PO ${i.inwardPoCode ?? ''}`.trim();
   if (i.inwardPoState === R.REQUESTED || i.inwardPoState === R.UNKNOWN) {
     return `its inward PO request ${i.inwardPoCode ?? ''} is ${i.inwardPoState}: wait until it is resolved (the sync checks it)`;
@@ -138,6 +159,8 @@ export const inwardReserveBlock = (f: InwardReserveFacts): string | null => {
   if (!f.receiving) return 'no receiving facility for the transfer location: fill it in Masters';
   if (!f.route || !f.route.vendorCode) return `vendor code missing on route ${f.sender ?? '-'} -> ${f.receiving}: fill it in Masters`;
   if (!inwardItemsOf(i.skuQty).length) return 'nothing was dispatched on this invoice';
+  const hold = repickHold(f.others);
+  if (hold) return hold;
   const ref = inwardReferenceNo(f);
   return 'block' in ref ? ref.block : null;
 };
@@ -293,7 +316,7 @@ const resultOfError = (invoiceId: string, err: unknown): InwardResult => {
 
 interface Reserved { input: InwardPoInput; uid: string; transferCode: string; invoiceNo: string }
 
-const reserve = async (invoiceId: string, by: Actor, dates: { receiveBy: string; expiry: string }): Promise<Reserved> => {
+const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }): Promise<Reserved> => {
   const uid = await uidOfInvoice(invoiceId);
   return AppDataSource.transaction(async (m) => {
     const po = await lockTransfer(m, uid);
@@ -305,7 +328,9 @@ const reserve = async (invoiceId: string, by: Actor, dates: { receiveBy: string;
     const route = await routeOf(m, po);
     const no = invoiceNo(inv);
     const [senderCity, receivingCity] = [await cityOf(m, po.facility), await cityOf(m, receiving)];
-    const facts: InwardReserveFacts = { soState: po.soState, soCode: po.orderNo1, reference: po.poNumber, sender: po.facility, receiving, senderCity, receivingCity, route, invoice: inv };
+    const all = await invoicesOf(m, uid);
+    const others = all.filter((x) => String(x.id) !== String(invoiceId));
+    const facts: InwardReserveFacts = { soState: po.soState, soCode: po.orderNo1, reference: po.poNumber, sender: po.facility, receiving, senderCity, receivingCity, route, invoice: inv, others };
     const block = inwardReserveBlock(facts);
     if (block) throw appError(ERROR_CODES.D2C_NOT_EDITABLE, `${po.transferCode as string} invoice ${no}`, block);
     // the PO is created at the receiving facility: the gate checks it (and, when not open, the sender too)
@@ -314,7 +339,7 @@ const reserve = async (invoiceId: string, by: Actor, dates: { receiveBy: string;
     const requested = await m.query<{ code: string | null }[]>(
       `SELECT new_value code FROM ${TABLES.SHIPMENT_LOGS} WHERE shipment_uid = ? AND action = ?`, [uid, SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED],
     );
-    const siblings = [...(await invoicesOf(m, uid)).map((i) => i.inwardPoCode), ...requested.map((r) => r.code)];
+    const siblings = [...all.map((i) => i.inwardPoCode), ...requested.map((r) => r.code)];
     const code = inwardCodeOf(po.orderNo1 as string, inv.inwardPoCode, siblings);
     const items = inwardItemsOf(inv.skuQty);
     const input: InwardPoInput = {
@@ -327,9 +352,9 @@ const reserve = async (invoiceId: string, by: Actor, dates: { receiveBy: string;
     });
     await m.getRepository(MasterPurchaseOrder).update({ uid }, { updatedAt: nowSeconds() });
     await writeLogs(m, [{
-      uid, action: SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED, source: SHIPMENT_LOG_SOURCE.TOOL_API, field: 'inwardPoCode', oldValue: inv.inwardPoCode, newValue: code,
-      remark: receivingRemark(input.facility, `${no} | ${trim({ facility: input.facility, request: input })}`).slice(0, 4000),
-    }], randomUUID(), by.id);
+      uid, action: SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED, source: by ? SHIPMENT_LOG_SOURCE.TOOL_API : SHIPMENT_LOG_SOURCE.SYSTEM, field: 'inwardPoCode', oldValue: inv.inwardPoCode, newValue: code,
+      remark: receivingRemark(input.facility, `${no} | ${by ? '' : `${D2C_INWARD_PO.AUTO_REMARK} | `}${trim({ facility: input.facility, request: input })}`).slice(0, 4000),
+    }], randomUUID(), by?.id ?? null);
     return { input, uid, transferCode: po.transferCode as string, invoiceNo: no };
   });
 };
@@ -429,7 +454,7 @@ export const reconcileInwardPo = async (
 };
 
 /** One invoice: reserve -> call -> confirm (-> reconcile). Never throws: the result says what happened. */
-const createInwardFor = async (invoiceId: string, by: Actor, dates: { receiveBy: string; expiry: string }, api?: UniwarePoster): Promise<InwardResult> => {
+export const createInwardFor = async (invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }, api?: UniwarePoster): Promise<InwardResult> => {
   let r: Reserved;
   try {
     r = await reserve(invoiceId, by, dates);

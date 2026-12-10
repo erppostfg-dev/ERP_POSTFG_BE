@@ -15,6 +15,7 @@ import { withLock } from '../intransit/s3/lock';
 import { flushChanges } from '../po-overview/po-overview.live';
 import { jsonOf, readSettings } from './settings';
 import { sleep } from '../intransit/sources/http';
+import { AutoInwardCounts, runAutoInward } from './auto-inward';
 import { invoiceReceivingOf, reconcileInwardPo } from './inward-po.service';
 import { reconcileSo } from './so.service';
 import { receivingOfLocation, testScopeSql } from './test-mode';
@@ -61,6 +62,8 @@ export interface SyncCounts {
   reconciledInward?: number; grnRead?: number; grnChanged?: number; grnErrors?: number;
   /** Inward PO codes made by hand in Uniware taken onto their invoices (2026-12-01). */
   adopted?: number;
+  /** Same-city automatic inward POs at picklist (2026-12-09, auto-inward.ts). */
+  autoInward?: AutoInwardCounts;
 }
 export interface SyncRecord {
   lastStartedAt: string | null; lastEndedAt: string | null; lastOkAt: string | null; lastError: string | null;
@@ -405,7 +408,10 @@ export const runSyncPass = async (o: SyncRunOptions = {}): Promise<{ counts: Syn
       counts.grnRead = 0;
       counts.grnChanged = 0;
       counts.grnErrors = 0;
-      const inward = await runGentle(await inwardReconcileCandidates(o, scope), { ...gentle, concurrency: 1 }, async (id) => {
+      // same-city transfers: inward PO at picklist (2026-12-09), live only on prod with its flags (else counted)
+      const auto = await runAutoInward(settings, { ids: o.ids, scope, api });
+      counts.autoInward = auto.counts;
+      const inward = auto.throttled ? { throttled: true, notStarted: 0, errors: [] as unknown[] } : await runGentle(await inwardReconcileCandidates(o, scope), { ...gentle, concurrency: 1 }, async (id) => {
         const r = await reconcileInwardPo(id, { api });
         if (r.checked) counts.reconciledInward = (counts.reconciledInward ?? 0) + 1;
       });

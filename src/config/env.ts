@@ -27,6 +27,11 @@ export const LAPTOP_MODE_OFF = {
   // not an off switch: laptop mode is D2C local test mode (env.d2c.testOnly), whatever .env says, unless
   // D2C_ALL_FACILITIES=true (d2cAllFacilities)
   D2C_TEST_ONLY: 'true',
+  // the D2C jobs that act by themselves (2026-12-09): never from a laptop
+  D2C_OPEN_SALE_MAIL_ENABLED: 'false',
+  D2C_OPEN_SALE_MAIL_LIVE: 'false',
+  D2C_AUTO_INWARD_LIVE: 'false',
+  D2C_INVOICE_ATTACH_LIVE: 'false',
 } as const;
 
 /**
@@ -363,6 +368,31 @@ export const env = {
       : laptopMode || (process.env.NODE_ENV ?? 'development') !== 'production',
     /** D2C_ALL_FACILITIES (see d2cAllFacilities): the Uniware write gate is open for every facility, d2c:settings.live ignored. */
     allFacilities: d2cAllFacilities,
+    /** The Open Sale SKU Transfer mail -> drafts (2026-12-09): timer on / drafts really written (prod only, auto-mode.ts). */
+    openSaleMail: { enabled: flag('D2C_OPEN_SALE_MAIL_ENABLED'), liveFlag: flag('D2C_OPEN_SALE_MAIL_LIVE') },
+    /**
+     * Same-city automatic inward PO at picklist (2026-12-09, auto-inward.ts): LIVE flag (prod only), the receiving
+     * facility codes it may run for ('*' = all, empty = none) and the moment it was switched on (older packages are left).
+     */
+    autoInward: {
+      liveFlag: flag('D2C_AUTO_INWARD_LIVE'),
+      facilities: (process.env.D2C_AUTO_INWARD_FACILITIES ?? '').split(',').map((x) => x.trim()).filter(Boolean),
+      since: (process.env.D2C_AUTO_INWARD_SINCE ?? '').trim() || null,
+    },
+    /**
+     * Invoice PDF onto the inward PO in Uniware (2026-12-09, uniware-docs/): LIVE flag (prod only); the key that encrypts
+     * the saved Uniware web login (base64, 32 bytes); without it Connect Uniware is refused.
+     */
+    invoiceAttach: {
+      liveFlag: flag('D2C_INVOICE_ATTACH_LIVE'),
+      sessionKey: (process.env.UNIWARE_SESSION_KEY ?? '').trim() || null,
+      /** The Uniware user of that login (POST_FG's own; the document host asks for it); unset = UNIWARE_USERNAME (user, 2026-12-10). */
+      webUser: (process.env.UNIWARE_WEB_USERNAME ?? '').trim() || (process.env.UNIWARE_USERNAME ?? '').trim(),
+      /** Receiving facility codes it runs for ('*' = all); empty = the auto inward list. */
+      facilities: (process.env.D2C_INVOICE_ATTACH_FACILITIES ?? '').split(',').map((x) => x.trim()).filter(Boolean),
+      /** Only inward POs requested from this ISO time on (the switch-on moment). */
+      since: (process.env.D2C_INVOICE_ATTACH_SINCE ?? '').trim() || null,
+    },
   },
   // Re-check of POs in review after a master fix (2026-10-22, constants/po-review REVIEW_RECHECK): minutes between
   // automatic runs; 0 = only after masters:load and on the button.
