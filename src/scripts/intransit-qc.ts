@@ -39,7 +39,9 @@ const main = async (): Promise<void> => {
   const { result } = await runQcPipeline({
     inputDir: path.resolve(inputDir), templateXlsx: '', outputDir, asOf, fromDate: resolveFromDate(arg('from') ?? '', asOf), deliveredDays: days,
   });
-  console.table(result.channels.map((c) => ({ channel: c.channel, soh: c.sohUnits, inTransit: c.intransitUnits, gmv: c.gmv, cogs: c.cogs })));
+  console.table(result.channels.map((c) => ({
+    channel: c.channel, soh: c.sohUnits, ...c.statusUnits, inTransit: c.intransitUnits, openPo: c.openPoUnits, total: c.units, gmv: c.gmv, cogs: c.cogs,
+  })));
   for (const w of result.warnings) console.log(`WARNING ${w}`);
   console.log(`written: ${result.reportPath}`);
 };

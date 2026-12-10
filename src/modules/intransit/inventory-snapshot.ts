@@ -33,6 +33,8 @@ export const buildInventorySnapshot = (ctx: Context): InventorySnapshot => {
     let row = byKey.get(key);
     if (!row) byKey.set(key, (row = [sku[i], name[i], channel[i], type[i], location[i], 0, 0]));
     if (!row[1] && name[i]) row[1] = name[i];
+    // D2C report only: its Stock Type is SOH / Intransit. The QC (B2B) report's Stock Types are Final Statuses
+    // (Working, RTS ...; qc/inventory.ts, 2026-12-10): never build this snapshot from a QC context.
     if (stock[i] === 'Intransit') row[6] += units[i];
     else row[5] += units[i];
   }

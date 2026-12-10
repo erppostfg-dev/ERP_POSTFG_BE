@@ -35,6 +35,29 @@ export const QC_CHANNELS: readonly QcChannel[] = [
  */
 export const QC_DELIVERED_DAYS = 10;
 
+/**
+ * The QC report's Stock Types of an in-transit line (user, 2026-12-10): the line's Final Status, in this order (the
+ * stock on hand is 'SOH'). 'Intransit' is only the lines whose status is Intransit.
+ */
+export const QC_STATUS_ORDER = ['Working', 'Working Hold', 'RTS', 'Intransit', 'Manual Check'] as const;
+export type QcStatus = (typeof QC_STATUS_ORDER)[number];
+/** A line with no PEPIMS shipment status (the PO is in PO_Format only) counts as this, as Intransit_Stock does. */
+export const QC_NO_STATUS: QcStatus = 'Manual Check';
+
+/**
+ * Open PO Qty (user, 2026-12-10): what Uniware still has to allocate or cannot fulfil (Export-B2B Unallocated +
+ * Unfulfillable Quantity) on sale orders of POs not yet shipped. RTS / Intransit lines count none (a leftover there is
+ * a short shipment); COMPLETE / CANCELLED sale orders count none; never more than ordered - cancelled - already
+ * counted in transit. Counted in Total Units, GMV and COGS; combos split like the stock.
+ */
+export const QC_OPEN_PO = {
+  COLUMN: 'Open PO Qty',
+  STATUSES: ['Working', 'Working Hold', 'Manual Check'] as readonly QcStatus[],
+  CLOSED_ORDERS: ['COMPLETE', 'CANCELLED'] as readonly string[],
+  /** POs named in the "open qty on 2+ live sale orders" warning. */
+  WARN_LIST: 5,
+} as const;
+
 /** The channel-code master of the QC report (masters-export.ts exportQcCodeMap): one row per (channel, code). */
 export const QC_CODE_MAP_FILE = 'QC Code Map.csv';
 export const QC_CODE_MAP_COLUMNS = ['Channel', 'Code', 'EAN', 'SKU Code', 'Source', 'Consider'] as const;
@@ -116,6 +139,7 @@ export const QC_STEP = {
   READING_MAILS: 'reading GRN mails',
   READING_PEPIMS: 'fetching pepims',
   FETCHING_PORTALS: 'fetching portal files',
+  READING_UNIWARE: 'fetching Uniware exports',
 } as const;
 
 // ---- portal robots (R2, 2026-12-03; plan ~/.claude/plans/qc-r2-robots-plan-v2.md) ------------------------------------
