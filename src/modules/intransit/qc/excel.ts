@@ -1,6 +1,6 @@
 import fsp from 'fs/promises';
 import path from 'path';
-import { QC_CHANNELS } from '../../../constants';
+import { QC_CHANNELS, QC_STATUS_ORDER } from '../../../constants';
 import { Context } from '../context';
 import { Cell, Frame } from '../frame';
 import { ColKind, XCell, xlsxBytes, XSheet } from '../xlsx-lite';
@@ -8,7 +8,8 @@ import { ColKind, XCell, xlsxBytes, XSheet } from '../xlsx-lite';
 /*
  * The QC report's workbook (2026-12-02): values only (xlsx-lite, no template), the D2C report's sheet names in its
  * order for the frames the two share, plus the QC Summary (per channel + how it is worked out), the channel x status
- * dashboard and Code_Mapping (which master turned each portal code into our SKU).
+ * dashboard and Code_Mapping (which master turned each portal code into our SKU). 2026-12-10: the Summary splits in
+ * transit per Stock Type (the line's Final Status) and adds the Open PO units, counted in Total / GMV / COGS.
  */
 
 /** [sheet, frame] in workbook order after Summary. */
@@ -51,21 +52,29 @@ export const frameSheet = (name: string, df: Frame): XSheet => {
 
 const summarySheet = (ctx: Context, days: number): XSheet => {
   const rows = ctx.qcSummary ?? [];
-  const tot = rows.reduce((t, r) => ({ soh: t.soh + r.sohUnits, it: t.it + r.intransitUnits, u: t.u + r.units, g: t.g + r.gmv, c: t.c + r.cogs }), { soh: 0, it: 0, u: 0, g: 0, c: 0 });
   const src = (f: string | null) => f ?? 'none';
+  const nums = (r: (typeof rows)[number]): number[] => [
+    r.sohUnits, ...QC_STATUS_ORDER.map((s) => r.statusUnits[s]), r.intransitUnits, r.openPoUnits, r.units, r.gmv, r.cogs,
+  ];
+  // SOH, the statuses, In-Transit, Open PO, Total, GMV, COGS
+  const tot = rows.reduce((t, r) => nums(r).map((v, i) => t[i] + v), new Array<number>(QC_STATUS_ORDER.length + 6).fill(0));
   const table: XCell[][] = [
     ...rows.map((r) => {
       const ch = QC_CHANNELS.find((c) => c.name === r.channel);
-      return [r.channel, r.sohUnits, r.intransitUnits, r.units, r.gmv, r.cogs, r.cogsSplit, src(ch?.soh ?? null), src(ch?.grn ?? null)];
+      return [r.channel, ...nums(r), r.cogsSplit, src(ch?.soh ?? null), src(ch?.grn ?? null)];
     }),
-    ['Total', tot.soh, tot.it, tot.u, tot.g, tot.c, tot.c ? 1 : 0, '', ''],
+    ['Total', ...tot, tot[tot.length - 1] ? 1 : 0, '', ''],
   ];
   const notes: XCell[][] = [
     [],
     ['How it is worked out: the D2C in-transit report\'s own stages and rules, on these channels\' data.'],
     ['In transit: our PEPIMS shipments to the channel; Final Status as the D2C report (GRN found and <= 50% pending = GRN Done, some = Partial GRN Done,'],
     [`  cancelled / RTO = Don't Consider, delivered more than ${days} days ago with no GRN = GRN-Done(Delivered)); units from Uniware Export-B2B where the PO is there, else PEPIMS.`],
-    ['Lines counted in transit: Working, Working Hold, RTS, Intransit, Manual Check (as D2C).'],
+    ['Lines counted in transit: Working, Working Hold, RTS, Intransit, Manual Check (as D2C), each in its own column and as the Stock Type in Sheet35(2) /'],
+    ['  Final Sheet35(2). "Intransit" is only the lines whose status is Intransit. A sale-order line with no PEPIMS shipment status counts as Manual Check.'],
+    ['Open PO Units: what Uniware still has to allocate or cannot fulfil (Unallocated + Unfulfillable Quantity) on the sale orders of POs in Working,'],
+    ['  Working Hold or Manual Check; never more than ordered - cancelled - already in transit. RTS / Intransit lines and COMPLETE / CANCELLED orders count none.'],
+    ['  Combos are split like the stock. Total Units, GMV and COGS include the Open PO Units.'],
     ['Stock on hand: the channel\'s own stock file; its codes turned into our SKU by the D2C Channel SKU Mapping, the in-transit map, the channel SKU master,'],
     ['  PEPIMS PO lines (only when they give one SKU) or EAN (sheet Code_Mapping says which).'],
     ['Then Final SKU Mapping, Split1, Split2 and Sheet35(2) for MRP / COGS, Entity by facility, as D2C. GMV / COGS: rows with Consider? = Yes only.'],
@@ -75,9 +84,11 @@ const summarySheet = (ctx: Context, days: number): XSheet => {
   ];
   return {
     name: 'Summary',
-    title: `Quick-commerce / B2B channels: stock on hand + in transit, as of ${ctx.settings.asOf}`,
+    title: `Quick-commerce / B2B channels: stock on hand + in transit + open PO, as of ${ctx.settings.asOf}`,
     columns: [
-      { header: 'Channel', width: 14 }, { header: 'SOH Units', kind: 'int' }, { header: 'In-Transit Units', kind: 'int' }, { header: 'Total Units', kind: 'int' },
+      { header: 'Channel', width: 14 }, { header: 'SOH Units', kind: 'int' },
+      ...QC_STATUS_ORDER.map((s) => ({ header: s, kind: 'int' as ColKind })),
+      { header: 'In-Transit Units', kind: 'int' }, { header: 'Open PO Units', kind: 'int' }, { header: 'Total Units', kind: 'int' },
       { header: 'GMV (Rs)', kind: 'int' }, { header: 'COGS (Rs)', kind: 'int' }, { header: 'COGS Split', kind: 'pct' }, { header: 'SOH file', width: 22 },
       { header: 'GRN file', width: 22 },
     ],

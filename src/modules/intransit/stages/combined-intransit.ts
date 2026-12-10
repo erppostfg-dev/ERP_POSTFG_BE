@@ -31,8 +31,17 @@ const ALLOWED_CHANNELS = ['GGN_WAREHOUSE', 'Amazon', 'Myntra', 'McaffeineB2C', '
 /**
  * Which channels a report counts and whether it takes our D2C transfer feed and the open purchase orders (the QC
  * report, 2026-12-02: the same stage for its own channels, neither of the two). The D2C report: D2C_COMBINED_RULES.
+ * The QC report also carries its Open PO Qty (2026-12-10): `carryCols` are number columns of df_b2b_intransit put on
+ * the rows right after 'final Intransit units' (PEPIMS-only rows 0), and `backedBy` says which of them keep a
+ * Working Hold / Manual Check sale-order row (any > 0). Left out = today's D2C layout and rule exactly.
  */
-export interface CombinedRules { allowedChannels: readonly string[]; transferFeed: boolean; purchaseOrders: boolean }
+export interface CombinedRules {
+  allowedChannels: readonly string[];
+  transferFeed: boolean;
+  purchaseOrders: boolean;
+  carryCols?: readonly string[];
+  backedBy?: readonly string[];
+}
 export const D2C_COMBINED_RULES: CombinedRules = { allowedChannels: ALLOWED_CHANNELS, transferFeed: true, purchaseOrders: true };
 /** Ambiguous statuses: kept only when backed by a positive-quantity sale order. */
 const HOLD_MANUAL = new Set(['working hold', 'manual check']);
@@ -190,7 +199,15 @@ const purchaseOrders = async (ctx: Context, inwardCodes: Set<string> = new Set()
 export const run = (ctx: Context): Promise<void> => runCombined(ctx, D2C_COMBINED_RULES);
 
 export const runCombined = async (ctx: Context, rules: CombinedRules): Promise<void> => {
-  const nf = ctx.get('df_po_not_found').select(TARGET_COLS.filter((c) => c !== 'Source')).set('Source', SRC_NOT_FOUND);
+  const carry = rules.carryCols ?? [];
+  // the carried columns sit right after 'final Intransit units' (PEPIMS rows first, so their order is the frame's)
+  const withCarry = (cols: readonly string[]): string[] => {
+    if (!carry.length) return [...cols];
+    const at = cols.indexOf('final Intransit units') + 1;
+    return [...cols.slice(0, at), ...carry, ...cols.slice(at)];
+  };
+  let nf = ctx.get('df_po_not_found').select(TARGET_COLS.filter((c) => c !== 'Source')).set('Source', SRC_NOT_FOUND);
+  if (carry.length) nf = nf.assign(Object.fromEntries(carry.map((c) => [c, 0]))).select(withCarry(nf.columns));
 
   const b2b = ctx.get('df_b2b_intransit');
   let b2bOut = Frame.from({
@@ -201,9 +218,10 @@ export const runCombined = async (ctx: Context, rules: CombinedRules): Promise<v
     'final Intransit units': b2b.get('final Intransit units'),
     'Final Planning Units': b2b.get('Final Planning Units'),
     Source: SRC_B2B,
+    ...Object.fromEntries(carry.map((c) => [c, b2b.has(c) ? toNum(b2b.get(c)) : 0])),
   }, b2b.length);
   const filled = backfill(ctx, b2bOut, ctx.get('df_intransit_stock_v2'));
-  b2bOut = b2bOut.assign(Object.fromEntries(filled.columns.map((c) => [c, filled.get(c)]))).select(TARGET_COLS);
+  b2bOut = b2bOut.assign(Object.fromEntries(filled.columns.map((c) => [c, filled.get(c)]))).select(withCarry(TARGET_COLS));
 
   let combined = Frame.concat([nf, b2bOut]);
   const feed = rules.transferFeed ? await transferFeed(ctx) : null;
@@ -216,8 +234,8 @@ export const runCombined = async (ctx: Context, rules: CombinedRules): Promise<v
   }
   const status = stripped(combined.get('Final Status')).map((s) => s.toLowerCase());
   const source = combined.get('Source');
-  const units = toNum(combined.get('final Intransit units'));
-  const keep = status.map((s, i) => !HOLD_MANUAL.has(s) || (source[i] === SRC_B2B && units[i] > 0));
+  const backed = (rules.backedBy ?? ['final Intransit units']).map((c) => toNum(combined.get(c)));
+  const keep = status.map((s, i) => !HOLD_MANUAL.has(s) || (source[i] === SRC_B2B && backed.some((b) => b[i] > 0)));
   combined = combined.filter(keep);
   const allowed = new Set(rules.allowedChannels.map((c) => c.toLowerCase()));
   combined = combined.filter(stripped(combined.get('Channel')).map((c) => allowed.has(c.toLowerCase())));
@@ -240,7 +258,8 @@ export const runCombined = async (ctx: Context, rules: CombinedRules): Promise<v
     ctx.log(`  D2C transfers: ${fmtInt(feed.rows.length)} rows, ${fmtInt(toNum(feed.rows.get('final Intransit units')).reduce((a, b) => a + b, 0))} in-transit units (${D2C_TRANSFERS_FILE})`);
   }
 
-  const poRows = rules.purchaseOrders ? await purchaseOrders(ctx, feed?.inwardCodes) : Frame.empty(TARGET_COLS);
+  // the D2C transfer feed and open purchase orders are off for the QC report, so they never need the carried columns
+  const poRows = rules.purchaseOrders ? await purchaseOrders(ctx, feed?.inwardCodes) : Frame.empty(withCarry(TARGET_COLS));
   ctx.set('df_combined_intransit', Frame.concat([combined, poRows]));
   ctx.log(`combined in-transit: ${fmtInt(combined.length + poRows.length)} rows (${fmtInt(poRows.length)} open purchase orders)`);
 };

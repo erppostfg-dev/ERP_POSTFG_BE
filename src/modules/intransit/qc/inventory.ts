@@ -1,9 +1,33 @@
-import { QC_CHANNELS, QC_CODE_MAP_FILE, QC_CODE_SOURCE, type QcChannel } from '../../../constants';
+import { QC_CHANNELS, QC_CODE_MAP_FILE, QC_CODE_SOURCE, QC_NO_STATUS, QC_OPEN_PO, QC_STATUS_ORDER, type QcChannel } from '../../../constants';
 import { Context, fmtInt } from '../context';
-import { Col, Frame, pyStr, stripText as s, sum, toNumeric } from '../frame';
+import { Col, Frame, pyStr, roundHalfEven, stripText as s, sum, toNum, toNumeric } from '../frame';
 import { cleanCols } from '../io';
 import { ENTITY, entityOfFacility } from '../stages/entity';
-import { aggregate, canonicalise, KEY, locationResolver, numCol, readClean, skuNameMap } from '../stages/inventory';
+import { aggregate, canonicalise, KEY, locationResolver, numCol, OUT_COLS, readClean, skuNameMap } from '../stages/inventory';
+
+const OPEN = QC_OPEN_PO.COLUMN;
+
+/**
+ * The D2C stage's aggregate with the Open PO Qty summed too (QC report, 2026-12-10; the shared aggregate stays as it
+ * is so the D2C report cannot change). A frame without the column counts 0.
+ */
+export const aggregateQc = (df: Frame): Frame => {
+  const d = df.has(OPEN) ? df : df.set(OPEN, 0);
+  const out = d.groupBy(KEY, false).agg({ 'Final Units': ['Final Units', 'sum'], [OPEN]: [OPEN, 'sum'] }).select([...OUT_COLS, OPEN]);
+  return out.set('Final Units', out.get('Final Units').map((v) => roundHalfEven(v as number))).set(OPEN, out.get(OPEN).map((v) => roundHalfEven(v as number)));
+};
+
+/** Stock Type of an in-transit line: its Final Status (one of QC_STATUS_ORDER); anything else -> QC_NO_STATUS, counted. */
+export const stockTypeOf = (status: readonly string[]): { types: string[]; odd: number } => {
+  let odd = 0;
+  const types = status.map((v) => {
+    const hit = QC_STATUS_ORDER.find((st) => st.toLowerCase() === v.trim().toLowerCase());
+    if (hit) return hit;
+    odd++;
+    return QC_NO_STATUS;
+  });
+  return { types, odd };
+};
 
 /*
  * Stock on hand at the QC channels + their in-transit units (the QC report, 2026-12-02): the D2C inventory stage's
@@ -169,6 +193,7 @@ export const run = async (ctx: Context, has: (name: string) => boolean): Promise
   soh = soh.set(ENTITY.COLUMN, s(soh.get('Fulfilment Centre')).map(entityOfFacility));
   const [sohLoc, sohLocMissing] = locate(soh.get('_lookup'), soh.get('Fulfilment Centre'));
   soh = soh.set('Final Location', sohLoc);
+  soh = soh.set(OPEN, 0); // stock on hand has no open PO (Current_Inventory drops the column: aggregate)
 
   const missing: Frame[] = [];
   const flag = (df: Frame, mask: readonly boolean[], kind: string): void => {
@@ -186,10 +211,13 @@ export const run = async (ctx: Context, has: (name: string) => boolean): Promise
     .rename({ Code: 'Channel SKU Code', Units: 'SOH Units' }).sortValues(['Channel', 'Mapped by', 'SOH Units'], [true, true, false]);
   ctx.set('df_qc_code_mapping', cm);
 
-  // ---- in transit: the combined in-transit rows of the QC channels, as the D2C stage takes them
+  // ---- in transit: the combined in-transit rows of the QC channels, as the D2C stage takes them; Stock Type = the
+  // line's Final Status and its Open PO Qty carried (2026-12-10)
   const combIt = ctx.get('df_combined_intransit');
   const ch = s(combIt.get('Channel')).map((c) => qcChannelOf(c));
   const name = ch.map((c, i) => c?.name ?? pyStr(combIt.get('Channel')[i]));
+  const st = stockTypeOf(s(combIt.get('Final Status')));
+  if (st.odd) ctx.warn(`${fmtInt(st.odd)} in-transit row(s) with a status outside ${QC_STATUS_ORDER.join(' / ')}: counted as ${QC_NO_STATUS}`);
   let it = Frame.from({
     'Channel SKU Code': s(combIt.get('Channel SKU Code')),
     'SKU Code': s(combIt.get('SKU Code')),
@@ -197,8 +225,9 @@ export const run = async (ctx: Context, has: (name: string) => boolean): Promise
     'Fulfilment Centre': s(combIt.get('Location')),
     'Channel Name': name,
     'Channel type': name,
-    'Stock Type': 'Intransit',
+    'Stock Type': st.types,
     'Final Units': toNumeric(combIt.get('final Intransit units')).map((v) => v ?? 0),
+    [OPEN]: combIt.has(OPEN) ? toNum(combIt.get(OPEN)) : 0,
   }, combIt.length);
   it = it.set(ENTITY.COLUMN, s(it.get('Fulfilment Centre')).map(entityOfFacility));
   const [itLoc, itLocMissing] = locate(s(combIt.get('Channel')) as Col, it.get('Fulfilment Centre'));
@@ -206,21 +235,24 @@ export const run = async (ctx: Context, has: (name: string) => boolean): Promise
   flag(it, itLocMissing, 'Final Location Not Found (used Fulfilment Centre)');
   it = canonicalise(it);
 
-  const combined = aggregate(canonicalise(Frame.concat([cur, aggregate(it)])));
+  const combined = aggregateQc(canonicalise(Frame.concat([cur.set(OPEN, 0), aggregateQc(it)])));
   ctx.set('df_combined_soh', combined);
-  ctx.log(`SOH + in-transit (QC): ${fmtInt(combined.length)} rows, ${fmtInt(sum(combined.get('Final Units')))} units`);
+  ctx.log(`SOH + in-transit (QC): ${fmtInt(combined.length)} rows, ${fmtInt(sum(combined.get('Final Units')))} units, open PO ${fmtInt(sum(combined.get(OPEN)))}`);
 
+  // Total Units here stays stock + in transit; the open PO units beside it (user, 2026-12-10)
   const dims = ['Channel Name', 'Channel type', 'Final Location'];
   let master = combined.select(dims).dropDuplicates().sortValues(dims);
   const units = combined.groupBy(dims, false).map((g) => sum(g.rows.map((i) => combined.get('Final Units')[i])));
-  master = master.set('Total Units', master.keys(dims).map((k) => Math.trunc(units.get(k) ?? 0)));
+  const open = combined.groupBy(dims, false).map((g) => sum(g.rows.map((i) => combined.get(OPEN)[i])));
+  const keys = master.keys(dims);
+  master = master.set('Total Units', keys.map((k) => Math.trunc(units.get(k) ?? 0))).set(OPEN, keys.map((k) => Math.trunc(open.get(k) ?? 0)));
   ctx.set('df_channel_location_master', master);
 
-  const cols = ['Missing Type', ...KEY, 'Row Count', 'Total Units'];
+  const cols = ['Missing Type', ...KEY, 'Row Count', 'Total Units', OPEN];
   ctx.set('df_missing_items', missing.length
-    ? Frame.concat(missing.map((m) => m.select([...KEY, 'Final Units', 'Missing Type'])))
+    ? Frame.concat(missing.map((m) => m.select([...KEY, 'Final Units', OPEN, 'Missing Type'])))
       .groupBy([...KEY, 'Missing Type'], false)
-      .agg({ 'Total Units': ['Final Units', 'sum'], 'Row Count': ['Final Units', 'size'] })
+      .agg({ 'Total Units': ['Final Units', 'sum'], 'Row Count': ['Final Units', 'size'], [OPEN]: [OPEN, 'sum'] })
       .select(cols)
       .sortValues(['Missing Type', 'Channel Name', 'Row Count'], [true, true, false])
     : Frame.empty(cols));

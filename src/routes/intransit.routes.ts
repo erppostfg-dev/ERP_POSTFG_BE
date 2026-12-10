@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import multer from 'multer';
 import { pipeline } from 'stream';
-import { ACCESS_LEVEL, ERROR_CODES, errorMessage, INTRANSIT_ROUTES, INTRANSIT_UPLOAD_MAX_BYTES, MAIL_LIST, PAGE } from '../constants';
+import { ACCESS_LEVEL, ERROR_CODES, errorMessage, INTRANSIT_ROUTES, INTRANSIT_RUN_KIND, INTRANSIT_UPLOAD_MAX_BYTES, MAIL_LIST, PAGE } from '../constants';
 import { requireAnyPage, requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { ConnectorOptions } from '../modules/intransit/connectors';
 import { inputBlob, reportBlob, reportSheetBlob, runFileBlob, StoredBlob } from '../modules/intransit/file-preview.service';
@@ -9,6 +9,7 @@ import { sendTable } from '../modules/intransit/table-response';
 import { getDay, masterHistory, removeDaily, restoreVersion, saveInput } from '../modules/intransit/inputs.service';
 import { addToSplit1, ComboRows, finalSkuListings, mapVariants, split1Parents, VariantMap } from '../modules/intransit/split1.service';
 import { answerRunIssues, continueRun, deleteRun, getRun, getRunLog, latestInventory, listRuns, Requester, RunView, startConnector, startQcReport, startReport, stopRun } from '../modules/intransit/runs.service';
+import { qcRunMail } from '../modules/intransit/qc/qc-mail';
 import { getQcDay, qcStock, saveQcUpload } from '../modules/intransit/qc/service';
 import { listPeriods } from '../modules/intransit/s3/periods';
 import { retryStorage, storageStatus } from '../modules/intransit/s3/status';
@@ -121,8 +122,11 @@ import { createGunzip, createGzip } from 'zlib';
  *   POST   /intransit/qc/runs               editor; { asOf? } -> 202 the queued QC build (GRN mails read first for today)
  *   GET    /intransit/qc/runs               the QC builds, newest first (GET /runs/:id, /runs/:id/log, /runs/:id/report,
  *                                          /runs/:id/stop and DELETE /runs/:id work for them too)
- *   GET    /intransit/qc/stock?day=         the channel table (SOH / in transit / GMV / COGS) of the newest finished QC
- *                                          build on or before the day: { data: { requested, runId, asOf, builtAt, channels } }
+ *   GET    /intransit/qc/stock?day=         the channel table (SOH / in transit per status / open PO / total / GMV / COGS) of
+ *                                          the newest finished QC build on or before the day: { data: { requested, runId,
+ *                                          asOf, builtAt, channels } }
+ *   GET /runs/:id/mail and POST /runs/:id/mail/send work for QC builds too: the channel table and a link to the B2B page,
+ *   no attachments, sent to the "B2B daily report" list (2026-12-10)
  * Downloads (inputs/:name/download, runs/:id/files/:name/download, runs/:id/report, periods/download) take ?link=1:
  * when the file is in S3 the answer is { data: { url, name } }, a 5-minute S3 link the browser downloads from directly
  * (2026-10-29); otherwise the file itself as before. Sheet CSVs (runs/:id/sheets/:sheet/download) always stream: the
@@ -341,10 +345,13 @@ router.get(INTRANSIT_ROUTES.RUN, ...viewer, async (req, res, next) => {
   }
 });
 
-// the in-transit mail of a build as it will be sent (its WH table)
+/** A B2B (QC) build: its mail is the channel table (qc/qc-mail.ts), sent to the "B2B daily report" list (2026-12-10). */
+const isQcBuild = async (id: string): Promise<boolean> => (await getRun(id)).kind === INTRANSIT_RUN_KIND.QC_REPORT;
+
+// the in-transit mail of a build as it will be sent (its WH table; a B2B build: its channel table)
 router.get(INTRANSIT_ROUTES.RUN_MAIL, ...viewer, async (req, res, next) => {
   try {
-    const mail = await runMail(req.params.id);
+    const mail = (await isQcBuild(req.params.id)) ? await qcRunMail(req.params.id) : await runMail(req.params.id);
     res.setHeader('Cache-Control', 'private, no-store');
     if (req.query.format === 'text') res.type('text/plain').send(`${mail.subject}
 
@@ -355,9 +362,16 @@ ${mail.text}`);
   }
 });
 
-// send that mail, with the build's Stock / B2C workbooks attached, to the "In-transit daily report" list (2026-10-30)
+// send that mail, with the build's Stock / B2C workbooks attached, to the "In-transit daily report" list (2026-10-30);
+// a B2B build: its channel table, no attachments, to the "B2B daily report" list (2026-12-10)
 router.post(INTRANSIT_ROUTES.RUN_MAIL_SEND, ...editor, async (req, res, next) => {
   try {
+    if (await isQcBuild(req.params.id)) {
+      const qcMail = await qcRunMail(req.params.id);
+      const sent = await sendNow(MAIL_LIST.B2B_DAILY, { id: req.auth!.user.id }, qcMail, `B2B report #${req.params.id}`);
+      res.json({ data: { ...sent, attachments: [] } });
+      return;
+    }
     const mail = await runMailWithFiles(req.params.id);
     const sentTo = await sendNow(MAIL_LIST.INTRANSIT_DAILY, { id: req.auth!.user.id }, mail, `report #${req.params.id}`);
     res.json({ data: { ...sentTo, attachments: mail.attachments.map((a) => a.filename) } });
