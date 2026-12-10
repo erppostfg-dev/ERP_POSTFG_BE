@@ -29,7 +29,6 @@ import { isTestFacility } from './test-mode';
  *   - one order = same To + From + Date + Priority + Remark (+ channel, route, type, expiry), Separate No / 0 / blank;
  *     a different value makes a different order (no error); each Separate Yes / 1 SKU is its own order (the same SKU
  *     repeated as Separate is added together); a PO Number on some rows of an order but not all is an error;
- *   - a blank Channel searches every transfer channel for the To location (2+ channels -> "fill Channel");
  *   - dates day first (parseUploadDay), a warning when more than UPLOAD_DATE_WARN_DAYS from today;
  *   - messages use the upload's column names (From, To, Date, SKU); normal orders come first, then Separate ones.
  */
@@ -248,47 +247,6 @@ const resolveLocation = (
   return found[0];
 };
 
-/**
- * Upload with a blank Channel (2026-12-10): the To location in any transfer channel, by its name, else by a facility
- * code / alias. Several matches are narrowed to active locations with an active route from the sender; matches left in
- * 2+ channels -> "fill Channel". Returns the channel (as written in the settings) and the location, or nulls.
- */
-const resolveAnyChannel = (
-  r: RawRow, sender: FacilityM | null, m: D2cMasters, err: (f: string, msg: string) => void,
-): { channel: string | null; location: LocationM | null } => {
-  const none = { channel: null, location: null };
-  const text = r.location.trim();
-  if (!text) {
-    err('location', 'To is required');
-    return none;
-  }
-  const allowed = m.locations.filter((l) => m.settings.channels.some((c) => lower(c) === lower(l.channel)));
-  let found = allowed.filter((l) => lower(l.code) === lower(text));
-  if (!found.length) {
-    const f = findFacility(m.facilities, text).facility;
-    if (f) found = allowed.filter((l) => l.facilityId === f.id);
-  }
-  if (!found.length) {
-    err('location', `To ${text} is not a transfer location of any transfer channel (location name or receiving facility code): add it in Masters`);
-    return none;
-  }
-  if (found.length > 1) {
-    const routed = found.filter((l) => l.isActive && sender && m.routes.some((x) => x.senderId === sender.id && x.locationId === l.id && x.isActive));
-    if (routed.length) found = routed;
-  }
-  const channels = [...new Set(found.map((l) => lower(l.channel)))];
-  if (channels.length > 1) {
-    err('channel', `To ${text} is a location of more than one channel (${found.map((l) => `${l.channel}/${l.code ?? l.id}`).join(', ')}): fill Channel`);
-    return none;
-  }
-  const channel = m.settings.channels.find((c) => lower(c) === channels[0]) ?? found[0].channel;
-  if (found.length > 1) {
-    err('location', `${text} matches several ${channel} locations (${found.map((l) => l.code).join(', ')}): use the location name`);
-    return { channel, location: null };
-  }
-  return { channel, location: found[0] };
-};
-
 const daysApart = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
 
 const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions = {}): Resolved => {
@@ -297,7 +255,6 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
   const s = m.settings;
   /** The field's name in messages: the upload's column (From, To, Date, SKU) or the form's / PEPIMS's. */
   const L = (field: string, plain: string) => (o.upload ? (D2C_UPLOAD_LABEL[field] ?? plain) : plain);
-  let anyChannelLocation: LocationM | null | undefined;
   const res: Resolved = {
     channel: null, sender: null, location: null, receiving: null, route: null, routeChannels: [], poDate: null, priority: null, type: null, expiry: null,
     sku: null, mrp: null, qty: null, group: r.group.trim() || null, poNumber: (r.poNumber ?? '').trim() || null, separate: false,
@@ -306,10 +263,9 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
   if (res.poNumber && res.poNumber.length > D2C_LIMITS.PO_NUMBER_MAX) err('poNumber', `PO Number must be at most ${D2C_LIMITS.PO_NUMBER_MAX} characters`);
   if ((r.remarks ?? '').length > D2C_LIMITS.REMARKS_MAX) err('remarks', `Remarks must be at most ${D2C_LIMITS.REMARKS_MAX} characters`);
 
-  // channel (upload with a blank Channel: searched after the dispatch facility is known)
-  if (!r.channel.trim()) {
-    if (!o.upload) err('channel', 'Channel is required');
-  } else {
+  // channel
+  if (!r.channel.trim()) err('channel', 'Channel is required');
+  else {
     res.channel = s.channels.find((c) => lower(c) === lower(r.channel)) ?? null;
     if (!res.channel) err('channel', `${r.channel.trim()} is not a transfer channel (${s.channels.join(', ')})`);
   }
@@ -330,15 +286,9 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
     else if (!res.sender.allowTransfer) err('sender', `Dispatch facility ${res.sender.code} is not allowed for internal transfers (Masters > Warehouses)`);
   }
 
-  if (o.upload && !r.channel.trim()) {
-    const any = resolveAnyChannel(r, res.sender, m, err);
-    res.channel = any.channel;
-    anyChannelLocation = any.location;
-  }
-
   // receiving location + route
-  if (res.channel && anyChannelLocation !== null) {
-    const l = anyChannelLocation ?? resolveLocation(r, res.channel, res.sender, m, err, L('location', 'Location'));
+  if (res.channel) {
+    const l = resolveLocation(r, res.channel, res.sender, m, err, L('location', 'Location'));
     res.location = l;
     if (l) {
       if (!l.isActive) err('location', `Transfer location ${l.code ?? l.id} of ${res.channel} is inactive`);

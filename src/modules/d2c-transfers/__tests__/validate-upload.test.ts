@@ -5,8 +5,8 @@ import { D2cMasters, RawRow, validateRows } from '../validate';
 
 /*
  * The bulk upload's own rules (user, 2026-12-10; validateRows(rows, m, { upload: true })): one order per To + From +
- * Date + Priority + Remark, each Separate SKU its own order, a PO Number on all rows of an order or none, a blank
- * Channel searched in every channel, day-first dates, the upload's column names. The form / Open Sale path is unchanged.
+ * Date + Priority + Remark, each Separate SKU its own order, a PO Number on all rows of an order or none (validate
+ * only: the upload never reads one now), day-first dates, the upload's column names. The form / Open Sale path is unchanged.
  */
 
 const masters = (over: Partial<D2cMasters> = {}): D2cMasters => ({
@@ -35,7 +35,7 @@ const masters = (over: Partial<D2cMasters> = {}): D2cMasters => ({
 });
 
 const row = (over: Partial<RawRow> = {}, n = 2): RawRow => ({
-  row: n, channel: '', location: 'Kolkata3', poDate: '10-12-2026', sender: 'MUM_WAREHOUSE2', priority: 'P1', group: '', type: '',
+  row: n, channel: 'McaffeineB2C', location: 'Kolkata3', poDate: '10-12-2026', sender: 'MUM_WAREHOUSE2', priority: 'P1', group: '', type: '',
   expiry: '', skuCode: 'SKU_A', skuName: '', qty: '10', remarks: '', separate: '', ...over,
 });
 
@@ -116,28 +116,6 @@ describe('upload grouping: PO Number', () => {
   });
 });
 
-describe('upload: blank Channel searches every transfer channel', () => {
-  it('a To name in one channel is used', () => {
-    const t = run([row()]).transfers[0];
-    expect(t).toMatchObject({ channel: 'McaffeineB2C', location: 'Kolkata3', prefix: 'mCaff_Kolkata3', valid: true });
-    expect(run([row({ location: 'Kolkata' })]).transfers[0]).toMatchObject({ channel: 'HYP_Website', location: 'Kolkata' });
-  });
-
-  it('a name in 2 channels is narrowed by the routes from the sender', () => {
-    expect(run([row({ location: 'Mumbai2' })]).transfers[0]).toMatchObject({ channel: 'McaffeineB2C', locationId: '20' });
-  });
-
-  it('still in 2 channels -> fill Channel; the Channel column settles it', () => {
-    // mCaff_Kolkata3 is the receiving facility of McaffeineB2C/Kolkata3 and HYP_Website/Kolkata, both routed
-    expect(errorsOf([row({ location: 'mCaff_Kolkata3' })])).toEqual(['To mCaff_Kolkata3 is a location of more than one channel (McaffeineB2C/Kolkata3, HYP_Website/Kolkata): fill Channel']);
-    expect(run([row({ location: 'mCaff_Kolkata3', channel: 'HYP_Website' })]).transfers[0]).toMatchObject({ channel: 'HYP_Website', location: 'Kolkata' });
-  });
-
-  it('unknown To', () => {
-    expect(errorsOf([row({ location: 'Nowhere' })])).toEqual(['To Nowhere is not a transfer location of any transfer channel (location name or receiving facility code): add it in Masters']);
-  });
-});
-
 describe('upload: dates and labels', () => {
   it('day first: 10/12/2026, 10-Dec-26, 10Dec2026 = 10 December; far dates warn', () => {
     for (const d of ['10/12/2026', '10-Dec-26', '10-dec-2026', '10Dec2026', '2026-12-10', '10-12-2026']) expect(run([row({ poDate: d })]).transfers[0].poDate).toBe('2026-12-10');
@@ -149,9 +127,9 @@ describe('upload: dates and labels', () => {
     expect(errorsOf([row({ sender: '', location: '', poDate: '', skuCode: '' })])).toEqual(expect.arrayContaining(['From is required', 'To is required', 'Date is required', 'SKU is required']));
   });
 
-  it('the form / Open Sale path is unchanged: Channel required, old date formats only', () => {
-    const plain = validateRows([row({ poDate: '10/12/2026' })], masters()).rows[0].errors.map((e) => e.message);
-    expect(plain).toEqual(expect.arrayContaining(['Channel is required', 'PO Date 10/12/2026 is not a date (YYYY-MM-DD or DD-MM-YYYY)']));
+  it('the form / Open Sale path is unchanged: old date formats only, old labels', () => {
+    const plain = validateRows([row({ poDate: '10/12/2026', sender: '' })], masters()).rows[0].errors.map((e) => e.message);
+    expect(plain).toEqual(expect.arrayContaining(['Dispatch Location is required', 'PO Date 10/12/2026 is not a date (YYYY-MM-DD or DD-MM-YYYY)']));
   });
 });
 
