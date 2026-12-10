@@ -62,11 +62,11 @@ afterAll(closeDb);
 const ref = (serial: number, tag = '') => `TEST_PFX|${refDateToken(today)}|${tag}${serial}`;
 /** An uploaded transfer's reference (2026-12-10): <prefix>|<date>|<NN>|<first 2 letters / digits of Priority>. */
 const refT = (serial: number, tag = 'P1') => `TEST_PFX|${refDateToken(today)}|${String(serial).padStart(2, '0')}|${tag}`;
-/** The new upload format (2026-12-10): Date, To, From, SKU, Qty, Priority, Remark, Separate, PO Number (Channel blank = searched). */
-const NEW_HEAD = 'Date,To,From,SKU,Qty,Priority,Remark,Separate,PO Number';
+/** The new upload format (2026-12-10): Date, To, From, SKU, Qty, Priority, Remark, Separate (channel McaffeineB2C, PO number generated). */
+const NEW_HEAD = 'Date,To,From,SKU,Qty,Priority,Remark,Separate';
 const csvNew = (...lines: string[]) => Buffer.from(`${NEW_HEAD}\r\n${lines.join('\r\n')}\r\n`);
-const lineNew = (o: { sku?: string; qty?: number; priority?: string; remark?: string; separate?: string; po?: string } = {}) =>
-  `${today.split('-').reverse().join('-')},TestLoc,TEST_SEND,${o.sku ?? 'MCAFF_TEST_001'},${o.qty ?? 10},${o.priority ?? 'P1'},${o.remark ?? ''},${o.separate ?? ''},${o.po ?? ''}`;
+const lineNew = (o: { sku?: string; qty?: number; priority?: string; remark?: string; separate?: string } = {}) =>
+  `${today.split('-').reverse().join('-')},TestLoc,TEST_SEND,${o.sku ?? 'MCAFF_TEST_001'},${o.qty ?? 10},${o.priority ?? 'P1'},${o.remark ?? ''},${o.separate ?? ''}`;
 
 const newDraft = async (body: Record<string, unknown> = {}) =>
   (await api().post(P).set('Cookie', admin.cookie).send({
@@ -78,7 +78,7 @@ describe('upload', () => {
     const res = await api().get(`${P}/template`).set('Cookie', admin.cookie).expect(200);
     expect(res.headers['content-type']).toContain('text/csv');
     const lines = res.text.split('\r\n');
-    expect(lines[0]).toBe('Date,To,From,SKU,Qty,Priority,Remark,Separate,PO Number,Channel,Uniware Channel');
+    expect(lines[0]).toBe('Date,To,From,SKU,Qty,Priority,Remark,Separate');
     expect(lines).toHaveLength(8);
     expect(lines[1].startsWith(`${today.split('-').reverse().join('-')},Mumbai2,MUM_WAREHOUSE2,SAMPLE_SKU_1,`)).toBe(true);
   });
@@ -101,23 +101,25 @@ describe('upload', () => {
     ]);
   });
 
-  it('new format: a typed PO Number is used; a generated one skips it; it is never re-made', async () => {
-    const d = (await upload('/uploads/import', csvNew(lineNew({ po: refT(1) }), lineNew({ sku: 'MCAFF_TEST_002', priority: 'P2' }))).expect(201)).body.data;
-    expect(d.transfers.map((t: { reference: string }) => t.reference)).toEqual([refT(1), refT(2, 'P2')]);
-    const logs = await rows<{ remark: string }>("SELECT remark FROM shipment_logs WHERE action = 'created' ORDER BY id");
-    expect(logs.map((l) => l.remark)).toEqual([d.transfers[0].transferCode, `${d.transfers[1].transferCode} | ref by priority`]);
+  it('new format: a PO Number column is ignored (always generated) and a generated number skips one already used', async () => {
+    await insert('master_purchase_orders', { poNumber: refT(1), channel: 'BigBasket', facility: m.facilityCode });
+    const file = Buffer.from(`${NEW_HEAD},PO Number\r\n${lineNew()},MY-OWN-1\r\n`);
+    const d = (await upload('/uploads/import', file).expect(201)).body.data;
+    expect(d.transfers.map((t: { reference: string }) => t.reference)).toEqual([refT(2)]);
   });
 
-  it('new format: a Priority change on a draft re-makes a generated number (not a typed one)', async () => {
-    const d = (await upload('/uploads/import', csvNew(lineNew(), lineNew({ sku: 'MCAFF_TEST_002', priority: 'P2', po: 'MY-OWN-1' }))).expect(201)).body.data;
-    const [gen, typed] = d.transfers as { uid: string }[];
+  it('new format: a Priority change on a draft re-makes its number; a number typed on the form is kept', async () => {
+    const d = (await upload('/uploads/import', csvNew(lineNew(), lineNew({ sku: 'MCAFF_TEST_002', priority: 'P2' }))).expect(201)).body.data;
+    const [gen, typed] = d.transfers as { uid: string; editToken?: string }[];
+    const t0 = (await api().get(`${P}/${typed.uid}`).set('Cookie', admin.cookie).expect(200)).body.data;
+    await api().patch(`${P}/${typed.uid}`).set('Cookie', admin.cookie).send({ token: t0.editToken, header: { poNumber: 'MY-OWN-1' } }).expect(200);
     const edit = async (uid: string, priority: string) => {
       const cur = (await api().get(`${P}/${uid}`).set('Cookie', admin.cookie).expect(200)).body.data;
       return (await api().patch(`${P}/${uid}`).set('Cookie', admin.cookie).send({ token: cur.editToken, header: { priority } }).expect(200)).body.data;
     };
-    expect((await edit(gen.uid, 'P0')).reference).toBe(refT(2, 'P0'));
+    expect((await edit(gen.uid, 'P0')).reference).toBe(refT(3, 'P0'));
     const [log] = await rows<{ old_value: string; new_value: string; remark: string }>("SELECT old_value, new_value, remark FROM shipment_logs WHERE field_name = 'poNumber' ORDER BY id DESC LIMIT 1");
-    expect(log).toEqual({ old_value: refT(1), new_value: refT(2, 'P0'), remark: 'reference re-made (priority changed); the old one is not reused' });
+    expect(log).toEqual({ old_value: refT(1), new_value: refT(3, 'P0'), remark: 'reference re-made (priority changed); the old one is not reused' });
     expect((await edit(typed.uid, 'P0')).reference).toBe('MY-OWN-1');
   });
 

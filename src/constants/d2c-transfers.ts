@@ -281,10 +281,11 @@ export const D2C_SOURCE_TAG: Record<string, string> = {
 };
 
 /**
- * Upload columns (user, 2026-12-10: Date | To | From | SKU | Qty | Priority | Remark | Separate, + PO Number, Channel,
- * Uniware Channel). Each field has its label (template header + messages) and the other names it is read under:
- * headers are compared lower case, letters and digits only, so old files (PEPIMS columns: Location, Dispatch Location,
- * PO Date, SKU Code, ...) still read. Fields with template: false are read when present but not offered.
+ * Upload columns (user, 2026-12-10: Date | To | From | SKU | Qty | Priority | Remark | Separate). Each field has its
+ * label (template header + messages) and the other names it is read under: headers are compared lower case, letters
+ * and digits only, so old files (PEPIMS columns: Location, Dispatch Location, PO Date, SKU Code, ...) still read.
+ * Fields with template: false are read when present but not offered. Not read at all (user, 2026-12-10): Channel (every
+ * upload is D2C_UPLOAD_CHANNEL) and PO Number (always generated).
  */
 export interface D2cUploadField { label: string; aliases: readonly string[]; required: boolean; template: boolean }
 export const D2C_UPLOAD_FIELDS = {
@@ -296,9 +297,8 @@ export const D2C_UPLOAD_FIELDS = {
   priority: { label: 'Priority', aliases: ['priority'], required: false, template: true },
   remarks: { label: 'Remark', aliases: ['remark', 'remarks'], required: false, template: true },
   separate: { label: 'Separate', aliases: ['separate', 'seperate'], required: false, template: true },
-  poNumber: { label: 'PO Number', aliases: ['ponumber', 'pono'], required: false, template: true },
-  channel: { label: 'Channel', aliases: ['channel'], required: false, template: true },
-  uniwareChannel: { label: 'Uniware Channel', aliases: ['uniwarechannel'], required: false, template: true },
+  /** Only for a route with 2+ Uniware channels (the check asks for it); not in the template. */
+  uniwareChannel: { label: 'Uniware Channel', aliases: ['uniwarechannel'], required: false, template: false },
   group: { label: 'Group', aliases: ['group'], required: false, template: false },
   type: { label: 'Type', aliases: ['type'], required: false, template: false },
   expiry: { label: 'PO Expiry Date', aliases: ['poexpirydate', 'expiry', 'expirydate'], required: false, template: false },
@@ -307,6 +307,8 @@ export const D2C_UPLOAD_FIELDS = {
 export type D2cUploadFieldKey = keyof typeof D2C_UPLOAD_FIELDS;
 /** Field -> its upload label ("sender" -> "From"); used in the upload's messages and sent with each issue. */
 export const D2C_UPLOAD_LABEL: Record<string, string> = Object.fromEntries(Object.entries(D2C_UPLOAD_FIELDS).map(([k, v]) => [k, v.label]));
+/** Every uploaded transfer's channel (user, 2026-12-10: internal transfers, McaffeineB2C). */
+export const D2C_UPLOAD_CHANNEL = 'McaffeineB2C';
 /** Separate column: these mean yes / no (lower case); anything else is a row error. */
 export const D2C_SEPARATE_YES: readonly string[] = ['yes', 'y', '1', 'true'];
 export const D2C_SEPARATE_NO: readonly string[] = ['no', 'n', '0', 'false', ''];
@@ -314,12 +316,12 @@ export const D2C_SEPARATE_NO: readonly string[] = ['no', 'n', '0', 'false', ''];
 export const D2C_SEPARATE_GROUP = (sku: string): string => `Separate · ${sku}`;
 /** Template sample rows (dummy SKUs on purpose: an unedited template cannot import); the date is filled with today. */
 export const D2C_UPLOAD_SAMPLE: readonly (readonly string[])[] = [
-  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_1', '24', 'P1', '', 'No', '', 'McaffeineB2C', ''],
-  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_2', '12', 'P1', '', 'No', '', 'McaffeineB2C', ''],
-  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_3', '6', 'P1', '', 'Yes', '', 'McaffeineB2C', ''],
-  ['Gurgaon3', 'GGN_WAREHOUSE', 'SAMPLE_SKU_4', '30', 'P0', 'Urgent restock', 'No', '', 'McaffeineB2C', ''],
-  ['Gurgaon3', 'GGN_WAREHOUSE', 'SAMPLE_SKU_5', '8', 'P0', 'Urgent restock', '1', '', 'McaffeineB2C', ''],
-  ['Bangalore2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_6', '40', '', '', '', 'MY-PO-0001', '', ''],
+  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_1', '24', 'P1', '', 'No'],
+  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_2', '12', 'P1', '', 'No'],
+  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_3', '6', 'P1', '', 'Yes'],
+  ['Gurgaon3', 'GGN_WAREHOUSE', 'SAMPLE_SKU_4', '30', 'P0', 'Urgent restock', 'No'],
+  ['Gurgaon3', 'GGN_WAREHOUSE', 'SAMPLE_SKU_5', '8', 'P0', 'Urgent restock', '1'],
+  ['Bangalore2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_6', '40', '', '', ''],
 ];
 
 export const D2C_LIMITS = {

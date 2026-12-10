@@ -3,7 +3,7 @@ import path from 'path';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
-  D2C_LIMITS, D2C_S3_UPLOAD_FOLDER, D2C_UPLOAD_FIELDS, D2C_UPLOAD_LABEL, D2C_UPLOAD_SAMPLE, d2cPriorityRefTag, D2cUploadFieldKey, ERROR_CODES, SHIPMENT_LOG_SOURCE,
+  D2C_LIMITS, D2C_S3_UPLOAD_FOLDER, D2C_UPLOAD_CHANNEL, D2C_UPLOAD_FIELDS, D2C_UPLOAD_LABEL, D2C_UPLOAD_SAMPLE, d2cPriorityRefTag, D2cUploadFieldKey, ERROR_CODES, SHIPMENT_LOG_SOURCE,
 } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { appError } from '../../utils/AppError';
@@ -18,17 +18,19 @@ import { loadMasters, ProposedTransfer, RawRow, validateRows, ValidationOutcome 
 
 /*
  * Bulk upload of internal transfers (plan 5.1; PRD: .csv only, at most 2 MB / 5,000 rows, no partial imports):
- *   GET  /template          the columns (user, 2026-12-10): Date, To, From, SKU, Qty, Priority, Remark, Separate,
- *                           PO Number, Channel, Uniware Channel + sample rows dated today (dummy SKUs: cannot import)
+ *   GET  /template          the columns (user, 2026-12-10): Date, To, From, SKU, Qty, Priority, Remark, Separate
+ *                           + sample rows dated today (dummy SKUs: cannot import)
  *   POST /uploads/preview   every row checked (validate.ts, upload mode), grouped into orders, with the reference IDs
  *                           the import would take now ("may change on save") and canImport
  *   POST /uploads/import    the same file again: re-checked (422 D2C_INVALID on any error), the file kept on S3
  *                           (d2c-transfers/uploads/<yyyy>/<mm>/<batchId>-<name>.csv; S3 off -> no file, a warning),
  *                           then ONE transaction inserts every transfer as a draft (source bulk_csv, one batch id)
  * Orders: same To + From + Date + Priority + Remark = one order; each Separate Yes / 1 SKU = its own order.
- * PO Number: filled = used as typed; blank = <location PO prefix>|<DDMonYYYY>|<NN>|<first 2 letters / digits of
- * Priority> (NN = that location's serial of the day, shared with the Open Sale mail; never an existing PO number).
- * Old files (Channel, Location, PO Date, Dispatch Location, SKU Code, Group, Type, PO Expiry Date ...) still read.
+ * Channel: always D2C_UPLOAD_CHANNEL (McaffeineB2C); a Channel column is not read. PO number: always generated (a PO
+ * Number column is not read): <location PO prefix>|<DDMonYYYY>|<NN>|<first 2 letters / digits of Priority> (NN = that
+ * location's serial of the day, shared with the Open Sale mail; never an existing PO number).
+ * Old files (Location, PO Date, Dispatch Location, SKU Code, Group, Type, PO Expiry Date ...) still read.
+ * Uniware Channel: read when present (only a route with 2+ Uniware channels needs it), not in the template.
  * Ignored columns: Sr No, Channel SKU Code, GMV, PO Value (the tool computes them); SKU Name only warns.
  */
 
@@ -68,8 +70,8 @@ export const parseUpload = (file: UploadFile | undefined): RawRow[] => {
   };
   return records.map((r, i) => ({
     row: i + 2,
-    channel: cell(r, 'channel'), location: cell(r, 'location'), poDate: cell(r, 'poDate'), sender: cell(r, 'sender'),
-    priority: cell(r, 'priority'), group: cell(r, 'group'), poNumber: cell(r, 'poNumber'), type: cell(r, 'type'), expiry: cell(r, 'expiry'),
+    channel: D2C_UPLOAD_CHANNEL, location: cell(r, 'location'), poDate: cell(r, 'poDate'), sender: cell(r, 'sender'),
+    priority: cell(r, 'priority'), group: cell(r, 'group'), poNumber: '', type: cell(r, 'type'), expiry: cell(r, 'expiry'),
     skuCode: cell(r, 'skuCode'), skuName: cell(r, 'skuName'), qty: cell(r, 'qty'), uniwareChannel: cell(r, 'uniwareChannel'),
     remarks: cell(r, 'remarks'), separate: cell(r, 'separate'),
   }));
