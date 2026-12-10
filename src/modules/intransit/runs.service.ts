@@ -1004,6 +1004,8 @@ const execute = async (id: string): Promise<void> => {
       const result = await buildQc({
         run, dir, log: onLog, setStep, signal,
         worker: async (settings) => (await runInWorker({ kind: 'qc-report', settings }, env.intransit.runTimeoutMs, onLog, signal)) as QcResult,
+        // a build for today exports Export-B2B / Inventory Snapshot from Uniware now (user, 2026-12-10)
+        uniware: uniwareConfig,
         // the portal robots (R2, 2026-12-03): each portal a short worker job holding its portal lock; waits between
         // jobs hold no worker place
         portals: options.portals === false ? undefined : (outDir, who) => fetchPortals({

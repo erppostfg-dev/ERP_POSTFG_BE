@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Frame } from '../frame';
 import { aggregateQc, stockTypeOf } from '../qc/inventory';
-import { qcSummaryMail } from '../qc/qc-mail';
+import { notFreshFiles, qcSummaryMail } from '../qc/qc-mail';
+import { staleNotes } from '../qc/build';
+import { filesUsedSheet } from '../qc/excel';
+import type { QcInputUsed } from '../qc/pipeline';
 import { applyOpenPo, openPoQty } from '../qc/open-po';
 import type { QcChannelRow } from '../qc/summary';
 
@@ -75,5 +78,36 @@ describe('qcSummaryMail', () => {
     for (const h of ['SOH', 'Working', 'Working Hold', 'RTS', 'Intransit', 'Manual Check', 'Open PO', 'Total Units', 'GMV', 'COGS (With Tax)']) expect(m.html).toContain(`>${h}</th>`);
     expect(m.html).toContain('?report=b2b');
     expect(m.text).toMatch(/^Total\s+11\s+5\s+0\s+0\s+0\s+0\s+2\s+18\s+2,000\s+400$/m);
+  });
+});
+
+describe('files used (user, 2026-12-10: always the latest copy; say when not)', () => {
+  const used: QcInputUsed[] = [
+    { name: 'Shipment_Status.csv', from: 'pepims', day: '2026-12-10', at: '2026-12-10T06:00:00Z' },
+    { name: 'Export-B2B Sale Orders.csv', from: 'earlier', day: '2026-11-27', at: null },
+    { name: 'Export-Inventory Snapshot.csv', from: 'uniware', day: '2026-12-10', at: '2026-12-10T06:01:00Z' },
+    { name: 'Nykaa_SOH.csv', from: 'earlier', day: '2026-12-01', at: null },
+    { name: 'Purplle_GRN.csv', from: 'history', day: null, at: null },
+    { name: 'BigBasket_SOH.csv', from: 'missing', day: null, at: null },
+  ];
+  it('staleNotes names each older copy', () => {
+    expect(staleNotes(used)).toEqual([
+      "Export-B2B Sale Orders.csv: today's copy not available - the copy of 2026-11-27 was used",
+      "Nykaa_SOH.csv: today's copy not available - the copy of 2026-12-01 was used",
+    ]);
+  });
+  it('Files_Used sheet lists every file and its copy', () => {
+    const s = filesUsedSheet(used);
+    expect(s.name).toBe('Files_Used');
+    expect(s.rows.map((r) => [r[0], r[1]])).toEqual([
+      ['Shipment_Status.csv', 'read from PEPIMS now'], ['Export-B2B Sale Orders.csv', "an EARLIER copy (today's not available)"],
+      ['Export-Inventory Snapshot.csv', 'exported from Uniware now'], ['Nykaa_SOH.csv', "an EARLIER copy (today's not available)"],
+      ['Purplle_GRN.csv', 'GRN history (mails + uploads + robots)'], ['BigBasket_SOH.csv', 'NONE - left out'],
+    ]);
+  });
+  it('the mail says which files were not fresh', () => {
+    expect(notFreshFiles(used)).toEqual(['Export-B2B Sale Orders.csv (copy of 2026-11-27)', 'Nykaa_SOH.csv (copy of 2026-12-01)', 'BigBasket_SOH.csv (none)']);
+    const row: QcChannelRow = { channel: 'Zepto', sohUnits: 1, intransitUnits: 0, statusUnits: { Working: 0, 'Working Hold': 0, RTS: 0, Intransit: 0, 'Manual Check': 0 }, openPoUnits: 0, units: 1, gmv: 0, cogs: 0, cogsSplit: 0, unpricedUnits: 0 };
+    expect(qcSummaryMail([row], '2026-12-10', '1', 'x', notFreshFiles(used)).text).toContain("Not the day's fresh copy: Export-B2B Sale Orders.csv (copy of 2026-11-27)");
   });
 });
