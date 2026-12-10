@@ -523,13 +523,21 @@ const openItemsOf = (so: SoView) => ({
 });
 
 /** Why a transfer with an SO cannot be cancelled (plan 5.6: only before any dispatch), or null. */
-export const cancelBlock = (po: Pick<MasterPurchaseOrder, 'transferStage' | 'soState'>, dispatched: number, dispatchedInvoices: number): string | null => {
+export const cancelBlock = (
+  po: Pick<MasterPurchaseOrder, 'transferStage' | 'soState'>, dispatched: number, dispatchedInvoices: number, inwardInFlight = 0,
+): string | null => {
   if (po.transferStage === D2C_STAGE.CANCELLED) return 'it is already cancelled';
   if (po.soState === R.REQUESTED || po.soState === R.UNKNOWN) return `its sale order request is ${po.soState}: wait until it is resolved`;
   if (!D2C_UNDISPATCHED_STAGES.includes(po.transferStage ?? '')) return `it is ${po.transferStage}: something was dispatched, use Close short`;
   if (dispatched > 0 || dispatchedInvoices > 0) return 'something was dispatched: use Close short';
+  // a same-city inward PO made at picklist (2026-12-09) that is still being created: wait for its answer
+  if (inwardInFlight > 0) return 'an inward PO request is in flight: wait until it is resolved (the sync checks it)';
   return null;
 };
+
+/** The warning of a cancel that leaves inward POs in Uniware (user, 2026-12-09: allow, remind; nothing cancelled there). */
+export const inwardLeftWarning = (codes: string[]): string | null =>
+  codes.length ? `inward PO ${codes.join(', ')} exists in Uniware: cancel it there` : null;
 
 const sumDispatched = (lines: DetailsPurchaseOrder[]) => lines.reduce((s, l) => s + (l.dispatchedQty ?? 0), 0);
 
@@ -572,7 +580,9 @@ export const cancelTransfer = async (rawId: string, body: unknown, by: Actor, ap
 
   const lines = await linesOfTransfer(AppDataSource.manager, uid);
   const invoices = await invoicesOf(AppDataSource.manager, uid);
-  const block = cancelBlock(po, sumDispatched(lines), invoices.filter((i) => i.dispatchedAt).length);
+  const inFlight = invoices.filter((i) => i.inwardPoState === R.REQUESTED || i.inwardPoState === R.UNKNOWN).length;
+  const warning = inwardLeftWarning(invoices.filter((i) => i.inwardPoState === R.CREATED && i.inwardPoCode).map((i) => i.inwardPoCode as string));
+  const block = cancelBlock(po, sumDispatched(lines), invoices.filter((i) => i.dispatchedAt).length, inFlight);
   if (block) throw appError(ERROR_CODES.D2C_NOT_EDITABLE, po.transferCode, block);
   assertWritable(await readSettings(), { sender: po.facility, receiving: await receivingOfLocation(AppDataSource.manager, po.locationId) }, 'sender');
   const client = api ?? uniwareClient();
@@ -597,11 +607,11 @@ export const cancelTransfer = async (rawId: string, body: unknown, by: Actor, ap
     await m.getRepository(DetailsPurchaseOrder).update({ shipmentOrderId: uid }, { updatedQty: 0, updatedGmv: 0, updatedPoValue: 0, updatedAt: now });
     await writeLogs(m, [{
       uid, action: SHIPMENT_LOG_ACTION.CANCELLED, source: SHIPMENT_LOG_SOURCE.TOOL_API, field: 'transferStage', oldValue: cur.transferStage, newValue: D2C_STAGE.CANCELLED,
-      remark: `${reason} | Uniware: cancelled ${open.map((i) => i.code).join(', ') || 'nothing open'} ${response ? trim(response, 1000) : ''}`.trim().slice(0, 4000), uniwareStatus: status,
+      remark: `${reason} | Uniware: cancelled ${open.map((i) => i.code).join(', ') || 'nothing open'}${warning ? ` | ${warning}` : ''} ${response ? trim(response, 1000) : ''}`.trim().slice(0, 4000), uniwareStatus: status,
     }], randomUUID(), by.id);
   });
   done();
-  return { uid, stage: D2C_STAGE.CANCELLED, uniware: { soCode: po.orderNo1, cancelledItems: open.map((i) => i.code), status } };
+  return { uid, stage: D2C_STAGE.CANCELLED, uniware: { soCode: po.orderNo1, cancelledItems: open.map((i) => i.code), status, warning } };
 };
 
 // ---- close short -----------------------------------------------------------------------------------------------------

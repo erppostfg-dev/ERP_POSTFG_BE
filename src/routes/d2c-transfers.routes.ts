@@ -13,6 +13,12 @@ import {
 } from '../modules/d2c-transfers/queries';
 import { todayIst } from '../modules/d2c-transfers/reference';
 import { cancelTransfer, closeShort, soJob, startCreateSo, stockCheck } from '../modules/d2c-transfers/so.service';
+import { readRecord as readOpenSaleRecord } from '../modules/d2c-transfers/open-sale/ledger';
+import { currentMode as currentOpenSaleMode } from '../modules/d2c-transfers/open-sale/mode';
+import { runOpenSaleMail } from '../modules/d2c-transfers/open-sale/runner';
+import { autoReport } from '../modules/d2c-transfers/auto-report';
+import { invoiceDocsStatus } from '../modules/d2c-transfers/uniware-docs/attach.service';
+import { connectSession as connectUniwareSession, sessionInfo as uniwareSessionInfo } from '../modules/d2c-transfers/uniware-docs/session';
 import { startSync, syncStatus } from '../modules/d2c-transfers/sync.service';
 import { changeExpiry, checkId, createFromForm, editDraft } from '../modules/d2c-transfers/transfers.service';
 import { importUpload, previewUpload, templateCsv, UploadFile } from '../modules/d2c-transfers/upload.service';
@@ -53,6 +59,14 @@ import { logError } from '../utils/classify-error';
  *   GET   /d2c-transfers/sync-status  (viewer)        d2c:sync + this server's timer: last ok / error / counts, synced N min ago
  *   POST  /d2c-transfers/sync         (editor)        { ids?, full? } -> 202 { state: started | queued, ...status }: Sync now;
  *                                                    full = every stage incl. closed / cancelled (CAPABILITY.D2C_RESYNC, else 403)
+ * Open Sale mail (2026-12-09, open-sale/; drafts written only on prod with D2C_OPEN_SALE_MAIL_LIVE=true):
+ *   GET   /d2c-transfers/open-sale-mail      (viewer) the record (last mails: made, skipped, replaced, kept) + mode
+ *   POST  /d2c-transfers/open-sale-mail/run  (editor) { dryRun? }: Check mail now
+ *   GET   /d2c-transfers/uniware-session     (viewer) the saved Uniware web login: connected / stale / when / by whom (never the cookie)
+ *   POST  /d2c-transfers/uniware-session     (editor) { cookies }: Connect Uniware (checked by a mint, kept encrypted)
+ *   GET   /d2c-transfers/invoice-docs        (viewer) invoice PDF attach: mode, last run, invoices backing off / given up
+ *   GET   /d2c-transfers/auto-report?days=30 (viewer) inward POs with / without their invoice PDF (and why); same-city
+ *                                            packages: inward PO made by the tool / by hand / missed (and why)
  * phase 7 (inward POs at the receiving facility, one per dispatched invoice; GRN read by the sync):
  *   GET   /d2c-transfers/invoices?tab=create_inward_po|inward_pos&<list filters>&page=&pageSize=   (viewer) invoice rows
  *   POST  /d2c-transfers/create-inward-po        { invoiceIds } -> 202 job (GET /jobs/:jobId reads it too); gate = the receiving facility
@@ -236,6 +250,22 @@ router.post(D2C_ROUTES.SYNC, ...editor, send(async (req) => {
   const canResync = full ? await hasCapability(req.auth!.user.id, req.auth!.roles, CAPABILITY.D2C_RESYNC) : false;
   return startSync(req.body, canResync);
 }, 202));
+
+// the Open Sale SKU Transfer mail (2026-12-09): its record + this server's mode; Check mail now (live only when the guard allows)
+router.get(D2C_ROUTES.OPEN_SALE_MAIL, ...viewer, send(async () => ({ ...(await readOpenSaleRecord()), mode: currentOpenSaleMode() })));
+router.post(D2C_ROUTES.OPEN_SALE_MAIL_RUN, ...editor, send(async (req) => {
+  const dryRunAsked = !!req.body && typeof req.body === 'object' && (req.body as { dryRun?: unknown }).dryRun === true;
+  const run = await runOpenSaleMail({ dryRunAsked, trigger: 'manual' });
+  return { run, record: { ...(await readOpenSaleRecord()), mode: currentOpenSaleMode() } };
+}));
+
+// the saved Uniware web login for invoice PDFs (2026-12-09): info only (never the cookie); Connect = any D2C editor
+router.get(D2C_ROUTES.UNIWARE_SESSION, ...viewer, send(() => uniwareSessionInfo()));
+router.post(D2C_ROUTES.UNIWARE_SESSION, ...editor, send((req) => connectUniwareSession(req.body, { id: req.auth!.user.id, name: req.auth!.user.name || req.auth!.user.email })));
+// invoice PDF attach runs: last run + invoices backing off / given up
+router.get(D2C_ROUTES.INVOICE_DOCS, ...viewer, send(() => invoiceDocsStatus()));
+// what the automatic jobs did (2026-12-10): invoice PDFs on / missing, same-city inward POs made by the tool / by hand / missed
+router.get(D2C_ROUTES.AUTO_REPORT, ...viewer, send((req) => autoReport(req.query.days)));
 
 router.get(D2C_ROUTES.ONE_EVENTS, ...viewer, send((req) => transferEvents(checkId(req.params.id))));
 router.get(D2C_ROUTES.ONE, ...viewer, send((req) => getTransfer(checkId(req.params.id))));
