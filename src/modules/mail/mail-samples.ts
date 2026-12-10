@@ -1,6 +1,8 @@
 import { INTRANSIT_RUN_KIND, INTRANSIT_RUN_STATUS, MAIL_LIST } from '../../constants';
 import { facilityCheckMail } from '../intransit/facility-check-mail';
 import { getFacilityCheck } from '../intransit/facility-check.service';
+import { qcRunMail } from '../intransit/qc/qc-mail';
+import type { QcChannelRow } from '../intransit/qc/summary';
 import { listRuns } from '../intransit/runs.service';
 import type { WhSummaryRow } from '../intransit/stages/wh-summary';
 import { runMailWithFiles } from '../intransit/wh-summary-mail';
@@ -32,6 +34,16 @@ const intransitDaily = async (): Promise<Content> => {
   return note('In-transit stock', ['No in-transit build has the warehouse table yet: build a report, then send the test again.']);
 };
 
+/** The latest succeeded B2B build that has the per-status channel table (2026-12-10), as its mail. */
+const b2bDaily = async (): Promise<Content> => {
+  const builds = await listRuns(INTRANSIT_RUN_KIND.QC_REPORT, 30);
+  for (const b of builds) {
+    const rows = ((b.result ?? {}) as { channels?: QcChannelRow[] }).channels;
+    if (b.status === INTRANSIT_RUN_STATUS.SUCCEEDED && rows?.length && rows.every((r) => r.statusUnits)) return qcRunMail(b.id);
+  }
+  return note('B2B stock', ['No B2B build has the new channel table yet: build the B2B report, then send the test again.']);
+};
+
 const fetchFailure = async (): Promise<Content> => note('In-transit fetch failed: Myntra Partner Portal (example)', [
   'This is an example of the fetch-failure mail.',
   'Myntra Partner Portal fetch #000 failed: the Myntra login form did not open (Myntra\'s bot check may be blocking the server).',
@@ -51,6 +63,7 @@ const facilityChanges = async (): Promise<Content> => {
 
 const SAMPLES: Record<string, () => Promise<Content>> = {
   [MAIL_LIST.INTRANSIT_DAILY]: intransitDaily,
+  [MAIL_LIST.B2B_DAILY]: b2bDaily,
   [MAIL_LIST.INTRANSIT_FETCH_FAILURE]: fetchFailure,
   [MAIL_LIST.INTRANSIT_FACILITY_CHANGES]: facilityChanges,
 };
