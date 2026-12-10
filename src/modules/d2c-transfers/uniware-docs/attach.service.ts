@@ -1,0 +1,245 @@
+import { randomUUID } from 'crypto';
+import { AppDataSource } from '../../../config/data-source';
+import { env } from '../../../config/env';
+import {
+  D2C_INVOICE_DOCS, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STATE_KEY, ERROR_CODES, MAIL_LIST, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
+} from '../../../constants';
+import { LOG_SOURCE } from '../../../constants/logging';
+import { AppError } from '../../../utils/AppError';
+import { logError } from '../../../utils/classify-error';
+import { log } from '../../../utils/logger';
+import { sleep } from '../../intransit/sources/http';
+import { withLock } from '../../intransit/s3/lock';
+import { sendToList } from '../../mail/mail-lists.service';
+import { facilityAllowed } from '../auto-inward';
+import { currentLiveMode, LiveMode } from '../auto-mode';
+import { jsonOf, readSettings } from '../settings';
+import { testScopeSql } from '../test-mode';
+import { writeLogs } from '../transfers.service';
+import { uniwareClient, UniwarePoster } from '../uniware-transfers';
+import { listDocuments, mintWithCookie, UniwareDocsThrottled, UniwareSessionStale, uploadDocument } from './document';
+import { fetchInvoicePdf, pdfSourceReady } from './invoice-pdf';
+import { markOk, markStale, requireCookie, unavailableReason, withCookieSession } from './session';
+
+/*
+ * Invoice PDF onto the inward PO in Uniware (user, 2026-12-09: on EVERY inward PO the tool makes after switch-on; plan
+ * R2 v2 s.5). Own timer (every RUN_MINUTES, first after FIRST_DELAY_MS) and lock, one server at a time. Per invoice
+ * (inward PO created, invoice number known, package not cancelled, receiving facility allowed, requested after SINCE,
+ * no marker yet, not backing off; oldest first, MAX_PER_RUN):
+ *   mint PO-<code> with the saved web login -> list its documents (our file already there -> marker only) -> invoice PDF
+ *   (the probe-confirmed REST call at the sender) -> upload + acknowledge (already exists = done) -> marker.
+ * The marker is a shipment_logs row (field_changed, field inwardPoInvoicePdf, new_value = inward PO code): no schema
+ * change. A stale login stops the run and mails D2C_AUTO_UNIWARE once per stale period; a 429 stops the run; any other
+ * error backs that invoice off (1, 2, 4 ... runs, at most 6 h) and after MAX_TRIES it stops and mails once.
+ * Live only via the shared guard (prod DB + D2C_INVOICE_ATTACH_LIVE) and the probe-confirmed PDF call; else a dry run.
+ */
+
+const R = D2C_REQUEST_STATE;
+const LOG = '[d2c-invoice-attach]';
+
+export interface InvoiceDocTry { tries: number; nextAt: string | null; error: string | null; failedNotified?: boolean }
+export interface InvoiceDocsRun {
+  at: string; mode: 'live' | 'dry_run'; reason: string | null; candidates: number; attached: number; alreadyThere: number;
+  errors: number; stoppedBecause: string | null; notes: string[];
+}
+export interface InvoiceDocsRecord { byInvoice: Record<string, InvoiceDocTry>; lastRun: InvoiceDocsRun | null }
+
+const EMPTY: InvoiceDocsRecord = { byInvoice: {}, lastRun: null };
+
+export const readDocsRecord = async (): Promise<InvoiceDocsRecord> => {
+  const [row] = await AppDataSource.query<{ value: unknown }[]>(`SELECT value FROM ${TABLES.APP_STATE} WHERE state_key = ?`, [D2C_STATE_KEY.INVOICE_DOCS]);
+  return { ...EMPTY, ...jsonOf<Partial<InvoiceDocsRecord>>(row?.value, {}) };
+};
+
+const saveDocsRecord = (r: InvoiceDocsRecord) => AppDataSource.query(
+  `INSERT INTO ${TABLES.APP_STATE} (state_key, value, updated_at) VALUES (?, CAST(? AS JSON), NOW())
+   ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)`,
+  [D2C_STATE_KEY.INVOICE_DOCS, JSON.stringify(r)],
+);
+
+// ---- pure rules (unit-tested) ---------------------------------------------------------------------------------------
+
+/** The back-off after the n-th failed try (n >= 1): 1, 2, 4 ... runs, capped. */
+export const backoffMs = (tries: number): number =>
+  Math.min(D2C_INVOICE_DOCS.BACKOFF_MAX_MS, D2C_INVOICE_DOCS.RUN_MINUTES * 60_000 * 2 ** Math.max(0, tries - 1));
+
+/** The try record after a failure; `notify` = mail now (the MAX_TRIES-th failure, once). */
+export const afterFailure = (prev: InvoiceDocTry | undefined, error: string, now: number): { next: InvoiceDocTry; notify: boolean } => {
+  const tries = (prev?.tries ?? 0) + 1;
+  const done = tries >= D2C_INVOICE_DOCS.MAX_TRIES;
+  return {
+    next: { tries, nextAt: done ? null : new Date(now + backoffMs(tries)).toISOString(), error: error.slice(0, 300), failedNotified: done || prev?.failedNotified },
+    notify: done && !prev?.failedNotified,
+  };
+};
+
+/** May this invoice be tried now? (not given up, back-off over) */
+export const dueNow = (t: InvoiceDocTry | undefined, now: number): boolean =>
+  !t || (t.tries < D2C_INVOICE_DOCS.MAX_TRIES && (!t.nextAt || Date.parse(t.nextAt) <= now));
+
+/** The facilities the attach runs for: its own list, else the auto inward list. */
+export const attachFacilities = (): string[] => (env.d2c.invoiceAttach.facilities.length ? env.d2c.invoiceAttach.facilities : env.d2c.autoInward.facilities);
+
+/** The mode: the shared guard, then the probe-confirmed PDF call, SINCE, the allow-list and Connect being possible. */
+export const attachModeOf = (base: LiveMode, f: { pdfReady: boolean; since: string | null; facilities: string[]; unavailable: string | null }): LiveMode => {
+  if (!base.live) return base;
+  if (!f.pdfReady) return { live: false, reason: 'the invoice PDF call is not confirmed by the probe yet' };
+  if (f.unavailable) return { live: false, reason: f.unavailable };
+  if (!f.since || Number.isNaN(Date.parse(f.since))) return { live: false, reason: 'D2C_INVOICE_ATTACH_SINCE is not set' };
+  if (!f.facilities.length) return { live: false, reason: 'no facility listed (D2C_INVOICE_ATTACH_FACILITIES / D2C_AUTO_INWARD_FACILITIES)' };
+  return base;
+};
+
+export const currentAttachMode = (): LiveMode => attachModeOf(currentLiveMode('D2C_INVOICE_ATTACH_LIVE', env.d2c.invoiceAttach.liveFlag), {
+  pdfReady: pdfSourceReady(), since: env.d2c.invoiceAttach.since, facilities: attachFacilities(), unavailable: unavailableReason(),
+});
+
+// ---- candidates -----------------------------------------------------------------------------------------------------
+
+export interface AttachCandidate {
+  id: string; uid: string; transferCode: string; inwardPoCode: string; invoiceNo: string; invoiceCode: string | null;
+  shippingPackageCode: string; sender: string; receiving: string | null;
+}
+
+const candidates = async (since: string | null, limit: number): Promise<AttachCandidate[]> => {
+  const scope = testScopeSql(await readSettings());
+  const sinceDate = since ? new Date(since) : null;
+  const rows = await AppDataSource.query<Record<string, unknown>[]>(
+    `SELECT i.id, i.po_uid uid, p.transferCode, i.inward_po_code, COALESCE(i.invoice_display_code, i.invoice_code) invoice_no, i.invoice_code,
+            i.shipping_package_code, p.facility sender, i.receiving_facility_code receiving
+       FROM ${TABLES.PO_INVOICES} i JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = i.po_uid
+      WHERE p.transferCode IS NOT NULL AND i.inward_po_state = ? AND i.inward_po_code IS NOT NULL
+        AND COALESCE(i.invoice_display_code, i.invoice_code) IS NOT NULL AND COALESCE(i.package_status, '') <> ? AND p.facility IS NOT NULL
+        ${sinceDate ? 'AND i.inward_po_requested_at >= ?' : ''}
+        AND NOT EXISTS (SELECT 1 FROM ${TABLES.SHIPMENT_LOGS} l WHERE l.shipment_uid = i.po_uid AND l.action = ? AND l.field_name = ? AND l.new_value = i.inward_po_code)
+        ${scope.sql}
+      ORDER BY i.inward_po_requested_at, i.id LIMIT ?`,
+    [R.CREATED, D2C_PACKAGE_STATUS.CANCELLED, ...(sinceDate ? [sinceDate] : []), SHIPMENT_LOG_ACTION.FIELD_CHANGED, D2C_INVOICE_DOCS.MARKER_FIELD, ...scope.args, limit],
+  );
+  return rows.map((r) => ({
+    id: String(r.id), uid: String(r.uid), transferCode: String(r.transferCode), inwardPoCode: String(r.inward_po_code), invoiceNo: String(r.invoice_no),
+    invoiceCode: (r.invoice_code as string | null) ?? null, shippingPackageCode: String(r.shipping_package_code), sender: String(r.sender),
+    receiving: (r.receiving as string | null) ?? null,
+  }));
+};
+
+const writeMarker = (c: AttachCandidate, fileName: string, uploaded: boolean) => AppDataSource.transaction((m) => writeLogs(m, [{
+  uid: c.uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.SYSTEM, field: D2C_INVOICE_DOCS.MARKER_FIELD, oldValue: null, newValue: c.inwardPoCode,
+  remark: `${c.invoiceNo} | ${fileName} ${uploaded ? 'put on' : 'was already on'} inward PO ${c.inwardPoCode} in Uniware`.slice(0, 4000),
+}], randomUUID(), null));
+
+// ---- mails ----------------------------------------------------------------------------------------------------------
+
+const link = () => `${env.auth.redirectUrl.replace(/\/+$/, '')}/operations/d2c-transfers`;
+const mail = (subject: string, text: string): void => {
+  void sendToList(MAIL_LIST.D2C_AUTO_UNIWARE, { subject, text: `${text}\n\n${link()}`, html: `<pre>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre><p><a href="${link()}">${link()}</a></p>` })
+    .catch((err: unknown) => logError(LOG_SOURCE.MAIL, `${LOG} mail not sent`, err));
+};
+
+// ---- one run --------------------------------------------------------------------------------------------------------
+
+/** One attach run (inside the lock). */
+export const runAttachOnce = async (o: { api?: UniwarePoster } = {}): Promise<InvoiceDocsRun> => {
+  const mode = currentAttachMode();
+  const rec = await readDocsRecord();
+  const now = Date.now();
+  const run: InvoiceDocsRun = {
+    at: new Date(now).toISOString(), mode: mode.live ? 'live' : 'dry_run', reason: mode.reason, candidates: 0, attached: 0, alreadyThere: 0, errors: 0, stoppedBecause: null, notes: [],
+  };
+  const note = (s: string) => { if (run.notes.length < 20) run.notes.push(s.slice(0, 300)); };
+  const allowed = attachFacilities();
+  const all = await candidates(env.d2c.invoiceAttach.since, D2C_INVOICE_DOCS.MAX_PER_RUN * 3);
+  const todo = all.filter((c) => (!mode.live || facilityAllowed(c.receiving, allowed)) && dueNow(rec.byInvoice[c.id], now)).slice(0, D2C_INVOICE_DOCS.MAX_PER_RUN);
+  run.candidates = todo.length;
+  if (!mode.live) {
+    for (const c of todo) note(`would put ${D2C_INVOICE_DOCS.fileName(c.invoiceNo)} on ${c.inwardPoCode} (${c.transferCode})`);
+    rec.lastRun = run;
+    await saveDocsRecord(rec);
+    return run;
+  }
+  const api = o.api ?? uniwareClient();
+  for (const [n, c] of todo.entries()) {
+    if (n > 0) await sleep(1_000);
+    const fileName = D2C_INVOICE_DOCS.fileName(c.invoiceNo);
+    try {
+      const cap = await withCookieSession(async () => mintWithCookie(await requireCookie(), `PO-${c.inwardPoCode}`));
+      const docs = await listDocuments(cap);
+      let uploaded = false;
+      if (!docs.some((d) => d.fileName === fileName)) {
+        const pdf = await fetchInvoicePdf(api, { shippingPackageCode: c.shippingPackageCode, invoiceCode: c.invoiceCode, facility: c.sender });
+        uploaded = await uploadDocument(cap, fileName, pdf);
+      }
+      await writeMarker(c, fileName, uploaded);
+      delete rec.byInvoice[c.id];
+      if (uploaded) run.attached++;
+      else run.alreadyThere++;
+      note(`${c.transferCode} ${c.invoiceNo}: ${uploaded ? 'put on' : 'already on'} ${c.inwardPoCode}`);
+    } catch (err) {
+      if (err instanceof UniwareSessionStale) {
+        run.stoppedBecause = err.message;
+        if (await markStale()) mail('D2C: press Connect Uniware (invoice PDFs are waiting)', `The saved Uniware login cannot be used: ${err.message}.\nInvoice PDFs are not put on inward POs until someone presses Connect Uniware on D2C Transfers.`);
+        break;
+      }
+      if (err instanceof UniwareDocsThrottled) {
+        run.stoppedBecause = err.message;
+        break;
+      }
+      const text = err instanceof Error ? err.message : String(err);
+      const f = afterFailure(rec.byInvoice[c.id], text, Date.now());
+      rec.byInvoice[c.id] = f.next;
+      run.errors++;
+      note(`${c.transferCode} ${c.invoiceNo}: ${text}`);
+      if (f.notify) mail(`D2C: invoice PDF not put on ${c.inwardPoCode}`, `After ${D2C_INVOICE_DOCS.MAX_TRIES} tries the invoice PDF ${fileName} could not be put on inward PO ${c.inwardPoCode} (${c.transferCode}): ${text}.\nPut it on by hand in Uniware.`);
+    }
+  }
+  if (run.attached || run.alreadyThere) await markOk().catch(() => undefined);
+  // keep the record small: invoices that were given up on stay (red on the screen), the rest only while backing off
+  rec.lastRun = run;
+  await saveDocsRecord(rec);
+  if (run.attached || run.errors || run.stoppedBecause) log.info(LOG_SOURCE.APP, `${LOG} ${JSON.stringify({ ...run, notes: undefined })}`);
+  return run;
+};
+
+/** A run in one server at a time; busy = skipped. */
+export const runInvoiceAttach = async (o: { api?: UniwarePoster } = {}): Promise<InvoiceDocsRun | null> => {
+  try {
+    return await withLock(D2C_INVOICE_DOCS.LOCK, () => runAttachOnce(o), 0);
+  } catch (err) {
+    if (err instanceof AppError && err.code === ERROR_CODES.INTRANSIT_BUSY) return null;
+    throw err;
+  }
+};
+
+let timer: NodeJS.Timeout | undefined;
+
+/** The timer (server.ts). Always on: a dry run only counts until the live guard allows. */
+export const startInvoiceAttach = (): { stop: () => void } => {
+  let stopped = false;
+  const tick = async () => {
+    try {
+      await runInvoiceAttach();
+    } catch (err) {
+      logError(LOG_SOURCE.APP, `${LOG} run failed (tried again next time)`, err);
+    }
+    if (!stopped) timer = setTimeout(() => void tick(), D2C_INVOICE_DOCS.RUN_MINUTES * 60_000);
+  };
+  timer = setTimeout(() => void tick(), D2C_INVOICE_DOCS.FIRST_DELAY_MS);
+  const m = currentAttachMode();
+  log.info(LOG_SOURCE.APP, `${LOG} timer on (every ${D2C_INVOICE_DOCS.RUN_MINUTES} min, ${m.live ? 'live' : `dry run: ${m.reason ?? ''}`})`);
+  return {
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
+};
+
+/** GET /d2c-transfers/invoice-docs: the last run + invoices given up / backing off (no secrets). */
+export const invoiceDocsStatus = async () => {
+  const rec = await readDocsRecord();
+  const mode = currentAttachMode();
+  return {
+    mode: mode.live ? 'live' : 'dry_run', reason: mode.reason, lastRun: rec.lastRun,
+    failing: Object.entries(rec.byInvoice).map(([invoiceId, t]) => ({ invoiceId, ...t, gaveUp: t.tries >= D2C_INVOICE_DOCS.MAX_TRIES })),
+  };
+};

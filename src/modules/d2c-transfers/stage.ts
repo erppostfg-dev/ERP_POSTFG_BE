@@ -42,7 +42,8 @@ export interface TabFacts {
   soState: string | null;
   /** Σ(updatedQty − dispatched) over the lines. */
   openBalance: number;
-  invoices: { dispatched: boolean; inwardPoState: string | null }[];
+  /** ready = picklist made on a same-city lane (2026-12-09): in Create inward PO before dispatch. */
+  invoices: { dispatched: boolean; inwardPoState: string | null; ready?: boolean }[];
 }
 
 const FAILED_OR_NONE = (s: string | null) => s === null || s === D2C_REQUEST_STATE.FAILED;
@@ -53,7 +54,7 @@ export const tabsOf = (f: TabFacts): D2cTab[] => {
   const tabs: D2cTab[] = [];
   if (f.stage === D2C_STAGE.DRAFT) tabs.push(D2C_TAB.DRAFT);
   if (f.soState === D2C_REQUEST_STATE.CREATED && f.openBalance > 0 && f.stage !== D2C_STAGE.CANCELLED) tabs.push(D2C_TAB.SALE_ORDERS);
-  if (f.invoices.some((i) => i.dispatched && FAILED_OR_NONE(i.inwardPoState))) tabs.push(D2C_TAB.CREATE_INWARD_PO);
+  if (f.invoices.some((i) => (i.dispatched || !!i.ready) && FAILED_OR_NONE(i.inwardPoState))) tabs.push(D2C_TAB.CREATE_INWARD_PO);
   if (f.stage !== D2C_STAGE.CLOSED && f.invoices.some((i) => IN_FLIGHT_OR_DONE.includes(i.inwardPoState))) tabs.push(D2C_TAB.INWARD_POS);
   tabs.push(D2C_TAB.OVERVIEW);
   return tabs;
@@ -99,7 +100,13 @@ export const safeCell = (v: unknown): string | number => {
 
 /** The group a transfer was imported with, from its `created` log remark ("IT-... | group G1"). */
 const GROUP_REMARK = ' | group ';
-export const createdRemark = (transferCode: string, group: string | null): string => (group ? `${transferCode}${GROUP_REMARK}${group}` : transferCode);
+/**
+ * Marker of a reference the upload made from the Priority (2026-12-10): only such a reference is re-made when the draft's
+ * Priority changes. It sits before " | group " so groupOfRemark keeps working.
+ */
+export const REF_BY_PRIORITY_REMARK = ' | ref by priority';
+export const createdRemark = (transferCode: string, group: string | null, refByPriority = false): string =>
+  `${transferCode}${refByPriority ? REF_BY_PRIORITY_REMARK : ''}${group ? `${GROUP_REMARK}${group}` : ''}`;
 export const groupOfRemark = (remark: string | null): string | null => {
   const i = (remark ?? '').indexOf(GROUP_REMARK);
   return i < 0 ? null : (remark as string).slice(i + GROUP_REMARK.length);

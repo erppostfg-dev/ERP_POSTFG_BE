@@ -3,15 +3,15 @@ import { EntityManager } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { AppDataSource } from '../../config/data-source';
 import {
-  D2C_FINAL_STAGES, D2C_LIMITS, D2C_REQUEST_STATE, D2C_STAGE, d2cReferenceId, ERROR_CODES, NEW_PO_STATUS, poGroupOf, round2, SHIPMENT_LOG_ACTION,
+  D2C_FINAL_STAGES, D2C_LIMITS, D2C_REQUEST_STATE, D2C_STAGE, d2cPriorityRefTag, d2cReferenceId, ERROR_CODES, NEW_PO_STATUS, poGroupOf, round2, SHIPMENT_LOG_ACTION,
   SHIPMENT_LOG_SOURCE, ShipmentLogAction, ShipmentLogSource, TABLES,
 } from '../../constants';
 import { DetailsPurchaseOrder, MasterPurchaseOrder, ShipmentLog } from '../../entities';
 import { AppError, appError } from '../../utils/AppError';
 import { flushChanges } from '../po-overview/po-overview.live';
-import { isGeneratedReference, parseDay, RefSerials, takeTransferCodes, todayIst } from './reference';
+import { isGeneratedReference, openSaleTagOf, parseDay, RefSerials, takeTransferCodes, todayIst } from './reference';
 import { readSettings } from './settings';
-import { createdRemark, editToken, EditableState, statusTextsOf } from './stage';
+import { createdRemark, editToken, EditableState, REF_BY_PRIORITY_REMARK, statusTextsOf } from './stage';
 import { assertTestTransfer } from './test-mode';
 import { loadMasters, ProposedTransfer, RawRow, ValidationOutcome, validateRows } from './validate';
 
@@ -58,6 +58,19 @@ export const writeLogs = async (m: EntityManager, rows: LogRow[], batchId: strin
   })));
 };
 
+/**
+ * The transfer's reference was made by the upload from its Priority (created log marker) and never typed over on the
+ * form: only then does a Priority change re-make it (2026-12-10). A typed PO Number or an Open Sale draft never is.
+ */
+const isPriorityRef = async (m: EntityManager, uid: string): Promise<boolean> => {
+  const [row] = await m.query<{ ok: unknown }[]>(
+    `SELECT EXISTS (SELECT 1 FROM ${TABLES.SHIPMENT_LOGS} c WHERE c.shipment_uid = ? AND c.action = ? AND c.remark LIKE ?)
+        AND NOT EXISTS (SELECT 1 FROM ${TABLES.SHIPMENT_LOGS} t WHERE t.shipment_uid = ? AND t.action = ? AND t.field_name = 'poNumber' AND t.remark = ?) ok`,
+    [uid, SHIPMENT_LOG_ACTION.CREATED, `%${REF_BY_PRIORITY_REMARK}%`, uid, SHIPMENT_LOG_ACTION.FIELD_CHANGED, 'reference ID typed on the form'],
+  );
+  return Number(row?.ok) === 1;
+};
+
 export interface CreatedTransfer { uid: string; transferCode: string; reference: string; group: string | null; rows: number[] }
 
 /** Inserts valid proposed transfers as drafts, in order (serials follow that order). Runs in the caller's transaction. */
@@ -74,10 +87,16 @@ export const insertTransfers = async (
   const headers = m.getRepository(MasterPurchaseOrder);
   const details = m.getRepository(DetailsPurchaseOrder);
   for (const t of transfers) if (t.poNumber) refs.note(t.poDate as string, t.poNumber);
+  // a generated tagged reference never repeats a PO number of this batch or an existing one (2026-12-10)
+  const avoid = new Set(transfers.filter((t) => t.poNumber).map((t) => (t.poNumber as string).trim().toLowerCase()));
   for (const [i, t] of transfers.entries()) {
     if (!t.valid) throw new Error(`insertTransfers: transfer ${t.key} is not valid`);
     // the sheet's PO Number (2026-11-17), else a generated reference ID
-    const reference = t.poNumber ?? d2cReferenceId(t.prefix as string, t.poDate as string, t.type as string, await refs.take(t.poDate as string));
+    const day = t.poDate as string;
+    const prefix = t.prefix as string;
+    const reference = t.poNumber ?? (t.refTag != null
+      ? await refs.nextTaggedRef(prefix, day, t.refTag, avoid)
+      : d2cReferenceId(prefix, day, t.type as string, await refs.take(day, prefix)));
     const res = await headers.insert({
       poNumber: reference,
       channel: t.channel,
@@ -114,7 +133,7 @@ export const insertTransfers = async (
       qty: l.qty, gmv: l.gmv, poValue: l.poValue, updatedQty: l.qty, updatedGmv: l.gmv, updatedPoValue: l.poValue,
       dispatchedQty: 0, allocatedQty: 0, poNumber: reference, createdAt: now, updatedAt: now,
     })));
-    await writeLogs(m, [{ uid, action: SHIPMENT_LOG_ACTION.CREATED, newValue: reference, remark: createdRemark(codes[i], t.group) }], o.batchId, o.userId, o.source);
+    await writeLogs(m, [{ uid, action: SHIPMENT_LOG_ACTION.CREATED, newValue: reference, remark: createdRemark(codes[i], t.group, !t.poNumber && !!t.refByPriority) }], o.batchId, o.userId, o.source);
     out.push({ uid, transferCode: codes[i], reference, group: t.group, rows: t.rows });
   }
   await refs.save();
@@ -300,7 +319,15 @@ export const editDraft = async (rawId: string, body: unknown, by: Actor) => {
     // a PO number from the sheet stays; a generated one is taken again when what it is built from changes
     const [old] = await m.query<{ prefix: string | null }[]>(`SELECT transfer_po_prefix prefix FROM ${TABLES.DETAILS_CHANNELS} WHERE id = ?`, [po.locationId]);
     const generated = isGeneratedReference(reference, old?.prefix?.trim() || null, po.poDate, po.transferType);
-    const retake = generated && (String(po.locationId) !== String(t.locationId) || po.poDate !== t.poDate || po.transferType !== t.type);
+    // an Open Sale reference keeps its tag; the type is not part of it (2026-12-09)
+    const openSaleTag = openSaleTagOf(reference, old?.prefix?.trim() || null, po.poDate);
+    // an uploaded reference made from the Priority (2026-12-10): a new Priority re-makes it with its 2 letters
+    const byPriority = openSaleTag !== null && openSaleTag === d2cPriorityRefTag(po.transferPriority) && await isPriorityRef(m, uid);
+    const tag = byPriority ? d2cPriorityRefTag(t.priority) : openSaleTag;
+    const moved = String(po.locationId) !== String(t.locationId) || po.poDate !== t.poDate;
+    const priorityOnly = byPriority && tag !== openSaleTag && !moved;
+    const retake = (generated && (moved || po.transferType !== t.type))
+      || (openSaleTag !== null && (moved || (byPriority && tag !== openSaleTag)));
     if (t.poNumber && t.poNumber !== reference) {
       // typed on the form (2026-12-01): it wins; a typed one shaped like a generated reference moves that day's serial on
       const refs = await RefSerials.open(m, await readSettings(m), today);
@@ -311,10 +338,15 @@ export const editDraft = async (rawId: string, body: unknown, by: Actor) => {
       reference = t.poNumber;
     } else if (retake) {
       const refs = await RefSerials.open(m, await readSettings(m), today);
-      reference = d2cReferenceId(t.prefix as string, t.poDate as string, t.type as string, await refs.take(t.poDate as string));
+      reference = tag !== null
+        ? await refs.nextTaggedRef(t.prefix as string, t.poDate as string, tag)
+        : d2cReferenceId(t.prefix as string, t.poDate as string, t.type as string, await refs.take(t.poDate as string, t.prefix));
       await refs.save();
       header.poNumber = reference;
-      logs.push({ uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, field: 'poNumber', oldValue: po.poNumber, newValue: reference, remark: 'reference re-taken (location, PO date or type changed); the old one is not reused' });
+      logs.push({
+        uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, field: 'poNumber', oldValue: po.poNumber, newValue: reference,
+        remark: priorityOnly ? 'reference re-made (priority changed); the old one is not reused' : 'reference re-taken (location, PO date or type changed); the old one is not reused',
+      });
     }
 
     // lines by SKU
@@ -385,16 +417,28 @@ export const cancelDraft = async (rawId: string, body: unknown, by: Actor) => {
     const blocked = draftBlock(po);
     if (blocked) throw appError(ERROR_CODES.D2C_NOT_EDITABLE, po.transferCode as string, blocked);
     await assertTestTransfer(m, await readSettings(m), po);
-    const now = nowSeconds();
-    await m.getRepository(MasterPurchaseOrder).update({ uid }, {
-      transferStage: D2C_STAGE.CANCELLED, transferStageAt: now, ...statusTextsOf(D2C_STAGE.CANCELLED), updatedAt: now,
-    });
-    // nothing will ship: the whole requested qty is cancelled (cancelled = qty - updatedQty)
-    await m.getRepository(DetailsPurchaseOrder).update({ shipmentOrderId: uid }, { updatedQty: 0, updatedGmv: 0, updatedPoValue: 0, updatedAt: now });
-    await writeLogs(m, [{ uid, action: SHIPMENT_LOG_ACTION.CANCELLED, field: 'transferStage', oldValue: po.transferStage, newValue: D2C_STAGE.CANCELLED, remark: reason }], randomUUID(), by.id);
+    await cancelDraftLocked(m, po, { reason, batchId: randomUUID(), userId: by.id, source: SHIPMENT_LOG_SOURCE.SCREEN });
   });
   void flushChanges();
   return { uid, stage: D2C_STAGE.CANCELLED };
+};
+
+/**
+ * Cancels a draft whose header row the caller holds locked (FOR UPDATE) in its transaction; the caller checked it is
+ * still a draft. Used by the Cancel button and by the Open Sale mail (2026-12-09, userId null, source system).
+ */
+export const cancelDraftLocked = async (
+  m: EntityManager, po: Pick<MasterPurchaseOrder, 'uid' | 'transferStage'>,
+  o: { reason: string | null; batchId: string; userId: number | null; source: ShipmentLogSource },
+): Promise<void> => {
+  const uid = String(po.uid);
+  const now = nowSeconds();
+  await m.getRepository(MasterPurchaseOrder).update({ uid }, {
+    transferStage: D2C_STAGE.CANCELLED, transferStageAt: now, ...statusTextsOf(D2C_STAGE.CANCELLED), updatedAt: now,
+  });
+  // nothing will ship: the whole requested qty is cancelled (cancelled = qty - updatedQty)
+  await m.getRepository(DetailsPurchaseOrder).update({ shipmentOrderId: uid }, { updatedQty: 0, updatedGmv: 0, updatedPoValue: 0, updatedAt: now });
+  await writeLogs(m, [{ uid, action: SHIPMENT_LOG_ACTION.CANCELLED, field: 'transferStage', oldValue: po.transferStage, newValue: D2C_STAGE.CANCELLED, remark: o.reason }], o.batchId, o.userId, o.source);
 };
 
 /** POST /d2c-transfers/:id/expiry { date, remark? }: the PO expiry date, until the transfer is closed / cancelled. */
