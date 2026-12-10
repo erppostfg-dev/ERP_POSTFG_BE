@@ -97,11 +97,10 @@ export const groupsOf = (lines: OpenSaleLine[], facts: MailFacts): DraftGroup[] 
     const key = groupKeyOf(l.sender, l.location, l.remark);
     let g = out.get(key);
     if (!g) {
-      const urgent = remarkKeyOf(l.remark) === OPEN_SALE_MAIL.URGENT_REMARK;
       g = {
         key, lane: laneOf(l.sender, l.location), group: groupNameOf(facts.upTo, l.sender, l.location, l.remark), sender: l.sender.trim(),
         location: l.location.trim(), remark: l.remark.trim(), tag: d2cOpenSaleRefTag(l.remark.trim()),
-        priority: urgent ? OPEN_SALE_MAIL.PRIORITY_URGENT : OPEN_SALE_MAIL.PRIORITY_NORMAL, lines: [],
+        priority: OPEN_SALE_MAIL.PRIORITY, lines: [],
       };
       out.set(key, g);
     }

@@ -111,11 +111,11 @@ describe('sheet', () => {
 });
 
 describe('one draft per From + To + Remark', () => {
-  it('two remarks on one lane are two drafts with their own priority and tag', () => {
+  it('two remarks on one lane are two drafts with their own tag; all P0 (2026-12-10)', () => {
     const g = groupsOf([line(), line({ sku: 'MCAFF_B', remark: 'lowAgeSKU' }, 3), line({ remark: 'opensalesuperurgent ' }, 4)], facts);
     expect(g.map((x) => [x.group, x.priority, x.tag, x.lines.length])).toEqual([
       ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #opensalesuperurgent', 'P0', 'Op', 2],
-      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #lowagesku', 'P1', 'lo', 1],
+      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #lowagesku', 'P0', 'lo', 1],
     ]);
   });
 
