@@ -139,6 +139,7 @@ export const QC_STEP = {
   READING_MAILS: 'reading GRN mails',
   READING_PEPIMS: 'fetching pepims',
   FETCHING_PORTALS: 'fetching portal files',
+  READING_UNIWARE: 'fetching Uniware exports',
 } as const;
 
 // ---- portal robots (R2, 2026-12-03; plan ~/.claude/plans/qc-r2-robots-plan-v2.md) ------------------------------------

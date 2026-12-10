@@ -39,9 +39,25 @@ import type { QcChannelRow } from './summary';
  *                       Status
  */
 
+/** Which copy of an input a QC build used (result.inputsUsed; the workbook's Files_Used sheet). */
+export interface QcInputUsed {
+  name: string;
+  /**
+   * date = the day's own copy, earlier = an earlier day's, history = GRN history, pepims = read from PEPIMS now,
+   * uniware = exported from Uniware now (2026-12-10), missing
+   */
+  from: 'date' | 'earlier' | 'history' | 'pepims' | 'uniware' | 'missing';
+  day: string | null;
+  at: string | null;
+}
+
 export interface QcSettings extends IntransitSettings {
   /** Delivered more than this many days ago with no GRN = received (default QC_DELIVERED_DAYS). */
   deliveredDays?: number;
+  /** The copies the build's files are (qc/build.ts): the workbook's Files_Used sheet. */
+  filesUsed?: QcInputUsed[];
+  /** Files a build for today could not have fresh (qc/build.ts staleNotes): on the Summary. */
+  staleNotes?: string[];
 }
 
 /** Inputs a QC build cannot do without. */

@@ -3,6 +3,7 @@ import { ERROR_CODES, INTRANSIT_RUN_STATUS, QC_STATUS_ORDER } from '../../../con
 import { appError } from '../../../utils/AppError';
 import { getRun } from '../runs.service';
 import { CELL, esc, HEADER_BG, inr, P_STYLE, type WhSummaryMail } from '../wh-summary-mail';
+import type { QcInputUsed } from './pipeline';
 import type { QcChannelRow } from './summary';
 
 /*
@@ -18,7 +19,11 @@ const values = (r: QcChannelRow): number[] => [r.sohUnits, ...QC_STATUS_ORDER.ma
 /** The B2B page (the report opens on its newest build). */
 export const qcPageLink = (): string => `${env.auth.redirectUrl.replace(/\/+$/, '')}/planning/intransit-stock?report=b2b`;
 
-export const qcSummaryMail = (rows: QcChannelRow[], asOf: string, runId: string, link: string): WhSummaryMail => {
+/** The files of a build that were not that day's own fresh copy (an earlier copy, or none): a line in the mail. */
+export const notFreshFiles = (used: readonly QcInputUsed[] | undefined): string[] =>
+  (used ?? []).filter((u) => u.from === 'earlier' || u.from === 'missing').map((u) => (u.from === 'missing' ? `${u.name} (none)` : `${u.name} (copy of ${u.day ?? 'an earlier day'})`));
+
+export const qcSummaryMail = (rows: QcChannelRow[], asOf: string, runId: string, link: string, oldFiles: string[] = []): WhSummaryMail => {
   const total = rows.reduce((t, r) => values(r).map((v, i) => t[i] + v), new Array<number>(HEAD.length - 1).fill(0));
   const th = HEAD.map((h) => `<th style="${CELL}background:${HEADER_BG};text-align:left;font-weight:normal;">${esc(h)}</th>`).join('');
   const tr = (label: string, v: number[], extra = '') => `<tr><td style="${CELL}${extra}text-align:left;">${esc(label)}</td>${
@@ -28,6 +33,7 @@ export const qcSummaryMail = (rows: QcChannelRow[], asOf: string, runId: string,
     + `<p style="${P_STYLE}">B2B / quick-commerce stock as of ${esc(asOf)} (stock on hand + in transit + open PO; report #${esc(runId)}):</p>`
     + `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table>`
     + `<p style="${P_STYLE}">Open PO: what Uniware still has to allocate or cannot fulfil on POs in Working, Working Hold or Manual Check; counted in Total Units, GMV and COGS.</p>`
+    + (oldFiles.length ? `<p style="${P_STYLE}color:#9c5700;">Not the day's fresh copy: ${esc(oldFiles.join(', '))}.</p>` : '')
     + `<p style="${P_STYLE}">See the details on the B2B page: <a href="${esc(link)}">open the B2B report</a> (sign in to POST FG).</p>`
     + `</body></html>`;
   const w = Math.max(...rows.map((r) => r.channel.length), 5);
@@ -40,6 +46,7 @@ export const qcSummaryMail = (rows: QcChannelRow[], asOf: string, runId: string,
     line('Total', total),
     '',
     'Open PO: what Uniware still has to allocate or cannot fulfil on POs in Working, Working Hold or Manual Check; counted in Total Units, GMV and COGS.',
+    ...(oldFiles.length ? [`Not the day's fresh copy: ${oldFiles.join(', ')}.`] : []),
     `See the details on the B2B page: ${link} (sign in to POST FG).`,
   ].join('\n');
   return { subject: `B2B stock - ${asOf}`, html, text };
@@ -49,7 +56,7 @@ export const qcSummaryMail = (rows: QcChannelRow[], asOf: string, runId: string,
 export const qcRunMail = async (id: string): Promise<WhSummaryMail> => {
   const run = await getRun(id);
   if (run.status !== INTRANSIT_RUN_STATUS.SUCCEEDED) throw appError(ERROR_CODES.INTRANSIT_RUN_NOT_DONE, id, run.status);
-  const rows = ((run.result ?? {}) as { channels?: QcChannelRow[] }).channels;
+  const { channels: rows, inputsUsed } = (run.result ?? {}) as { channels?: QcChannelRow[]; inputsUsed?: QcInputUsed[] };
   if (!rows?.length || !rows.every((r) => r.statusUnits)) throw appError(ERROR_CODES.INTRANSIT_FILE_NOT_FOUND, `B2B table of run ${id} (built before the Open PO change: build again)`);
-  return qcSummaryMail(rows, run.asOf ?? '', id, qcPageLink());
+  return qcSummaryMail(rows, run.asOf ?? '', id, qcPageLink(), notFreshFiles(inputsUsed));
 };

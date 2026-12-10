@@ -4,6 +4,7 @@ import { QC_CHANNELS, QC_STATUS_ORDER } from '../../../constants';
 import { Context } from '../context';
 import { Cell, Frame } from '../frame';
 import { ColKind, XCell, xlsxBytes, XSheet } from '../xlsx-lite';
+import type { QcInputUsed, QcSettings } from './pipeline';
 
 /*
  * The QC report's workbook (2026-12-02): values only (xlsx-lite, no template), the D2C report's sheet names in its
@@ -52,6 +53,7 @@ export const frameSheet = (name: string, df: Frame): XSheet => {
 
 const summarySheet = (ctx: Context, days: number): XSheet => {
   const rows = ctx.qcSummary ?? [];
+  const stale = (ctx.settings as QcSettings).staleNotes ?? [];
   const src = (f: string | null) => f ?? 'none';
   const nums = (r: (typeof rows)[number]): number[] => [
     r.sohUnits, ...QC_STATUS_ORDER.map((s) => r.statusUnits[s]), r.intransitUnits, r.openPoUnits, r.units, r.gmv, r.cogs,
@@ -80,6 +82,7 @@ const summarySheet = (ctx: Context, days: number): XSheet => {
     ['Then Final SKU Mapping, Split1, Split2 and Sheet35(2) for MRP / COGS, Entity by facility, as D2C. GMV / COGS: rows with Consider? = Yes only.'],
     ['Purplle and BigBasket have no stock-on-hand source (in transit only).'],
     [],
+    ...(stale.length ? [['Files not had fresh at the time of the build (sheet Files_Used lists every file and its copy):'], ...stale.map((w) => [`  ${w}`]), []] : []),
     ...(ctx.warnings.length ? [['Warnings:'], ...ctx.warnings.map((w) => [`  ${w}`])] : []),
   ];
   return {
@@ -96,10 +99,27 @@ const summarySheet = (ctx: Context, days: number): XSheet => {
   };
 };
 
+const USED_TEXT: Record<QcInputUsed['from'], string> = {
+  uniware: 'exported from Uniware now', pepims: 'read from PEPIMS now', date: "the day's copy", history: 'GRN history (mails + uploads + robots)',
+  earlier: 'an EARLIER copy (today\'s not available)', missing: 'NONE - left out',
+};
+
+/** Files_Used (user, 2026-12-10): every input file of the build and which copy it was. */
+export const filesUsedSheet = (used: readonly QcInputUsed[]): XSheet => ({
+  name: 'Files_Used',
+  columns: [{ header: 'File', width: 32 }, { header: 'Copy used', width: 40 }, { header: 'Of day', width: 12 }, { header: 'Saved / read at (UTC)', width: 24 }],
+  rows: used.map((u) => [u.name, USED_TEXT[u.from], u.day ?? '', u.at ?? '']),
+});
+
 /** Write the workbook; returns the row count per sheet. */
 export const writeQcReport = async (ctx: Context, file: string, days: number): Promise<Record<string, number>> => {
   const sheets: XSheet[] = [summarySheet(ctx, days)];
   const counts: Record<string, number> = { Summary: (ctx.qcSummary ?? []).length };
+  const used = (ctx.settings as QcSettings).filesUsed;
+  if (used?.length) {
+    sheets.push(filesUsedSheet(used));
+    counts.Files_Used = used.length;
+  }
   for (const [name, frame] of QC_SHEETS) {
     if (!ctx.frames.has(frame)) continue;
     const df = ctx.get(frame);
