@@ -1,4 +1,6 @@
-import { QC_CHANNELS, QC_CODE_MAP_FILE, QC_CODE_SOURCE, QC_NO_STATUS, QC_OPEN_PO, QC_STATUS_ORDER, type QcChannel } from '../../../constants';
+import {
+  QC_CHANNELS, QC_CODE_MAP_FILE, QC_CODE_SOURCE, QC_NO_STATUS, QC_OPEN_PO, QC_STATUS_ORDER, QC_STOCK, QC_STOCK_TYPE_OF, type QcChannel,
+} from '../../../constants';
 import { Context, fmtInt } from '../context';
 import { Col, Frame, pyStr, roundHalfEven, stripText as s, sum, toNum, toNumeric } from '../frame';
 import { cleanCols } from '../io';
@@ -17,16 +19,35 @@ export const aggregateQc = (df: Frame): Frame => {
   return out.set('Final Units', out.get('Final Units').map((v) => roundHalfEven(v as number))).set(OPEN, out.get(OPEN).map((v) => roundHalfEven(v as number)));
 };
 
-/** Stock Type of an in-transit line: its Final Status (one of QC_STATUS_ORDER); anything else -> QC_NO_STATUS, counted. */
+/**
+ * Stock Type of an in-transit line: its Final Status (one of QC_STATUS_ORDER) by QC_STOCK_TYPE_OF (Intransit ->
+ * Dispatched, 2026-12-11); anything else -> QC_NO_STATUS, counted.
+ */
 export const stockTypeOf = (status: readonly string[]): { types: string[]; odd: number } => {
   let odd = 0;
   const types = status.map((v) => {
     const hit = QC_STATUS_ORDER.find((st) => st.toLowerCase() === v.trim().toLowerCase());
-    if (hit) return hit;
+    if (hit) return QC_STOCK_TYPE_OF[hit];
     odd++;
-    return QC_NO_STATUS;
+    return QC_STOCK_TYPE_OF[QC_NO_STATUS];
   });
   return { types, odd };
+};
+
+/**
+ * Where a line's Open PO Qty is counted (user, 2026-12-11), the status row keeping its Open PO Qty as a memo:
+ *   - a Manual Check line: in its own units (Manual Check = all the units of POs whose stage is not known);
+ *   - any other line: a row of its own with Stock Type 'Unallocated (Uniware)', units = the open qty, Open PO Qty 0.
+ */
+export const withUnallocatedRows = (it: Frame): Frame => {
+  if (!it.has(OPEN) || it.empty) return it;
+  const open = toNum(it.get(OPEN));
+  const manual = s(it.get('Stock Type')).map((t) => t === QC_STOCK_TYPE_OF[QC_NO_STATUS]);
+  const units = toNum(it.get('Final Units'));
+  const out = it.set('Final Units', units.map((u, i) => (manual[i] ? u + open[i] : u)));
+  const un = it.filter(open.map((v, i) => v > 0 && !manual[i]));
+  if (un.empty) return out;
+  return Frame.concat([out, un.set('Stock Type', QC_STOCK.UNALLOCATED).set('Final Units', un.get(OPEN)).set(OPEN, 0)]);
 };
 
 /*
@@ -233,16 +254,17 @@ export const run = async (ctx: Context, has: (name: string) => boolean): Promise
   const [itLoc, itLocMissing] = locate(s(combIt.get('Channel')) as Col, it.get('Fulfilment Centre'));
   it = it.set('Final Location', itLoc);
   flag(it, itLocMissing, 'Final Location Not Found (used Fulfilment Centre)');
-  it = canonicalise(it);
+  it = withUnallocatedRows(canonicalise(it));
 
   const combined = aggregateQc(canonicalise(Frame.concat([cur.set(OPEN, 0), aggregateQc(it)])));
   ctx.set('df_combined_soh', combined);
   ctx.log(`SOH + in-transit (QC): ${fmtInt(combined.length)} rows, ${fmtInt(sum(combined.get('Final Units')))} units, open PO ${fmtInt(sum(combined.get(OPEN)))}`);
 
-  // Total Units here stays stock + in transit; the open PO units beside it (user, 2026-12-10)
+  // Total Units here stays stock + in transit (the Unallocated rows left out); the open PO units beside it (user, 2026-12-10)
   const dims = ['Channel Name', 'Channel type', 'Final Location'];
   let master = combined.select(dims).dropDuplicates().sortValues(dims);
-  const units = combined.groupBy(dims, false).map((g) => sum(g.rows.map((i) => combined.get('Final Units')[i])));
+  const stockType = s(combined.get('Stock Type'));
+  const units = combined.groupBy(dims, false).map((g) => sum(g.rows.map((i) => (stockType[i] === QC_STOCK.UNALLOCATED ? 0 : combined.get('Final Units')[i]))));
   const open = combined.groupBy(dims, false).map((g) => sum(g.rows.map((i) => combined.get(OPEN)[i])));
   const keys = master.keys(dims);
   master = master.set('Total Units', keys.map((k) => Math.trunc(units.get(k) ?? 0))).set(OPEN, keys.map((k) => Math.trunc(open.get(k) ?? 0)));

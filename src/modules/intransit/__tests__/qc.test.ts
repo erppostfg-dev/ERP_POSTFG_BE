@@ -6,8 +6,9 @@ import { QC_CHANNELS, QC_CODE_SOURCE } from '../../../constants';
 import { Context } from '../context';
 import { Frame } from '../frame';
 import { grnTableOf } from '../qc/grn';
-import { codeResolver, qcChannelOf, sohRowsOf } from '../qc/inventory';
-import { channelSummary } from '../qc/summary';
+import { dispatchedNamed } from '../qc/excel';
+import { codeResolver, qcChannelOf, sohRowsOf, withUnallocatedRows } from '../qc/inventory';
+import { channelSummary, flowUnits, manualCheckPos, totalIntransit } from '../qc/summary';
 import { runShipments } from '../stages/shipments';
 
 /*
@@ -103,14 +104,51 @@ describe('channelSummary: Consider? = Yes rows of Sheet35(2), per channel', () =
     expect(rows.find((r) => r.channel === 'Nykaa')).toMatchObject({ sohUnits: 3, gmv: 0, unpricedUnits: 3 });
   });
 
-  it('in transit per status, Open PO apart, both in Total / GMV / COGS (2026-12-10)', () => {
+  it('units per Stock Type in the flow; Unallocated rows counted, the Open PO Qty memo never added (2026-12-11)', () => {
     const s35 = Frame.fromRows(['Channel type', 'Stock Type', 'Consider?', 'Final Units', 'Open PO Qty', 'MRP', 'COGS (With TAX)'], [
       ['Zepto', 'SOH', 'Yes', 10, 0, 100, 20], ['Zepto', 'Working', 'Yes', 4, 6, 100, 20], ['Zepto', 'RTS', 'Yes', 3, 0, 100, 20],
-      ['Zepto', 'Working Hold', 'Yes', 0, 2, 100, 20], ['Zepto', 'Working', 'No', 50, 50, 100, 20], ['Zepto', 'Odd', 'Yes', 1, 0, 100, 20],
+      ['Zepto', 'Working Hold', 'Yes', 0, 2, 100, 20], ['Zepto', 'Unallocated (Uniware)', 'Yes', 8, 0, 100, 20],
+      ['Zepto', 'Dispatched', 'Yes', 7, 0, 100, 20], ['Zepto', 'Working', 'No', 50, 50, 100, 20], ['Zepto', 'Odd', 'Yes', 1, 0, 100, 20],
     ]);
-    const z = channelSummary(s35)[0];
-    expect(z.statusUnits).toEqual({ Working: 4, 'Working Hold': 0, RTS: 3, Intransit: 0, 'Manual Check': 1 });
-    expect(z).toMatchObject({ sohUnits: 10, intransitUnits: 8, openPoUnits: 8, units: 26, gmv: 2600, cogs: 520 });
+    const z = channelSummary(s35, new Map([['Zepto', 2]]))[0];
+    expect(z.statusUnits).toEqual({ 'Unallocated (Uniware)': 8, Working: 4, 'Working Hold': 0, RTS: 3, Dispatched: 7, 'Manual Check': 1 });
+    expect(z).toMatchObject({
+      sohUnits: 10, intransitUnits: 15, totalIntransitUnits: 14, openPoUnits: 8, manualCheckPos: 2, units: 33, gmv: 3300, cogs: 660, layout: 2,
+    });
+  });
+
+  it('flowUnits reads a build of 2026-12-10 (Intransit -> Dispatched, Open PO -> Unallocated)', () => {
+    const old = { channel: 'Zepto', sohUnits: 1, intransitUnits: 9, statusUnits: { Working: 4, 'Working Hold': 0, RTS: 0, Intransit: 5, 'Manual Check': 0 },
+      openPoUnits: 3, units: 13, gmv: 0, cogs: 0, cogsSplit: 0, unpricedUnits: 0 };
+    expect(flowUnits(old)).toEqual({ 'Unallocated (Uniware)': 3, Working: 4, 'Working Hold': 0, RTS: 0, Dispatched: 5, 'Manual Check': 0 });
+    expect(totalIntransit(flowUnits(old))).toBe(9);
+  });
+
+  it('Manual Check POs: distinct POs per channel', () => {
+    const comb = Frame.fromRows(['Channel', 'PO Number', 'Final Status'], [
+      ['Zepto', 'P1', 'Manual Check'], ['Zepto', 'P1', 'Manual Check'], ['Zepto', 'P2', 'Manual Check'], ['Zepto', 'P3', 'Working'], ['Scootsy Logistics', 'I1', 'Manual Check'],
+    ]);
+    expect([...manualCheckPos(comb)]).toEqual([['Zepto', 2], ['Instamart', 1]]);
+  });
+});
+
+describe('Unallocated (Uniware) rows and the Dispatched name (2026-12-11)', () => {
+  it('a line with Open PO Qty gets a row of its own; the status row keeps the memo', () => {
+    const it0 = Frame.fromRows(['SKU Code', 'Stock Type', 'Final Units', 'Open PO Qty'], [['A', 'Working', 4, 6], ['B', 'Dispatched', 5, 0]]);
+    const out = withUnallocatedRows(it0);
+    expect(out.length).toBe(3);
+    expect([out.get('Stock Type')[2], out.get('Final Units')[2], out.get('Open PO Qty')[2]]).toEqual(['Unallocated (Uniware)', 6, 0]);
+    expect(out.get('Open PO Qty')[0]).toBe(6);
+  });
+  it('a Manual Check line counts its open qty in its own units, with no Unallocated row', () => {
+    const out = withUnallocatedRows(Frame.fromRows(['SKU Code', 'Stock Type', 'Final Units', 'Open PO Qty'], [['A', 'Manual Check', 1, 9], ['B', 'Working Hold', 0, 2]]));
+    expect(out.get('Stock Type')).toEqual(['Manual Check', 'Working Hold', 'Unallocated (Uniware)']);
+    expect(out.get('Final Units')).toEqual([10, 0, 2]);
+    expect(out.get('Open PO Qty')).toEqual([9, 2, 0]);
+  });
+  it('the workbook names the Final Status Intransit Dispatched', () => {
+    const df = dispatchedNamed(Frame.fromRows(['Final Status'], [['Intransit'], ['GRN Done'], ['Working']]));
+    expect(df.get('Final Status')).toEqual(['Dispatched', 'GRN Done', 'Working']);
   });
 });
 
