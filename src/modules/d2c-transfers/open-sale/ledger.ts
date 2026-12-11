@@ -57,12 +57,16 @@ export const saveRecord = (r: OpenSaleRecord) => AppDataSource.query(
   [D2C_STATE_KEY.OPEN_SALE_MAIL, JSON.stringify(r)],
 );
 
+/** Entries a newer look at the same mail replaces: a failure, and a dry run (only a preview; user, 2026-12-11). */
+const REPLACED_BY_A_NEWER_LOOK: readonly OpenSaleStatus[] = [OPEN_SALE_STATUS.FAILED, OPEN_SALE_STATUS.DRY_RUN];
+
 /**
- * The record with one more entry (newest first, sizes kept). A failed mail is not "seen", so it is tried again; nor is a
- * mail looked at by a dry run someone asked for (the real run must still use it).
+ * The record with one more entry (newest first, sizes kept). An earlier failed or dry-run entry of the same mail is
+ * dropped, so the page shows the latest result only. A failed mail is not "seen", so it is tried again; nor is a mail
+ * looked at by a dry run someone asked for (the real run must still use it).
  */
 export const withEntry = (r: OpenSaleRecord, e: OpenSaleEntry, markSeen = true): OpenSaleRecord => {
-  const mails = [e, ...r.mails.filter((m) => !(m.gmailId === e.gmailId && m.status === OPEN_SALE_STATUS.FAILED))].slice(0, OPEN_SALE_MAIL.KEEP_MAILS);
+  const mails = [e, ...r.mails.filter((m) => !(m.gmailId === e.gmailId && REPLACED_BY_A_NEWER_LOOK.includes(m.status)))].slice(0, OPEN_SALE_MAIL.KEEP_MAILS);
   const seen = !markSeen || e.status === OPEN_SALE_STATUS.FAILED ? r.seen : [...r.seen.filter((id) => id !== e.gmailId), e.gmailId].slice(-OPEN_SALE_MAIL.KEEP_SEEN);
   return { ...r, mails, seen };
 };

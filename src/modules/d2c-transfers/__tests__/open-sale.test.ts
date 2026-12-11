@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { PROD_DATABASE } from '../../../config/env';
 import { D2C_DEFAULT_SETTINGS } from '../../../constants';
-import { OPEN_SALE_KEPT } from '../../../constants/d2c-open-sale';
+import { OPEN_SALE_KEPT, OPEN_SALE_MODE, OPEN_SALE_STATUS } from '../../../constants/d2c-open-sale';
 import { liveModeOf } from '../auto-mode';
 import { EarlierDraft, pickReplacements, splitLines, withoutOpen } from '../open-sale/apply.service';
+import { EMPTY_RECORD, entryOf, withEntry } from '../open-sale/ledger';
 import { OpenSaleLine, parseRows, pickSheet } from '../open-sale/parse';
 import { groupKeyOfName, groupNameOf, groupsOf, remarksOf, rowsOf } from '../open-sale/rows';
 import { authRefusal, fromAddress, gmailAuth, isTrusted, upToOf } from '../open-sale/trust';
@@ -178,5 +179,19 @@ describe('what replaces what', () => {
     const r = pickReplacements(earlier, new Set(['E']), new Set(['k1']), new Set(['k3']));
     expect(r.cancel.map((x) => x.code)).toEqual(['A', 'B']);
     expect(r.kept.map((x) => [x.code, x.why])).toEqual([['C', OPEN_SALE_KEPT.LANE_FAILED], ['D', OPEN_SALE_KEPT.SO_TRIED], ['E', OPEN_SALE_KEPT.EDITED]]);
+  });
+});
+
+describe('record: a newer look at a mail replaces its dry runs and failures (2026-12-11)', () => {
+  const e = (id: string, status: (typeof OPEN_SALE_STATUS)[keyof typeof OPEN_SALE_STATUS], at: string) =>
+    ({ ...entryOf({ gmailId: id, receivedAt: '2026-12-10T05:00:00Z', from: 'x', upTo: null, mode: OPEN_SALE_MODE.DRY_RUN, modeReason: null }), status, at });
+  it('keeps applied entries and other mails, drops the same mail dry run or failure', () => {
+    let r = withEntry(EMPTY_RECORD, e('A', OPEN_SALE_STATUS.APPLIED, '1'));
+    r = withEntry(r, e('B', OPEN_SALE_STATUS.DRY_RUN, '2'), false);
+    r = withEntry(r, e('B', OPEN_SALE_STATUS.FAILED, '3'), false);
+    r = withEntry(r, e('B', OPEN_SALE_STATUS.DRY_RUN, '4'), false);
+    expect(r.mails.map((m) => [m.gmailId, m.status, m.at])).toEqual([['B', 'dry_run', '4'], ['A', 'applied', '1']]);
+    r = withEntry(r, e('A', OPEN_SALE_STATUS.DRY_RUN, '5'), false);
+    expect(r.mails.map((m) => [m.gmailId, m.at])).toEqual([['A', '5'], ['B', '4'], ['A', '1']]);
   });
 });
