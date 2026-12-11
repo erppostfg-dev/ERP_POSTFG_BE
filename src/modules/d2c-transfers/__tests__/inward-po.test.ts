@@ -197,7 +197,7 @@ describe('real PO / GRN answers', () => {
   it('PO details: code, status, vendor, custom fields, items', () => {
     const po = poDetailOf(fixture('po-details.json'));
     expect(po).toEqual({
-      code: 'MGGN1/2627/API/0051', status: 'COMPLETE', vendorCode: 'Mcaff_Gurgaon3_',
+      code: 'MGGN1/2627/API/0051', status: 'COMPLETE', vendorCode: 'Mcaff_Gurgaon3_', type: 'MANUAL', created: new Date(1792577718000).toISOString(),
       fields: { ReferenceNo: '20270902460', ReferenceOrder: 'GGN_WAREHOUSE|21Oct2026|Int15' },
       items: [{ sku: SKU, qty: 170, pending: 0, rejected: 0, received: 170 }],
     });

@@ -16,6 +16,7 @@ import { flushChanges } from '../po-overview/po-overview.live';
 import { jsonOf, readSettings } from './settings';
 import { sleep } from '../intransit/sources/http';
 import { AutoInwardCounts, runAutoInward } from './auto-inward';
+import { HandPoCounts, runHandPoStep } from './hand-po-step';
 import { invoiceReceivingOf, reconcileInwardPo } from './inward-po.service';
 import { reconcileSo } from './so.service';
 import { receivingOfLocation, testScopeSql } from './test-mode';
@@ -64,6 +65,8 @@ export interface SyncCounts {
   adopted?: number;
   /** Same-city automatic inward POs at picklist (2026-12-09, auto-inward.ts). */
   autoInward?: AutoInwardCounts;
+  /** Inward POs made by hand in Uniware: index refresh, linked, held (2026-12-11, hand-po-step.ts). */
+  handPo?: HandPoCounts;
 }
 export interface SyncRecord {
   lastStartedAt: string | null; lastEndedAt: string | null; lastOkAt: string | null; lastError: string | null;
@@ -379,6 +382,15 @@ export const runSyncPass = async (o: SyncRunOptions = {}): Promise<{ counts: Syn
         logError(LOG_SOURCE.APP, `${LOG} could not take the typed inward PO of ${uid}`, err);
       }
     }
+    // inward POs made by hand in Uniware (found by Reference ID / invoice no. / SO code): linked before the GRN pick
+    let handHeld = new Set<string>();
+    try {
+      const hand = await runHandPoStep(api, { ids: o.ids, scope });
+      counts.handPo = hand.counts;
+      handHeld = hand.held;
+    } catch (err) {
+      logError(LOG_SOURCE.APP, `${LOG} hand-made inward PO step failed`, err);
+    }
     const grnTodo = await grnCandidates(o, settings.syncMinutes, scope);
     const toReconcile = await reconcileCandidates(o, scope);
     await runGentle(toReconcile, { ...gentle, concurrency: 1 }, async (uid) => {
@@ -409,7 +421,7 @@ export const runSyncPass = async (o: SyncRunOptions = {}): Promise<{ counts: Syn
       counts.grnChanged = 0;
       counts.grnErrors = 0;
       // same-city transfers: inward PO at picklist (2026-12-09), live only on prod with its flags (else counted)
-      const auto = await runAutoInward(settings, { ids: o.ids, scope, api });
+      const auto = await runAutoInward(settings, { ids: o.ids, scope, api, held: handHeld });
       counts.autoInward = auto.counts;
       const inward = auto.throttled ? { throttled: true, notStarted: 0, errors: [] as unknown[] } : await runGentle(await inwardReconcileCandidates(o, scope), { ...gentle, concurrency: 1 }, async (id) => {
         const r = await reconcileInwardPo(id, { api });
