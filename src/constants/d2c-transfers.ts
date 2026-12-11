@@ -80,6 +80,8 @@ export const D2C_STATE_KEY = {
   UNIWARE_WEB_SESSION: 'd2c:uniware-web-session',
   /** Invoice PDF attach runs: per-invoice tries / back-off + the last run (uniware-docs/attach.service.ts). */
   INVOICE_DOCS: 'd2c:invoice-docs',
+  /** Prefix of one row per receiving facility: its inward POs made by hand in Uniware (2026-12-11, hand-po.ts). */
+  HAND_PO_PREFIX: 'd2c:hand-po:',
   /** What the migration inserted (channels, permission rows), for its down(). */
   MIGRATION: 'd2c:migration',
 } as const;
@@ -150,10 +152,6 @@ export const d2cOpenSaleReferenceId = (prefix: string, poDate: string, serial: n
   const [y, mo, d] = ymd(poDate);
   return `${prefix}|${String(d).padStart(2, '0')}${MONTH_SHORT[mo - 1]}${y}|${String(serial).padStart(2, '0')}|${tag}`;
 };
-
-/** The tag of an Open Sale reference: the remark's first two letters as written (spaces and '|' dropped); none -> 'NA'. */
-export const d2cOpenSaleRefTag = (remark: string | null | undefined): string =>
-  (remark ?? '').replace(/[\s|]+/g, '').slice(0, 2) || 'NA';
 
 /**
  * The tag of an uploaded transfer's generated reference (user, 2026-12-10: To|Date|Sno|first 2 letters of Priority):
@@ -397,6 +395,8 @@ export const D2C_ROUTES = {
   OPEN_SALE_MAIL: '/open-sale-mail',
   UNIWARE_SESSION: '/uniware-session',
   INVOICE_DOCS: '/invoice-docs',
+  /** Put PDF now (2026-12-11): { invoiceIds } -> 202 job (GET /jobs/:jobId). */
+  INVOICE_PDFS: '/invoice-pdfs',
   AUTO_REPORT: '/auto-report',
   OPEN_SALE_MAIL_RUN: '/open-sale-mail/run',
   /** Phase 7: inward POs (one per dispatched invoice) + GRN + variance reason. */
@@ -501,6 +501,31 @@ export const D2C_INWARD_PO = {
   AUTO_MAX_PER_RUN: 20,
   /** Remark of the automatic request's log row. */
   AUTO_REMARK: 'auto: same city, picklist',
+  /** Remark of the log row when an inward PO made by hand in Uniware is linked (2026-12-11). */
+  HAND_REMARK: 'made by hand in Uniware, found there and linked (its GRN is followed)',
+} as const;
+
+/**
+ * Inward POs made by hand in Uniware (user, 2026-12-11): before the tool makes an inward PO it looks for one Ops made
+ * by hand at the receiving facility (ReferenceNo / ReferenceOrder = the transfer's Reference ID, invoice number or SO
+ * code). Uniware's PO list takes no filter, so the sync keeps an index per facility (app_state) of the last LOOK_BACK_DAYS.
+ */
+export const D2C_HAND_PO = {
+  /** { } -> purchaseOrderCodes: every PO code of the Facility header's warehouse, oldest first (no filter accepted). */
+  LIST: '/services/rest/v1/purchase/purchaseOrder/getPurchaseOrders',
+  /** How far back the index reads (user, 2026-12-11: 30 days) + slack for out-of-order codes. */
+  LOOK_BACK_DAYS: 30,
+  SLACK_DAYS: 2,
+  /** PO detail reads per sync run (all facilities): the first fill may take a few runs. */
+  MAX_DETAILS_PER_RUN: 300,
+  /** Create reads the POs made since the last sync itself: at most this many, else it waits for the sync. */
+  TAIL_MAX: 40,
+  /** A matched PO's status is read again after this many minutes (it may have been cancelled). */
+  RECHECK_MIN: 120,
+  /** One Create job / automatic run lists a facility's POs once per this many ms. */
+  MEMO_MS: 5 * 60_000,
+  /** Stored POs per facility (newest kept). */
+  KEEP: 3000,
 } as const;
 
 /** Sale order item statuses after which the item can no longer be cancelled from the tool (shipped, or already gone). */
@@ -578,6 +603,8 @@ export const D2C_INVOICE_DOCS = {
   LOCK: 'd2c-invoice-attach',
   /** Invoices per run (oldest inward PO first). */
   MAX_PER_RUN: 20,
+  /** Put PDF now (button, 2026-12-11): invoices per click, one at a time. */
+  MANUAL_MAX: 50,
   /** Uniware's ceiling for one document. */
   MAX_BYTES: 2 * 1024 * 1024,
   /** Back-off after a failed try: 1, 2, 4 ... runs, at most this long; after MAX_TRIES it stops and mails once. */

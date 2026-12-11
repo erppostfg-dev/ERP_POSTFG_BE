@@ -381,6 +381,7 @@ export const ERRORS = {
   // phase 7 (inward POs, GRN, variance reason)
   D2C_INVOICE_NOT_FOUND: define(404, (id: string) => `No invoice ${id} of an internal transfer`),
   D2C_TOO_MANY_INVOICES: define(400, (max: number) => `At most ${max} invoices at a time`),
+  D2C_PDF_OFF: define(409, (why: string) => `Invoice PDFs cannot be put on inward POs on this server: ${why}`),
 
   // PO Overview download (2026-12-07)
   EXPORT_RUNNING: define(409, () => 'Your previous download is still being prepared: wait for it to finish, then download again'),

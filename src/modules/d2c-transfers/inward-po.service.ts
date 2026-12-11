@@ -16,6 +16,7 @@ import { addDays, parseDay, todayIst } from './reference';
 import { readSettings } from './settings';
 import { gateError, isGateCode, routeOf, runPool, uniwareWritesAllowed } from './so.service';
 import { assertTestTransfer, laneText, receivingOfLocation } from './test-mode';
+import { HandDecision, handPoDecisions, HandPo, HandPoLookup, HandTransfer, isWaitingPackage, matchingPos, refKey } from './hand-po';
 import { deriveStage, statusUpdatesOf } from './stage';
 import { inwardCodesAreOurs, joinInwardCodes, stageInvoices, varianceOf } from './sync-plan';
 import { Actor, linesOfTransfer, lockTransfer, LogRow, nowSeconds, writeLogs } from './transfers.service';
@@ -313,7 +314,8 @@ const restage = (po: MasterPurchaseOrder, lines: DetailsPurchaseOrder[], invoice
 
 export interface InwardResult {
   invoiceId: string; uid: string | null; transferCode: string | null; invoiceNo: string | null;
-  outcome: 'created' | 'failed' | 'unknown' | 'skipped'; inwardPoCode: string | null; error: string | null; code?: string;
+  /** linked = an inward PO made by hand in Uniware was found and put on the invoice instead (2026-12-11, hand-po.ts). */
+  outcome: 'created' | 'failed' | 'unknown' | 'skipped' | 'linked'; inwardPoCode: string | null; error: string | null; code?: string;
 }
 
 const resultOfError = (invoiceId: string, err: unknown): InwardResult => {
@@ -322,8 +324,96 @@ const resultOfError = (invoiceId: string, err: unknown): InwardResult => {
 };
 
 interface Reserved { input: InwardPoInput; uid: string; transferCode: string; invoiceNo: string }
+interface Linked { linked: true; uid: string; transferCode: string; invoiceNo: string; code: string }
 
-const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }): Promise<Reserved> => {
+// ---- inward POs made by hand in Uniware (2026-12-11, hand-po.ts) ----------------------------------------------------
+
+const handTransferOf = (po: Pick<MasterPurchaseOrder, 'poNumber' | 'orderNo1'>, invoices: PoInvoice[]): HandTransfer => ({
+  reference: po.poNumber ?? null, soCode: po.orderNo1 ?? null,
+  invoices: invoices.map((i) => ({
+    id: String(i.id), nos: [i.invoiceDisplayCode, i.invoiceCode], packageStatus: i.packageStatus ?? null, inwardPoState: i.inwardPoState ?? null, inwardPoCode: i.inwardPoCode ?? null,
+  })),
+});
+
+/** The decisions of a (locked) transfer: codes already on any invoice are never linked again. */
+const handDecisionsOf = async (m: EntityManager, po: MasterPurchaseOrder, invoices: PoInvoice[], pos: HandPo[]): Promise<Map<string, HandDecision>> => {
+  const t = handTransferOf(po, invoices);
+  const matched = matchingPos(t, pos);
+  if (!matched.length) return new Map();
+  const taken = await m.query<{ c: string }[]>(`SELECT inward_po_code c FROM ${TABLES.PO_INVOICES} WHERE inward_po_code IN (?)`, [matched.map((p) => p.code)]);
+  return handPoDecisions(t, matched, new Set(taken.map((r) => refKey(r.c))));
+};
+
+/** Puts a PO made by hand on the invoice (like an adopted typed code): created, its GRN followed; header + stage. */
+const writeHandLink = async (
+  m: EntityManager, po: MasterPurchaseOrder, invoices: PoInvoice[], inv: PoInvoice, d: Extract<HandDecision, { kind: 'link' }>, receiving: string, by: Actor | null,
+): Promise<void> => {
+  const uid = String(po.uid);
+  const before = invoices.map((i) => i.inwardPoCode);
+  const set: Partial<PoInvoice> = {
+    inwardPoCode: d.code, inwardPoState: R.CREATED, receivingFacilityCode: receiving, inwardPoError: null, inwardPoStatus: d.status.slice(0, 50) || null,
+    grnCodes: null, grnCompletedAt: null, receivedUnits: 0,
+  };
+  await m.getRepository(PoInvoice).update({ id: inv.id }, set as QueryDeepPartialEntity<PoInvoice>);
+  const prev = inv.inwardPoState ?? null;
+  Object.assign(inv, set);
+  const now = nowSeconds();
+  const source = by ? SHIPMENT_LOG_SOURCE.TOOL_API : SHIPMENT_LOG_SOURCE.SYSTEM;
+  const no = invoiceNo(inv);
+  const how = d.by === 'invoice' ? 'its ReferenceNo / ReferenceOrder has this invoice number' : 'its ReferenceNo / ReferenceOrder has the Reference ID / SO code; the transfer has one package';
+  const logs: LogRow[] = [{
+    uid, action: SHIPMENT_LOG_ACTION.INWARD_PO_CREATED, source, field: 'inwardPoState', oldValue: prev, newValue: R.CREATED,
+    remark: `${no} | ${d.code} | ${D2C_INWARD_PO.HAND_REMARK}: ${how}`.slice(0, 4000), uniwareStatus: d.status ? `PO ${d.status}`.slice(0, 100) : null,
+  }];
+  const header: Partial<MasterPurchaseOrder> = { updatedAt: now };
+  const joined = joinInwardCodes(invoices);
+  if (inwardCodesAreOurs(po.poNumberInwardCWH, [...before, d.code]) && (po.poNumberInwardCWH ?? null) !== joined) {
+    header.poNumberInwardCWH = joined;
+    logs.push({ uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source, field: 'poNumberInwardCWH', oldValue: po.poNumberInwardCWH, newValue: joined });
+  }
+  const { stage, fields } = restage(po, await linesOfTransfer(m, uid), invoices, now);
+  Object.assign(header, fields);
+  if (stage !== po.transferStage) logs.push({ uid, action: SHIPMENT_LOG_ACTION.STAGE_CHANGED, source, field: 'transferStage', oldValue: po.transferStage, newValue: stage });
+  await m.getRepository(MasterPurchaseOrder).update({ uid }, header as QueryDeepPartialEntity<MasterPurchaseOrder>);
+  await writeLogs(m, logs, randomUUID(), by?.id ?? null);
+};
+
+/** The sync's link of a PO made by hand (hand-po step): decided again under the row lock with fresh invoices. */
+export const linkHandPo = async (uid: string, invoiceId: string, pos: HandPo[]): Promise<boolean> => {
+  const done = await AppDataSource.transaction(async (m) => {
+    const po = await lockTransfer(m, uid);
+    const invoices = await invoicesOf(m, uid);
+    const inv = invoices.find((i) => String(i.id) === invoiceId);
+    const receiving = await receivingOf(m, po.locationId);
+    if (!inv || !receiving || !isWaitingPackage(inv)) return false;
+    const d = (await handDecisionsOf(m, po, invoices, pos)).get(invoiceId);
+    if (d?.kind !== 'link') return false;
+    await writeHandLink(m, po, invoices, inv, d, receiving, null);
+    return true;
+  });
+  if (done) void flushChanges();
+  return done;
+};
+
+/**
+ * Before Create: the POs made by hand at the invoice's receiving facility (index + new ones), the transfer's matches
+ * read again. null = no check needed (the invoice is not waiting: the reserve says why).
+ */
+const handPosForCreate = async (invoiceId: string, lookup: HandPoLookup): Promise<{ pos: HandPo[] } | { skip: string } | null> => {
+  if (!/^\d{1,19}$/.test(invoiceId)) return null;
+  const inv = await AppDataSource.getRepository(PoInvoice).findOneBy({ id: invoiceId });
+  if (!inv || !isWaitingPackage(inv)) return null;
+  const po = await AppDataSource.getRepository(MasterPurchaseOrder).findOneBy({ uid: inv.poUid });
+  const receiving = po ? await receivingOf(AppDataSource.manager, po.locationId) : null;
+  if (!po || !receiving) return null;
+  const all = await lookup.posFor(receiving);
+  if ('skip' in all) return all;
+  const matched = matchingPos(handTransferOf(po, await invoicesOf(AppDataSource.manager, String(po.uid))), all.pos);
+  if (!matched.length) return { pos: [] };
+  return lookup.fresh(receiving, matched);
+};
+
+const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }, hand: HandPo[] | null): Promise<Reserved | Linked> => {
   const uid = await uidOfInvoice(invoiceId);
   return AppDataSource.transaction(async (m) => {
     const po = await lockTransfer(m, uid);
@@ -334,8 +424,19 @@ const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: 
     const receiving = (inv.inwardPoCode ? await invoiceReceivingOf(m, inv) : null) ?? await receivingOf(m, po.locationId);
     const route = await routeOf(m, po);
     const no = invoiceNo(inv);
-    const [senderCity, receivingCity] = [await cityOf(m, po.facility), await cityOf(m, receiving)];
     const all = await invoicesOf(m, uid);
+    // an inward PO made by hand in Uniware: linked instead of a second one, or held (before the other blocks: a
+    // cancelled sale order's hand-made PO is linked too)
+    const fresh = all.find((x) => String(x.id) === String(invoiceId)) ?? inv;
+    if (hand && receiving && !inv.inwardPoCode && isWaitingPackage(fresh)) {
+      const d = (await handDecisionsOf(m, po, all, hand)).get(String(invoiceId));
+      if (d?.kind === 'link') {
+        await writeHandLink(m, po, all, fresh, d, receiving, by);
+        return { linked: true, uid, transferCode: po.transferCode as string, invoiceNo: no, code: d.code };
+      }
+      if (d?.kind === 'block') throw appError(ERROR_CODES.D2C_NOT_EDITABLE, `${po.transferCode as string} invoice ${no}`, d.reason);
+    }
+    const [senderCity, receivingCity] = [await cityOf(m, po.facility), await cityOf(m, receiving)];
     const others = all.filter((x) => String(x.id) !== String(invoiceId));
     const facts: InwardReserveFacts = { soState: po.soState, soCode: po.orderNo1, soUniwareStatus: po.uniwareStatus, reference: po.poNumber, sender: po.facility, receiving, senderCity, receivingCity, route, invoice: inv, others };
     const block = inwardReserveBlock(facts);
@@ -398,7 +499,7 @@ const applyInwardState = async (
     if (state === R.CREATED) {
       const joined = joinInwardCodes(invoices);
       // a value a person typed on PO Overview stays (inwardCodesAreOurs)
-      if (inwardCodesAreOurs(po.poNumberInwardCWH) && (po.poNumberInwardCWH ?? null) !== joined) {
+      if (inwardCodesAreOurs(po.poNumberInwardCWH, invoices.map((i) => i.inwardPoCode)) && (po.poNumberInwardCWH ?? null) !== joined) {
         header.poNumberInwardCWH = joined;
         logs.push({ uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source, field: 'poNumberInwardCWH', oldValue: po.poNumberInwardCWH, newValue: joined });
       }
@@ -460,11 +561,23 @@ export const reconcileInwardPo = async (
   return { state, error: c.error, checked: true };
 };
 
-/** One invoice: reserve -> call -> confirm (-> reconcile). Never throws: the result says what happened. */
-export const createInwardFor = async (invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }, api?: UniwarePoster): Promise<InwardResult> => {
+/**
+ * One invoice: (inward PO made by hand in Uniware? -> linked / held) reserve -> call -> confirm (-> reconcile). Never
+ * throws: the result says what happened. `lookup` = shared by a job / run (lists each facility's POs once).
+ */
+export const createInwardFor = async (
+  invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }, api?: UniwarePoster, lookup?: HandPoLookup,
+): Promise<InwardResult> => {
   let r: Reserved;
   try {
-    r = await reserve(invoiceId, by, dates);
+    const hand = await handPosForCreate(invoiceId, lookup ?? new HandPoLookup(api ?? uniwareClient()));
+    if (hand && 'skip' in hand) throw appError(ERROR_CODES.D2C_NOT_EDITABLE, `invoice ${invoiceId}`, hand.skip);
+    const got = await reserve(invoiceId, by, dates, hand ? hand.pos : null);
+    if ('linked' in got) {
+      void flushChanges();
+      return { invoiceId, uid: got.uid, transferCode: got.transferCode, invoiceNo: got.invoiceNo, outcome: 'linked', inwardPoCode: got.code, error: null };
+    }
+    r = got;
   } catch (err) {
     return resultOfError(invoiceId, err);
   }
@@ -507,7 +620,7 @@ const prune = () => {
 };
 
 /** { invoiceIds: string[] } -> unique ids (400 on a bad list). */
-const invoiceIdsOf = (body: unknown): string[] => {
+export const invoiceIdsOf = (body: unknown): string[] => {
   const raw = body && typeof body === 'object' ? (body as Record<string, unknown>).invoiceIds : undefined;
   if (!Array.isArray(raw) || !raw.length) {
     throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'invoiceIds', code: ERROR_CODES.FIELD_REQUIRED, message: 'invoiceIds must be a non-empty list of invoice ids' }]);
@@ -561,8 +674,9 @@ export const startCreateInwardPo = async (body: unknown, by: Actor, api?: Uniwar
   };
   if (!todo.length) finish();
   else {
+    const lookup = new HandPoLookup(api ?? uniwareClient());
     void runPool(todo, D2C_INWARD_PO.CONCURRENCY, async (id) => {
-      job.results.push(await createInwardFor(id, by, dates, api));
+      job.results.push(await createInwardFor(id, by, dates, api, lookup));
       job.done += 1;
     }).catch((err) => log.error(LOG_SOURCE.APP, `${LOG} job failed`, { job: job.id, error: errorText(err) })).finally(finish);
   }

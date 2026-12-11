@@ -5,17 +5,18 @@ import {
   D2C_INVOICE_DOCS, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STATE_KEY, ERROR_CODES, MAIL_LIST, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
 } from '../../../constants';
 import { LOG_SOURCE } from '../../../constants/logging';
-import { AppError } from '../../../utils/AppError';
+import { AppError, appError } from '../../../utils/AppError';
 import { logError } from '../../../utils/classify-error';
 import { log } from '../../../utils/logger';
 import { sleep } from '../../intransit/sources/http';
 import { withLock } from '../../intransit/s3/lock';
 import { sendToList } from '../../mail/mail-lists.service';
 import { facilityAllowed } from '../auto-inward';
+import { invoiceIdsOf } from '../inward-po.service';
 import { currentLiveMode, LiveMode } from '../auto-mode';
 import { jsonOf, readSettings } from '../settings';
 import { testScopeSql } from '../test-mode';
-import { writeLogs } from '../transfers.service';
+import { Actor, writeLogs } from '../transfers.service';
 import { uniwareClient, UniwarePoster } from '../uniware-transfers';
 import { listDocuments, mintWithCookie, UniwareDocsThrottled, UniwareSessionStale, uploadDocument } from './document';
 import { fetchInvoicePdf, pdfSourceReady } from './invoice-pdf';
@@ -101,6 +102,12 @@ export interface AttachCandidate {
   shippingPackageCode: string; sender: string; receiving: string | null;
 }
 
+const candidateOf = (r: Record<string, unknown>): AttachCandidate => ({
+  id: String(r.id), uid: String(r.uid), transferCode: String(r.transferCode), inwardPoCode: String(r.inward_po_code), invoiceNo: String(r.invoice_no),
+  invoiceCode: (r.invoice_code as string | null) ?? null, shippingPackageCode: String(r.shipping_package_code), sender: String(r.sender),
+  receiving: (r.receiving as string | null) ?? null,
+});
+
 const candidates = async (since: string | null, limit: number): Promise<AttachCandidate[]> => {
   const scope = testScopeSql(await readSettings());
   const sinceDate = since ? new Date(since) : null;
@@ -116,17 +123,52 @@ const candidates = async (since: string | null, limit: number): Promise<AttachCa
       ORDER BY i.inward_po_requested_at, i.id LIMIT ?`,
     [R.CREATED, D2C_PACKAGE_STATUS.CANCELLED, ...(sinceDate ? [sinceDate] : []), SHIPMENT_LOG_ACTION.FIELD_CHANGED, D2C_INVOICE_DOCS.MARKER_FIELD, ...scope.args, limit],
   );
-  return rows.map((r) => ({
-    id: String(r.id), uid: String(r.uid), transferCode: String(r.transferCode), inwardPoCode: String(r.inward_po_code), invoiceNo: String(r.invoice_no),
-    invoiceCode: (r.invoice_code as string | null) ?? null, shippingPackageCode: String(r.shipping_package_code), sender: String(r.sender),
-    receiving: (r.receiving as string | null) ?? null,
-  }));
+  return rows.map(candidateOf);
 };
 
-const writeMarker = (c: AttachCandidate, fileName: string, uploaded: boolean) => AppDataSource.transaction((m) => writeLogs(m, [{
-  uid: c.uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.SYSTEM, field: D2C_INVOICE_DOCS.MARKER_FIELD, oldValue: null, newValue: c.inwardPoCode,
-  remark: `${c.invoiceNo} | ${fileName} ${uploaded ? 'put on' : 'was already on'} inward PO ${c.inwardPoCode} in Uniware`.slice(0, 4000),
-}], randomUUID(), null));
+/**
+ * Put PDF now (button): the chosen invoices, whatever made their inward PO (the tool, auto or by hand in Uniware) and
+ * whenever (no SINCE, no allow-list, no back-off). Row: invoice id -> candidate, or why it cannot have a PDF.
+ */
+const candidatesByIds = async (ids: string[]): Promise<Map<string, AttachCandidate | string>> => {
+  const valid = ids.filter((id) => /^\d{1,19}$/.test(id));
+  const rows = valid.length ? await AppDataSource.query<Record<string, unknown>[]>(
+    `SELECT i.id, i.po_uid uid, p.transferCode, i.inward_po_code, i.inward_po_state, COALESCE(i.invoice_display_code, i.invoice_code) invoice_no, i.invoice_code,
+            i.shipping_package_code, i.package_status, p.facility sender, i.receiving_facility_code receiving
+       FROM ${TABLES.PO_INVOICES} i JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = i.po_uid
+      WHERE p.transferCode IS NOT NULL AND i.id IN (?)`, [valid]) : [];
+  const out = new Map<string, AttachCandidate | string>();
+  for (const id of ids) {
+    const r = rows.find((x) => String(x.id) === id);
+    if (!r) out.set(id, `No invoice ${id} of an internal transfer`);
+    else if (r.inward_po_state !== R.CREATED || !r.inward_po_code) out.set(id, 'no inward PO made for this invoice yet');
+    else if (r.package_status === D2C_PACKAGE_STATUS.CANCELLED) out.set(id, 'package cancelled: no PDF (cancel the inward PO in Uniware)');
+    else if (!r.invoice_no) out.set(id, 'no invoice number from Uniware yet');
+    else if (!r.sender) out.set(id, 'the transfer has no sending warehouse');
+    else out.set(id, candidateOf(r));
+  }
+  return out;
+};
+
+const writeMarker = (c: AttachCandidate, fileName: string, uploaded: boolean, by: Actor | null = null) => AppDataSource.transaction((m) => writeLogs(m, [{
+  uid: c.uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: by ? SHIPMENT_LOG_SOURCE.TOOL_API : SHIPMENT_LOG_SOURCE.SYSTEM, field: D2C_INVOICE_DOCS.MARKER_FIELD,
+  oldValue: null, newValue: c.inwardPoCode,
+  remark: `${c.invoiceNo} | ${fileName} ${uploaded ? 'put on' : 'was already on'} inward PO ${c.inwardPoCode} in Uniware${by ? ' (Put PDF now)' : ''}`.slice(0, 4000),
+}], randomUUID(), by?.id ?? null));
+
+/** One invoice: mint -> documents -> (PDF -> upload) -> marker. Throws UniwareSessionStale / UniwareDocsThrottled / other. */
+const attachOne = async (c: AttachCandidate, api: UniwarePoster, by: Actor | null = null): Promise<'attached' | 'already'> => {
+  const fileName = D2C_INVOICE_DOCS.fileName(c.invoiceNo);
+  const cap = await withCookieSession(async () => mintWithCookie(await requireCookie(), `PO-${c.inwardPoCode}`));
+  const docs = await listDocuments(cap);
+  let uploaded = false;
+  if (!docs.some((d) => d.fileName === fileName)) {
+    const pdf = await fetchInvoicePdf(api, { shippingPackageCode: c.shippingPackageCode, invoiceCode: c.invoiceCode, facility: c.sender });
+    uploaded = await uploadDocument(cap, fileName, pdf);
+  }
+  await writeMarker(c, fileName, uploaded, by);
+  return uploaded ? 'attached' : 'already';
+};
 
 // ---- mails ----------------------------------------------------------------------------------------------------------
 
@@ -162,14 +204,7 @@ export const runAttachOnce = async (o: { api?: UniwarePoster } = {}): Promise<In
     if (n > 0) await sleep(1_000);
     const fileName = D2C_INVOICE_DOCS.fileName(c.invoiceNo);
     try {
-      const cap = await withCookieSession(async () => mintWithCookie(await requireCookie(), `PO-${c.inwardPoCode}`));
-      const docs = await listDocuments(cap);
-      let uploaded = false;
-      if (!docs.some((d) => d.fileName === fileName)) {
-        const pdf = await fetchInvoicePdf(api, { shippingPackageCode: c.shippingPackageCode, invoiceCode: c.invoiceCode, facility: c.sender });
-        uploaded = await uploadDocument(cap, fileName, pdf);
-      }
-      await writeMarker(c, fileName, uploaded);
+      const uploaded = (await attachOne(c, api)) === 'attached';
       delete rec.byInvoice[c.id];
       if (uploaded) run.attached++;
       else run.alreadyThere++;
@@ -232,6 +267,94 @@ export const startInvoiceAttach = (): { stop: () => void } => {
       clearTimeout(timer);
     },
   };
+};
+
+// ---- Put PDF now (button, 2026-12-11) -------------------------------------------------------------------------------
+
+export interface PdfResult {
+  invoiceId: string; transferCode: string | null; invoiceNo: string | null; inwardPoCode: string | null;
+  outcome: 'attached' | 'already' | 'failed' | 'skipped'; error: string | null;
+}
+export interface PdfJob {
+  id: string; kind: 'invoice_pdf'; status: 'running' | 'done'; total: number; done: number; startedAt: string; finishedAt: string | null; results: PdfResult[];
+}
+
+const pdfJobs = new Map<string, PdfJob>();
+const PDF_JOB_KEEP_MS = 60 * 60_000;
+/** Wait this long for the timer's run (same lock) before giving up. */
+const PDF_JOB_LOCK_WAIT_S = 600;
+
+/** A Put-PDF job of this server, or null. */
+export const pdfJob = (id: string): PdfJob | null => pdfJobs.get(id) ?? null;
+
+/**
+ * POST /d2c-transfers/invoice-pdfs { invoiceIds }: 202 + job. Only when this server may put PDFs on (the attach mode:
+ * prod guard + D2C_INVOICE_ATTACH_LIVE ...); then each chosen invoice, one at a time, under the attach lock (never
+ * together with the timer's run). A stale login stops the job (the rest skipped: press Connect Uniware).
+ */
+export const startPutPdfs = async (body: unknown, by: Actor, api?: UniwarePoster): Promise<PdfJob> => {
+  const ids = invoiceIdsOf(body);
+  if (ids.length > D2C_INVOICE_DOCS.MANUAL_MAX) throw appError(ERROR_CODES.D2C_TOO_MANY_INVOICES, D2C_INVOICE_DOCS.MANUAL_MAX);
+  const mode = currentAttachMode();
+  if (!mode.live) throw appError(ERROR_CODES.D2C_PDF_OFF, mode.reason ?? 'dry run');
+  const found = await candidatesByIds(ids);
+  const now = Date.now();
+  for (const [id, j] of pdfJobs) if (j.finishedAt && Date.parse(j.finishedAt) < now - PDF_JOB_KEEP_MS) pdfJobs.delete(id);
+  const job: PdfJob = { id: randomUUID(), kind: 'invoice_pdf', status: 'running', total: ids.length, done: 0, startedAt: new Date(now).toISOString(), finishedAt: null, results: [] };
+  const todo: AttachCandidate[] = [];
+  for (const id of ids) {
+    const c = found.get(id);
+    if (typeof c === 'string' || !c) {
+      job.results.push({ invoiceId: id, transferCode: null, invoiceNo: null, inwardPoCode: null, outcome: 'skipped', error: c ?? 'not found' });
+      job.done++;
+    } else todo.push(c);
+  }
+  pdfJobs.set(job.id, job);
+  const finish = () => {
+    job.status = 'done';
+    job.finishedAt = new Date().toISOString();
+  };
+  if (!todo.length) {
+    finish();
+    return job;
+  }
+  const client = api ?? uniwareClient();
+  void withLock(D2C_INVOICE_DOCS.LOCK, async () => {
+    const rec = await readDocsRecord();
+    let stopped: string | null = null;
+    for (const [n, c] of todo.entries()) {
+      const base = { invoiceId: c.id, transferCode: c.transferCode, invoiceNo: c.invoiceNo, inwardPoCode: c.inwardPoCode };
+      if (stopped) {
+        job.results.push({ ...base, outcome: 'skipped', error: stopped });
+        job.done++;
+        continue;
+      }
+      if (n > 0) await sleep(1_000);
+      try {
+        job.results.push({ ...base, outcome: await attachOne(c, client, by), error: null });
+        delete rec.byInvoice[c.id];
+      } catch (err) {
+        const text = err instanceof Error ? err.message : String(err);
+        if (err instanceof UniwareSessionStale) {
+          stopped = `${text}: press Connect Uniware, then try again`;
+          if (await markStale()) mail('D2C: press Connect Uniware (invoice PDFs are waiting)', `The saved Uniware login cannot be used: ${text}.\nInvoice PDFs are not put on inward POs until someone presses Connect Uniware on D2C Transfers.`);
+        } else if (err instanceof UniwareDocsThrottled) stopped = `Uniware is busy (${text}): try again in a few minutes`;
+        job.results.push({ ...base, outcome: 'failed', error: (stopped ?? text).slice(0, 300) });
+      }
+      job.done++;
+    }
+    if (job.results.some((r) => r.outcome === 'attached' || r.outcome === 'already')) await markOk().catch(() => undefined);
+    await saveDocsRecord(rec);
+  }, PDF_JOB_LOCK_WAIT_S).catch((err: unknown) => {
+    const text = err instanceof AppError && err.code === ERROR_CODES.INTRANSIT_BUSY ? 'the automatic run is busy: try again in a few minutes' : (err instanceof Error ? err.message : String(err));
+    for (const c of todo) {
+      if (job.results.some((r) => r.invoiceId === c.id)) continue;
+      job.results.push({ invoiceId: c.id, transferCode: c.transferCode, invoiceNo: c.invoiceNo, inwardPoCode: c.inwardPoCode, outcome: 'failed', error: text.slice(0, 300) });
+      job.done++;
+    }
+    logError(LOG_SOURCE.APP, `${LOG} Put PDF now job failed`, err);
+  }).finally(finish);
+  return job;
 };
 
 /** GET /d2c-transfers/invoice-docs: the last run + invoices given up / backing off (no secrets). */

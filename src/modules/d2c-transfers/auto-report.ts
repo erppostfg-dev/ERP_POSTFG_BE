@@ -37,24 +37,29 @@ export type PdfStatus = 'attached' | 'missing';
 export interface PdfRow {
   invoiceId: string; uid: string; transferCode: string; invoiceNo: string | null; packageCode: string; inwardPoCode: string; receiving: string | null;
   inwardPoAt: string | null; autoMade: boolean; status: PdfStatus; attachedAt: string | null; attachedNote: string | null; why: string | null;
+  /** Made by hand in Uniware (found / typed, then linked): the timer never puts its PDF on (2026-12-11). */
+  byHand: boolean;
+  /** Put PDF now may be pressed (missing, invoice number known, package not cancelled). */
+  canPut: boolean;
 }
 
 export type AutoStatus = 'auto' | 'hand' | 'missed' | 'waiting';
 export interface AutoRow {
   invoiceId: string; uid: string; transferCode: string; packageCode: string; packageStatus: string | null; sender: string | null; receiving: string | null;
-  units: number; seenAt: string | null; inwardPoCode: string | null; inwardPoState: string | null; status: AutoStatus; why: string | null;
+  invoiceNo: string | null; units: number; seenAt: string | null; inwardPoCode: string | null; inwardPoState: string | null; status: AutoStatus; why: string | null;
 }
 
 const iso = (v: unknown): string | null => (v ? new Date(v as string).toISOString() : null);
 
 /** Why an inward PO has no PDF yet (pure, tested). */
 export const pdfWhy = (r: {
-  invoiceNo: string | null; packageStatus: string | null; requestedAt: string | null; receiving: string | null;
+  invoiceNo: string | null; packageStatus: string | null; requestedAt: string | null; receiving: string | null; byHand?: boolean;
   tryInfo?: { tries: number; nextAt: string | null; error: string | null }; mode: { live: boolean; reason: string | null }; since: string | null; facilities: string[];
 }): string => {
   if (r.packageStatus === D2C_PACKAGE_STATUS.CANCELLED) return 'package cancelled: no PDF (cancel the inward PO in Uniware)';
   if (!r.invoiceNo) return 'no invoice number from Uniware yet';
-  if (r.since && r.requestedAt && r.requestedAt < new Date(r.since).toISOString()) return 'inward PO made before invoice PDFs were switched on: put it on by hand if needed';
+  if (r.byHand) return 'inward PO made by hand in Uniware: not put on automatically (press Put PDF now)';
+  if (r.since && r.requestedAt && r.requestedAt < new Date(r.since).toISOString()) return 'inward PO made before invoice PDFs were switched on: press Put PDF now if needed';
   if (r.mode.live && !facilityAllowed(r.receiving, r.facilities)) return `receiving warehouse ${r.receiving ?? '-'} is not switched on for invoice PDFs`;
   if (r.tryInfo && r.tryInfo.tries >= D2C_INVOICE_DOCS.MAX_TRIES) return `gave up after ${r.tryInfo.tries} tries: ${r.tryInfo.error ?? '-'} (put it on by hand in Uniware)`;
   if (r.tryInfo) return `failed ${r.tryInfo.tries} time(s): ${r.tryInfo.error ?? '-'}; next try ${r.tryInfo.nextAt ?? 'soon'}`;
@@ -104,12 +109,15 @@ export const autoReport = async (rawDays: unknown) => {
   const pdfs: PdfRow[] = pdfRows.map((r) => {
     const attachedAt = iso(r.attached_at);
     const invoiceNo = (r.invoice_no as string | null) ?? null;
+    const byHand = !r.inward_po_requested_at;
+    const missingPdf = !attachedAt;
     return {
       invoiceId: String(r.id), uid: String(r.uid), transferCode: String(r.transferCode), invoiceNo, packageCode: String(r.shipping_package_code),
       inwardPoCode: String(r.inward_po_code), receiving: (r.receiving as string | null) ?? null, inwardPoAt: iso(r.inward_po_requested_at), autoMade: !!Number(r.auto_made),
-      status: attachedAt ? 'attached' : 'missing', attachedAt, attachedNote: (r.attached_note as string | null) ?? null,
+      status: attachedAt ? 'attached' : 'missing', attachedAt, attachedNote: (r.attached_note as string | null) ?? null, byHand,
+      canPut: missingPdf && !!invoiceNo && r.package_status !== D2C_PACKAGE_STATUS.CANCELLED,
       why: attachedAt ? null : pdfWhy({
-        invoiceNo, packageStatus: (r.package_status as string | null) ?? null, requestedAt: iso(r.inward_po_requested_at), receiving: (r.receiving as string | null) ?? null,
+        invoiceNo, packageStatus: (r.package_status as string | null) ?? null, requestedAt: iso(r.inward_po_requested_at), receiving: (r.receiving as string | null) ?? null, byHand,
         tryInfo: docs.byInvoice[String(r.id)], mode: attachMode, since: env.d2c.invoiceAttach.since, facilities,
       }),
     };
@@ -118,6 +126,7 @@ export const autoReport = async (rawDays: unknown) => {
   // -- auto inward PO: every same-city package (not cancelled) of a transfer with an SO
   const autoRows = await AppDataSource.query<Record<string, unknown>[]>(
     `SELECT i.id, i.po_uid uid, p.transferCode, i.shipping_package_code, i.package_status, p.facility sender, rf.code receiving, i.units, i.created_at seen_at,
+            COALESCE(i.invoice_display_code, i.invoice_code) invoice_no,
             i.inward_po_code, i.inward_po_state, i.inward_po_error, p.soRequestedAt, sf.pickup_location scity, rf.pickup_location rcity,
             (SELECT a.source FROM ${L} a WHERE a.shipment_uid = i.po_uid AND a.action = ? AND a.new_value = i.inward_po_code ORDER BY a.id LIMIT 1) made_by,
             (SELECT o.shipping_package_code FROM ${TABLES.PO_INVOICES} o WHERE o.po_uid = i.po_uid AND o.id <> i.id AND o.package_status = ?
@@ -139,6 +148,7 @@ export const autoReport = async (rawDays: unknown) => {
     const base = {
       invoiceId: String(r.id), uid: String(r.uid), transferCode: String(r.transferCode), packageCode: String(r.shipping_package_code),
       packageStatus: (r.package_status as string | null) ?? null, sender: (r.sender as string | null) ?? null, receiving: (r.receiving as string | null) ?? null,
+      invoiceNo: (r.invoice_no as string | null) ?? null,
       units: Number(r.units ?? 0), seenAt: iso(r.seen_at), inwardPoCode: (r.inward_po_code as string | null) ?? null, inwardPoState: state,
     };
     if (made) {

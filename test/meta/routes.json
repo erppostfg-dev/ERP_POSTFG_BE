@@ -59,6 +59,7 @@
   "GET /d2c-transfers/events",
   "GET /d2c-transfers/export",
   "GET /d2c-transfers/invoice-docs",
+  "POST /d2c-transfers/invoice-pdfs",
   "GET /d2c-transfers/invoices",
   "GET /d2c-transfers/jobs/:jobId",
   "GET /d2c-transfers/next-reference",
