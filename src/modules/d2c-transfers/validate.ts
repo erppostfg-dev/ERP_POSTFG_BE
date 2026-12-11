@@ -1,9 +1,10 @@
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
-  BRAND_NAMES, D2C_DEFAULT_PRIORITY, D2C_LIMITS, D2C_PRICE, D2C_PRIORITIES, D2C_UNDISPATCHED_STAGES, NO_BRAND, round2, TABLES,
+  BRAND_NAMES, D2C_DEFAULT_PRIORITY, D2C_LIMITS, D2C_PRICE, D2C_PRIORITIES, D2C_SEPARATE_GROUP, D2C_SEPARATE_NO, D2C_SEPARATE_YES,
+  D2C_UNDISPATCHED_STAGES, D2C_UPLOAD_LABEL, NO_BRAND, round2, TABLES,
 } from '../../constants';
-import { addDays, parseDay } from './reference';
+import { addDays, parseDay, parseUploadDay } from './reference';
 import { D2cSettings } from './settings';
 import { isTestFacility } from './test-mode';
 
@@ -24,6 +25,12 @@ import { isTestFacility } from './test-mode';
  *     same lane + SKU in another transfer not dispatched yet.
  *   Defaults: priority P2, type Regular, expiry = PO date + settings.defaultExpiryDays.
  * Prices (user, 2026-11-03): GMV = MRP x qty; PO value = 15% of MRP x qty (MRP = master_skus.mrp, else intransit_mrp).
+ * Upload mode (validateRows(rows, m, { upload: true }), user 2026-12-10; the form and the Open Sale mail never set it):
+ *   - one order = same To + From + Date + Priority + Remark (+ channel, route, type, expiry), Separate No / 0 / blank;
+ *     a different value makes a different order (no error); each Separate Yes / 1 SKU is its own order (the same SKU
+ *     repeated as Separate is added together); a PO Number on some rows of an order but not all is an error;
+ *   - dates day first (parseUploadDay), a warning when more than UPLOAD_DATE_WARN_DAYS from today;
+ *   - messages use the upload's column names (From, To, Date, SKU); normal orders come first, then Separate ones.
  */
 
 export interface RawRow {
@@ -51,7 +58,12 @@ export interface RawRow {
   skuName: string;
   qty: string;
   remarks?: string;
+  /** Upload: the "Separate" column (Yes / Y / 1 / True = this SKU gets its own order). */
+  separate?: string;
 }
+
+/** validateRows options: `upload` = the bulk upload's grouping, channel search, dates and labels (2026-12-10). */
+export interface ValidateOptions { upload?: boolean }
 
 export interface Issue { field: string; message: string }
 export interface RowResult { row: number; errors: Issue[]; warnings: Issue[] }
@@ -89,6 +101,8 @@ export interface ProposedTransfer {
   group: string | null;
   /** The sheet's PO Number; null = generated at save (the reference ID). */
   poNumber: string | null;
+  /** Set by the Open Sale mail (2026-12-09): the reference is <prefix>|<date>|<NN>|<refTag> with that location's serial. */
+  refTag?: string | null;
   rows: number[];
   valid: boolean;
   senderId: number | null;
@@ -110,6 +124,10 @@ export interface ProposedTransfer {
   remarks: string | null;
   lines: ProposedLine[];
   totalUnits: number;
+  /** Upload: one Separate SKU's own order (2026-12-10). */
+  separate?: boolean;
+  /** Upload: the reference is made from the Priority (marker in the created log; re-made when Priority changes). */
+  refByPriority?: boolean;
 }
 
 export interface ValidationOutcome {
@@ -165,6 +183,7 @@ type Resolved = {
   qty: number | null;
   group: string | null;
   poNumber: string | null;
+  separate: boolean;
 };
 
 /**
@@ -197,7 +216,7 @@ export const pickRoute = (
 
 /** Plan 2.5: the location of a channel by its short name, else by a facility code / alias (receiving facility). */
 const resolveLocation = (
-  r: RawRow, channel: string, sender: FacilityM | null, m: D2cMasters, err: (f: string, msg: string) => void,
+  r: RawRow, channel: string, sender: FacilityM | null, m: D2cMasters, err: (f: string, msg: string) => void, label = 'Location',
 ): LocationM | null => {
   const ofChannel = m.locations.filter((l) => lower(l.channel) === lower(channel));
   if (r.locationId) {
@@ -207,7 +226,7 @@ const resolveLocation = (
   }
   const text = r.location.trim();
   if (!text) {
-    err('location', 'Location is required');
+    err('location', `${label} is required`);
     return null;
   }
   let found = ofChannel.filter((l) => lower(l.code) === lower(text));
@@ -228,13 +247,17 @@ const resolveLocation = (
   return found[0];
 };
 
-const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult): Resolved => {
+const daysApart = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
+
+const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions = {}): Resolved => {
   const err = (field: string, message: string) => out.errors.push({ field, message });
   const warn = (field: string, message: string) => out.warnings.push({ field, message });
   const s = m.settings;
+  /** The field's name in messages: the upload's column (From, To, Date, SKU) or the form's / PEPIMS's. */
+  const L = (field: string, plain: string) => (o.upload ? (D2C_UPLOAD_LABEL[field] ?? plain) : plain);
   const res: Resolved = {
     channel: null, sender: null, location: null, receiving: null, route: null, routeChannels: [], poDate: null, priority: null, type: null, expiry: null,
-    sku: null, mrp: null, qty: null, group: r.group.trim() || null, poNumber: (r.poNumber ?? '').trim() || null,
+    sku: null, mrp: null, qty: null, group: r.group.trim() || null, poNumber: (r.poNumber ?? '').trim() || null, separate: false,
   };
   if (res.group && res.group.length > D2C_LIMITS.GROUP_MAX) err('group', `Group must be at most ${D2C_LIMITS.GROUP_MAX} characters`);
   if (res.poNumber && res.poNumber.length > D2C_LIMITS.PO_NUMBER_MAX) err('poNumber', `PO Number must be at most ${D2C_LIMITS.PO_NUMBER_MAX} characters`);
@@ -251,11 +274,11 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult): Resolved => {
   if (r.senderId !== undefined) {
     res.sender = m.facilities.find((f) => f.id === Number(r.senderId)) ?? null;
     if (!res.sender) err('sender', `Dispatch facility id ${r.senderId} not found`);
-  } else if (!r.sender.trim()) err('sender', 'Dispatch Location is required');
+  } else if (!r.sender.trim()) err('sender', `${L('sender', 'Dispatch Location')} is required`);
   else {
     const f = findFacility(m.facilities, r.sender);
     if (f.ambiguous) err('sender', `${r.sender.trim()} matches several facilities (${f.ambiguous.join(', ')}): use the exact code`);
-    else if (!f.facility) err('sender', `Dispatch facility ${r.sender.trim()} not found`);
+    else if (!f.facility) err('sender', `${o.upload ? 'From' : 'Dispatch'} facility ${r.sender.trim()} not found`);
     res.sender = f.facility ?? null;
   }
   if (res.sender) {
@@ -265,7 +288,7 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult): Resolved => {
 
   // receiving location + route
   if (res.channel) {
-    const l = resolveLocation(r, res.channel, res.sender, m, err);
+    const l = resolveLocation(r, res.channel, res.sender, m, err, L('location', 'Location'));
     res.location = l;
     if (l) {
       if (!l.isActive) err('location', `Transfer location ${l.code ?? l.id} of ${res.channel} is inactive`);
@@ -298,8 +321,14 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult): Resolved => {
   }
 
   // dates, priority, type
-  if (!r.poDate.trim()) err('poDate', 'PO Date is required');
-  else {
+  if (!r.poDate.trim()) err('poDate', `${L('poDate', 'PO Date')} is required`);
+  else if (o.upload) {
+    res.poDate = parseUploadDay(r.poDate);
+    if (!res.poDate) err('poDate', `Date ${r.poDate.trim()} is not a date (day first: 10-12-2026, 10/12/2026, 10-Dec-2026 or 2026-12-10)`);
+    else if (daysApart(res.poDate, m.today) > D2C_LIMITS.UPLOAD_DATE_WARN_DAYS) {
+      warn('poDate', `Date ${r.poDate.trim()} (${res.poDate}) is more than ${D2C_LIMITS.UPLOAD_DATE_WARN_DAYS} days from today: check day and month (Excel may have swapped them)`);
+    }
+  } else {
     res.poDate = parseDay(r.poDate);
     if (!res.poDate) err('poDate', `PO Date ${r.poDate.trim()} is not a date (YYYY-MM-DD or DD-MM-YYYY)`);
   }
@@ -315,13 +344,13 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult): Resolved => {
   }
   if (!r.expiry.trim()) res.expiry = res.poDate ? addDays(res.poDate, s.defaultExpiryDays) : null;
   else {
-    res.expiry = parseDay(r.expiry);
+    res.expiry = o.upload ? parseUploadDay(r.expiry) : parseDay(r.expiry);
     if (!res.expiry) err('expiry', `PO Expiry Date ${r.expiry.trim()} is not a date (YYYY-MM-DD or DD-MM-YYYY)`);
     else if (res.poDate && res.expiry < res.poDate) err('expiry', `PO Expiry Date ${res.expiry} is before the PO date ${res.poDate}`);
   }
 
   // SKU + qty
-  if (!r.skuCode.trim()) err('skuCode', 'SKU Code is required');
+  if (!r.skuCode.trim()) err('skuCode', `${L('skuCode', 'SKU Code')} is required`);
   else {
     const sku = m.skus.get(lower(r.skuCode));
     if (!sku) err('skuCode', `SKU ${r.skuCode.trim()} is not in the SKU master`);
@@ -340,6 +369,13 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult): Resolved => {
   else if (!Number.isInteger(qty) || qty <= 0) err('qty', `Qty ${qtyText} must be a whole number above 0`);
   else if (qty > D2C_LIMITS.QTY_MAX) err('qty', `Qty ${qtyText} is above ${D2C_LIMITS.QTY_MAX}`);
   else res.qty = qty;
+
+  // Separate (upload): Yes / 1 = this SKU's own order
+  const sep = lower(r.separate);
+  if (D2C_SEPARATE_YES.includes(sep)) res.separate = true;
+  else if (!D2C_SEPARATE_NO.includes(sep)) err('separate', `Separate ${(r.separate ?? '').trim()} must be Yes, 1, No, 0 or blank`);
+  if (res.group && lower(res.group).startsWith('separate')) err('group', 'Group cannot start with "Separate" (that name marks a Separate SKU\'s order): rename the group');
+  else if (res.group && res.separate) err('separate', 'Separate cannot be used with Group: leave one of them empty');
   return res;
 };
 
@@ -363,17 +399,27 @@ const HEADER: { field: string; label: string; of: (r: Resolved, raw: RawRow) => 
 const groupKey = (r: Resolved, raw: RawRow): string =>
   r.group ? `g:${r.group.toLowerCase()}` : r.poNumber ? `n:${r.poNumber.toLowerCase()}` : `k:${HEADER.map((h) => h.of(r, raw)).join('|')}`;
 
+/** Upload (2026-12-10): the order a row belongs to, PO Number aside: header (no PO Number) + remark (+ SKU for Separate). */
+const uploadSetKey = (r: Resolved, raw: RawRow): string =>
+  `${HEADER.filter((h) => h.field !== 'poNumber').map((h) => h.of(r, raw)).join('|')}|${squash(raw.remarks)}${r.separate ? `|s:${r.sku ? r.sku.code.toLowerCase() : lower(raw.skuCode)}` : ''}`;
+
+/** Upload grouping key: the Group (old files), else the sheet's PO Number, else the order set (Separate rows per SKU). */
+const uploadUnitKey = (r: Resolved, raw: RawRow): string =>
+  r.group ? `g:${r.group.toLowerCase()}` : r.poNumber ? `n:${r.poNumber.toLowerCase()}` : `${r.separate ? 's' : 'k'}:${uploadSetKey(r, raw)}`;
+
 export const openKey = (senderId: number, receivingId: number, sku: string) => `${senderId}:${receivingId}:${sku.toLowerCase()}`;
 
 /** Checks every row and groups them into transfers (in order of first appearance = the order serials are taken). */
-export const validateRows = (rows: RawRow[], m: D2cMasters): ValidationOutcome => {
+export const validateRows = (rows: RawRow[], m: D2cMasters, o: ValidateOptions = {}): ValidationOutcome => {
   const results: RowResult[] = [];
   const groups = new Map<string, { raws: RawRow[]; res: Resolved[]; outs: RowResult[] }>();
+  const all: { raw: RawRow; res: Resolved; out: RowResult }[] = [];
   for (const raw of rows) {
     const out: RowResult = { row: raw.row, errors: [], warnings: [] };
     results.push(out);
-    const res = resolveRow(raw, m, out);
-    const key = groupKey(res, raw);
+    const res = resolveRow(raw, m, out, o);
+    all.push({ raw, res, out });
+    const key = o.upload ? uploadUnitKey(res, raw) : groupKey(res, raw);
     const g = groups.get(key) ?? { raws: [], res: [], outs: [] };
     g.raws.push(raw);
     g.res.push(res);
@@ -388,15 +434,25 @@ export const validateRows = (rows: RawRow[], m: D2cMasters): ValidationOutcome =
     const head = g.res[0];
     const headRaw = g.raws[0];
     const what = head.group ? `Group ${head.group}` : `PO Number ${head.poNumber}`;
+    // upload: an order set's rows agree by construction (remark is in its key); only Group / PO Number groups are checked
+    const checked = !o.upload || key.startsWith('g:') || key.startsWith('n:');
     // rows of one Group (or one PO Number) must agree on the header
-    for (let i = 1; i < g.res.length; i++) {
+    for (let i = 1; i < g.res.length && checked; i++) {
       for (const h of HEADER) {
         if (h.of(g.res[i], g.raws[i]) !== h.of(head, headRaw)) {
-          g.outs[i].errors.push({ field: h.field, message: `${what}: ${h.label} differs from row ${headRaw.row}` });
+          const label = o.upload ? (D2C_UPLOAD_LABEL[h.field] ?? h.label) : h.label;
+          g.outs[i].errors.push({ field: h.field, message: `${what}: ${label} differs from row ${headRaw.row}` });
         }
       }
       if ((g.raws[i].remarks ?? '') !== (headRaw.remarks ?? '')) {
         g.outs[i].errors.push({ field: 'remarks', message: `${what}: remarks differ from row ${headRaw.row}` });
+      }
+      if (o.upload && key.startsWith('n:')) {
+        if (g.res[i].separate !== head.separate) {
+          g.outs[i].errors.push({ field: 'separate', message: `PO Number ${head.poNumber} is on Separate and normal rows (row ${headRaw.row}): one PO number is one order` });
+        } else if (head.separate && head.sku && g.res[i].sku && g.res[i].sku!.code.toLowerCase() !== head.sku.code.toLowerCase()) {
+          g.outs[i].errors.push({ field: 'poNumber', message: `PO Number ${head.poNumber} is on Separate rows of different SKUs (row ${headRaw.row}): each Separate SKU needs its own PO number (or leave it blank)` });
+        }
       }
     }
     // the sheet's PO Number: not on another transfer of the file, not already a transfer / a PO of the same channel
@@ -436,9 +492,11 @@ export const validateRows = (rows: RawRow[], m: D2cMasters): ValidationOutcome =
       }
     }
     const lineList = [...lines.values()];
+    const separate = o.upload && head.separate;
     transfers.push({
       key,
-      group: head.group,
+      group: separate && lineList.length ? D2C_SEPARATE_GROUP(lineList[0].skuCode) : head.group,
+      separate,
       poNumber: head.poNumber,
       rows: g.raws.map((x) => x.row),
       valid: g.outs.every((o) => !o.errors.length) && lineList.length > 0,
@@ -462,14 +520,57 @@ export const validateRows = (rows: RawRow[], m: D2cMasters): ValidationOutcome =
       totalUnits: lineList.reduce((s, l) => s + l.qty, 0),
     });
   }
+  if (o.upload) uploadChecks(all);
+  // upload: normal orders first, then Separate ones (the order serials are taken in)
+  const ordered = o.upload ? [...transfers.filter((t) => !t.separate), ...transfers.filter((t) => t.separate)] : transfers;
+  if (o.upload) {
+    const bad = new Set(results.filter((r) => r.errors.length).map((r) => r.row));
+    for (const t of ordered) t.valid = t.valid && t.rows.every((n) => !bad.has(n));
+  }
   const errorCount = results.reduce((n, r) => n + r.errors.length, 0);
   return {
     rows: results,
-    transfers,
+    transfers: ordered,
     errorCount,
     warningCount: results.reduce((n, r) => n + r.warnings.length, 0),
     canImport: errorCount === 0 && transfers.length > 0 && transfers.every((t) => t.valid),
   };
+};
+
+/**
+ * Upload checks across orders (2026-12-10): a PO Number filled on some rows of an order and blank on others; a SKU that
+ * is in a Separate order and in the normal order of the same set (two sale orders for it).
+ */
+const uploadChecks = (all: { raw: RawRow; res: Resolved; out: RowResult }[]): void => {
+  const units = new Map<string, { raw: RawRow; res: Resolved; out: RowResult }[]>();
+  for (const x of all) {
+    if (x.res.group) continue;
+    const k = uploadSetKey(x.res, x.raw);
+    units.set(k, [...(units.get(k) ?? []), x]);
+  }
+  for (const list of units.values()) {
+    const filled = list.find((x) => x.res.poNumber);
+    if (!filled) continue;
+    for (const x of list) {
+      if (!x.res.poNumber) {
+        x.out.errors.push({ field: 'poNumber', message: `fill PO Number on every row of this order, or on none (row ${filled.raw.row} has ${filled.res.poNumber})` });
+      }
+    }
+  }
+  const normalSku = new Map<string, number>();
+  for (const x of all) {
+    if (x.res.separate || x.res.group || !x.res.sku) continue;
+    const k = `${uploadSetKey(x.res, x.raw)}|${x.res.sku.code.toLowerCase()}`;
+    if (!normalSku.has(k)) normalSku.set(k, x.raw.row);
+  }
+  for (const x of all) {
+    if (!x.res.separate || !x.res.sku) continue;
+    const plain = { ...x.res, separate: false };
+    const row = normalSku.get(`${uploadSetKey(plain, x.raw)}|${x.res.sku.code.toLowerCase()}`);
+    if (row !== undefined) {
+      x.out.warnings.push({ field: 'separate', message: `SKU ${x.res.sku.code} is also in the normal order of this set (row ${row}): it will be on two sale orders` });
+    }
+  }
 };
 
 // ---- the masters snapshot ----------------------------------------------------------------------------------------

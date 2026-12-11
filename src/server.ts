@@ -14,6 +14,8 @@ import { expireStaleRuns, recoverRuns } from './modules/intransit/runs.service';
 import { applyResume, planResume } from './modules/po-pipeline/resume.service';
 import { startChannelApis } from './modules/channel-api/scheduler';
 import { startRobotSchedule } from './modules/channel-api/flipkart/consignments.service';
+import { startOpenSaleMail } from './modules/d2c-transfers/open-sale/runner';
+import { startInvoiceAttach } from './modules/d2c-transfers/uniware-docs/attach.service';
 import { startD2cSync } from './modules/d2c-transfers/sync.service';
 import { startPoUniwareSync } from './modules/po-uniware-sync/sync.service';
 import { startUniwareOutside } from './modules/uniware-outside/outside.service';
@@ -121,6 +123,10 @@ const start = async (): Promise<void> => {
   // D2C internal transfers (2026-11-03, phase 6): the Uniware SO status sync every d2c:settings.syncMinutes (read-only on
   // Uniware; one server at a time through a MySQL lock). Not on a laptop, not without a DB, not with D2C_SYNC_ENABLED=false.
   const d2cSync = AppDataSource.isInitialized && !env.laptopMode ? startD2cSync() : undefined;
+  // the Open Sale SKU Transfer mail -> D2C drafts (2026-12-09): off unless D2C_OPEN_SALE_MAIL_ENABLED=true; dry run off prod
+  const openSaleMail = AppDataSource.isInitialized && !env.laptopMode ? startOpenSaleMail() : undefined;
+  // invoice PDF onto inward POs (2026-12-09): a dry run (counts only) unless its live guard allows
+  const invoiceAttach = AppDataSource.isInitialized && !env.laptopMode ? startInvoiceAttach() : undefined;
   // Channel POs (2026-11-06): their Uniware sale order status, the same way (read-only); same rules.
   const poUniwareSync = AppDataSource.isInitialized && !env.laptopMode ? startPoUniwareSync() : undefined;
   // POs punched in Uniware outside POST_FG (2026-11-25): a read-only search every 2 h; same rules.
@@ -199,6 +205,8 @@ const start = async (): Promise<void> => {
     uniwareOutside?.stop();
     uniwareCreate?.stop();
     d2cSync?.stop();
+    openSaleMail?.stop();
+    invoiceAttach?.stop();
     diskCheck?.stop();
     await worker?.stop();
     if (recheckTimer) clearInterval(recheckTimer);

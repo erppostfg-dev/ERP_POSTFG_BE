@@ -20,6 +20,9 @@ export const MAIL_LIST = {
   INTRANSIT_FETCH_FAILURE: 'intransit-fetch-failure',
   INTRANSIT_FACILITY_CHANGES: 'intransit-facility-changes',
   MYNTRA_STR: 'myntra-str',
+  B2B_DAILY: 'b2b-daily',
+  D2C_OPEN_SALE: 'd2c-open-sale',
+  D2C_AUTO_UNIWARE: 'd2c-auto-uniware',
 } as const;
 export type MailListKey = (typeof MAIL_LIST)[keyof typeof MAIL_LIST];
 
@@ -28,6 +31,12 @@ export const MAIL_LISTS: readonly MailListDef[] = [
     key: MAIL_LIST.INTRANSIT_DAILY,
     name: 'In-transit daily report',
     description: 'GMV, units and COGS per warehouse (stock on hand + in transit) of an in-transit build, with its Stock and B2C-Format-Data-Planning workbooks attached. Sent from the Send mail button on the report of a build.',
+    area: 'In-transit Stock',
+  },
+  {
+    key: MAIL_LIST.B2B_DAILY,
+    name: 'B2B daily report',
+    description: 'Quick-commerce / B2B channels of a B2B build: stock on hand, in transit per status (Working, Working Hold, RTS, Intransit, Manual Check), open PO units, total units, GMV and COGS per channel, with a link to the B2B page. Sent from the Send mail button on the B2B report.',
     area: 'In-transit Stock',
   },
   {
@@ -47,6 +56,18 @@ export const MAIL_LISTS: readonly MailListDef[] = [
     name: 'Myntra STRs',
     description: 'Myntra STR robot: the Myntra login is needed for waiting STRs (log in to Myntra in Chrome, then Connect & run on Channel Pulls), the robot could not run, or a run is done. People here who use POST_FG get it in the bell too.',
     area: 'Channel Pulls',
+  },
+  {
+    key: MAIL_LIST.D2C_OPEN_SALE,
+    name: 'D2C Open Sale mail',
+    description: 'The Open Sale SKU Transfer mail was turned into D2C transfer drafts (what was made, skipped, replaced or kept), or it could not be used, or an older report came in.',
+    area: 'D2C Transfers',
+  },
+  {
+    key: MAIL_LIST.D2C_AUTO_UNIWARE,
+    name: 'D2C automatic Uniware work',
+    description: 'The tool could not make a same-city inward PO by itself, could not put an invoice PDF on an inward PO after many tries, or needs someone to press Connect Uniware on D2C Transfers (the saved Uniware login expired).',
+    area: 'D2C Transfers',
   },
 ];
 

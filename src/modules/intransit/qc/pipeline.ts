@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { QC_CHANNELS, QC_DELIVERED_DAYS, QC_REPORT_NAME } from '../../../constants';
+import { QC_CHANNELS, QC_DELIVERED_DAYS, QC_OPEN_PO, QC_REPORT_NAME } from '../../../constants';
 import { Context, fmtInt, IntransitSettings } from '../context';
 import { Frame } from '../frame';
 import * as b2bOrders from '../stages/b2b-orders';
@@ -13,6 +13,7 @@ import { runShipments } from '../stages/shipments';
 import { writeQcReport } from './excel';
 import { readQcGrns } from './grn';
 import * as inventory from './inventory';
+import * as openPo from './open-po';
 import * as summary from './summary';
 import type { QcChannelRow } from './summary';
 
@@ -25,16 +26,38 @@ import type { QcChannelRow } from './summary';
  *                       after QC_DELIVERED_DAYS (10); no marketplace GRN files
  *   quantities          D2C stage, unchanged
  *   b2b_orders          D2C stage, unchanged (in-transit units = Export-B2B where the PO is found, else PEPIMS)
- *   combined_intransit  D2C stage for the QC channels; no D2C transfer feed, no open purchase orders
- *   inventory           qc/inventory.ts: the portals' SOH, same frames / location / entity rules as the D2C stage
- *   final_sku           D2C stage, unchanged (Final SKU, Split1, Split2, Sheet35(2), Final Sheet35(2), gaps)
+ *   open_po             qc/open-po.ts (2026-12-10): a sale-order line with no shipment status = Manual Check; Open PO
+ *                       Qty (Unallocated + Unfulfillable) on Working / Working Hold / Manual Check lines
+ *   combined_intransit  D2C stage for the QC channels; no D2C transfer feed, no open purchase orders; carries Open PO
+ *                       Qty, and keeps a Working Hold / Manual Check sale-order line backed by units OR open qty
+ *   inventory           qc/inventory.ts: the portals' SOH, same frames / location / entity rules as the D2C stage;
+ *                       Stock Type of an in-transit line = its Final Status
+ *   final_sku           D2C stage (Final SKU, Split1, Split2, Sheet35(2), Final Sheet35(2), gaps) with Open PO Qty as
+ *                       a second units column (split like the stock, counted in Total Final Units)
  *   entity              D2C stage, unchanged
- *   summary             qc/summary.ts: per channel SOH / in transit / GMV / COGS, shipments per Final Status
+ *   summary             qc/summary.ts: per channel SOH / units per status / open PO / GMV / COGS, shipments per Final
+ *                       Status
  */
+
+/** Which copy of an input a QC build used (result.inputsUsed; the workbook's Files_Used sheet). */
+export interface QcInputUsed {
+  name: string;
+  /**
+   * date = the day's own copy, earlier = an earlier day's, history = GRN history, pepims = read from PEPIMS now,
+   * uniware = exported from Uniware now (2026-12-10), missing
+   */
+  from: 'date' | 'earlier' | 'history' | 'pepims' | 'uniware' | 'missing';
+  day: string | null;
+  at: string | null;
+}
 
 export interface QcSettings extends IntransitSettings {
   /** Delivered more than this many days ago with no GRN = received (default QC_DELIVERED_DAYS). */
   deliveredDays?: number;
+  /** The copies the build's files are (qc/build.ts): the workbook's Files_Used sheet. */
+  filesUsed?: QcInputUsed[];
+  /** Files a build for today could not have fresh (qc/build.ts staleNotes): on the Summary. */
+  staleNotes?: string[];
 }
 
 /** Inputs a QC build cannot do without. */
@@ -83,9 +106,13 @@ export const runQcPipeline = async (settings: QcSettings, onLog?: (line: string)
     })],
     ['quantities', () => quantities.run(ctx)],
     ['b2b_orders', () => b2bOrders.run(ctx)],
-    ['combined_intransit', () => runCombined(ctx, { allowedChannels: pepimsNames(), transferFeed: false, purchaseOrders: false })],
+    ['open_po', () => openPo.run(ctx)],
+    ['combined_intransit', () => runCombined(ctx, {
+      allowedChannels: pepimsNames(), transferFeed: false, purchaseOrders: false,
+      carryCols: [QC_OPEN_PO.COLUMN], backedBy: ['final Intransit units', QC_OPEN_PO.COLUMN],
+    })],
     ['inventory', () => inventory.run(ctx, has)],
-    ['final_sku', () => finalSku.run(ctx)],
+    ['final_sku', () => finalSku.runFinalSku(ctx, { extraUnits: [QC_OPEN_PO.COLUMN] })],
     ['entity', () => entity.run(ctx)],
     ['summary', () => summary.run(ctx)],
   ];

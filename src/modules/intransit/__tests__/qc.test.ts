@@ -102,6 +102,16 @@ describe('channelSummary: Consider? = Yes rows of Sheet35(2), per channel', () =
     expect(rows[0]).toMatchObject({ channel: 'Zepto', sohUnits: 10, intransitUnits: 5, units: 15, gmv: 1500, cogs: 300, cogsSplit: 1, unpricedUnits: 0 });
     expect(rows.find((r) => r.channel === 'Nykaa')).toMatchObject({ sohUnits: 3, gmv: 0, unpricedUnits: 3 });
   });
+
+  it('in transit per status, Open PO apart, both in Total / GMV / COGS (2026-12-10)', () => {
+    const s35 = Frame.fromRows(['Channel type', 'Stock Type', 'Consider?', 'Final Units', 'Open PO Qty', 'MRP', 'COGS (With TAX)'], [
+      ['Zepto', 'SOH', 'Yes', 10, 0, 100, 20], ['Zepto', 'Working', 'Yes', 4, 6, 100, 20], ['Zepto', 'RTS', 'Yes', 3, 0, 100, 20],
+      ['Zepto', 'Working Hold', 'Yes', 0, 2, 100, 20], ['Zepto', 'Working', 'No', 50, 50, 100, 20], ['Zepto', 'Odd', 'Yes', 1, 0, 100, 20],
+    ]);
+    const z = channelSummary(s35)[0];
+    expect(z.statusUnits).toEqual({ Working: 4, 'Working Hold': 0, RTS: 3, Intransit: 0, 'Manual Check': 1 });
+    expect(z).toMatchObject({ sohUnits: 10, intransitUnits: 8, openPoUnits: 8, units: 26, gmv: 2600, cogs: 520 });
+  });
 });
 
 describe('the D2C shipments stage with the QC rules (10 days, QC GRN tables)', () => {

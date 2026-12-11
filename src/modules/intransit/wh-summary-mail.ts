@@ -13,13 +13,14 @@ import { UNSYNCED_TABLE_TITLE, type WhSummaryRow } from './stages/wh-summary';
  * send whSummaryMail(...); GET /intransit/runs/:id/mail shows the same HTML in the browser meanwhile.
  */
 
-const HEADER_BG = '#c6efce';
+// the table look, shared with the B2B report's mail (qc/qc-mail.ts)
+export const HEADER_BG = '#c6efce';
 const BORDER = '1px solid #000';
-const CELL = `border:${BORDER};padding:4px 10px;font-family:Calibri,Arial,sans-serif;font-size:14px;`;
+export const CELL = `border:${BORDER};padding:4px 10px;font-family:Calibri,Arial,sans-serif;font-size:14px;`;
 
-const inr = (n: number): string => Math.round(n).toLocaleString('en-IN');
+export const inr = (n: number): string => Math.round(n).toLocaleString('en-IN');
 const pct = (n: number): string => `${(n * 100).toFixed(1)}%`;
-const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export interface WhSummaryMail {
   subject: string;
@@ -39,7 +40,7 @@ export const whTotal = (rows: WhSummaryRow[]): MailRow => rows.reduce<MailRow>(
 );
 
 const MAIL_HEAD = ['WHs', 'GMV', 'Units', 'COGS (With Tax)', 'COGS Split'];
-const P_STYLE = 'font-family:Calibri,Arial,sans-serif;font-size:14px;';
+export const P_STYLE = 'font-family:Calibri,Arial,sans-serif;font-size:14px;';
 
 /** One WH table with its Total line, as HTML and as text lines. */
 const whTable = (rows: WhSummaryRow[]): { html: string; text: string[] } => {

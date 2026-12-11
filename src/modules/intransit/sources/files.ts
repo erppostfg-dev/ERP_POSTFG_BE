@@ -62,7 +62,9 @@ export const readXlsxSheet = (raw: Uint8Array, sheet: string): string[][] | null
   if (!wbx || !rels) return null;
   // the relationship id's prefix is usually r:, but any name works (BigBasket's GRN mails: relationships:id)
   const rid = [...strFromU8(wbx).matchAll(/<sheet\b[^>]*\bname="([^"]*)"[^>]*\s[A-Za-z][\w.-]*:id="([^"]+)"/g)].find((m) => unesc(m[1]) === sheet)?.[2];
-  const target = rid && new RegExp(`<Relationship\\b[^>]*\\bId="${rid}"[^>]*\\bTarget="([^"]+)"`).exec(strFromU8(rels))?.[1];
+  // Id and Target in either order (the Open Sale report, 2026-12-09, writes Target first)
+  const rel = rid ? [...strFromU8(rels).matchAll(/<Relationship\b[^>]*>/g)].map((m) => m[0]).find((r) => r.includes(` Id="${rid}"`)) : undefined;
+  const target = rel ? /\bTarget="([^"]+)"/.exec(rel)?.[1] : undefined;
   if (!target) return null;
   const part = target.startsWith('/') ? target.slice(1) : `xl/${target}`;
   const files = unzipSync(raw, { filter: (f) => f.name === part || f.name === 'xl/sharedStrings.xml' });

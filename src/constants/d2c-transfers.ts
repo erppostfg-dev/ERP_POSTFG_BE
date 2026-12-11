@@ -74,6 +74,12 @@ export const D2C_STATE_KEY = {
   SO_SERIAL: 'd2c:so-serial',
   SETTINGS: 'd2c:settings',
   SYNC: 'd2c:sync',
+  /** The Open Sale SKU Transfer mail runs (2026-12-09, open-sale/ledger.ts). */
+  OPEN_SALE_MAIL: 'd2c:open-sale-mail',
+  /** The saved Uniware web login (encrypted) for invoice PDFs (2026-12-09, uniware-docs/session.ts). */
+  UNIWARE_WEB_SESSION: 'd2c:uniware-web-session',
+  /** Invoice PDF attach runs: per-invoice tries / back-off + the last run (uniware-docs/attach.service.ts). */
+  INVOICE_DOCS: 'd2c:invoice-docs',
   /** What the migration inserted (channels, permission rows), for its down(). */
   MIGRATION: 'd2c:migration',
 } as const;
@@ -135,6 +141,26 @@ export const d2cReferenceId = (facilityCode: string, poDate: string, type: strin
   const [y, mo, d] = ymd(poDate);
   return `${facilityCode}|${String(d).padStart(2, '0')}${MONTH_SHORT[mo - 1]}${y}|${D2C_REFERENCE_TAG[type] ?? ''}${serial}`;
 };
+
+/**
+ * Open Sale reference ID (user, 2026-12-09): <location PO prefix>|<DD><Mon><YYYY>|<NN>|<tag>, e.g.
+ * mCaff_Mumbai2|09Dec2026|01|Op. NN = that location's serial of the PO date, 2 digits (100+ in full).
+ */
+export const d2cOpenSaleReferenceId = (prefix: string, poDate: string, serial: number, tag: string): string => {
+  const [y, mo, d] = ymd(poDate);
+  return `${prefix}|${String(d).padStart(2, '0')}${MONTH_SHORT[mo - 1]}${y}|${String(serial).padStart(2, '0')}|${tag}`;
+};
+
+/** The tag of an Open Sale reference: the remark's first two letters as written (spaces and '|' dropped); none -> 'NA'. */
+export const d2cOpenSaleRefTag = (remark: string | null | undefined): string =>
+  (remark ?? '').replace(/[\s|]+/g, '').slice(0, 2) || 'NA';
+
+/**
+ * The tag of an uploaded transfer's generated reference (user, 2026-12-10: To|Date|Sno|first 2 letters of Priority):
+ * the priority's first two letters / digits (other characters dropped); none -> 'NA'. P1 -> P1, "Super urgent!" -> Su.
+ */
+export const d2cPriorityRefTag = (priority: string | null | undefined): string =>
+  (priority ?? '').replace(/[^A-Za-z0-9]+/g, '').slice(0, 2) || 'NA';
 
 /** Uniware SO code: erp_int_<yyyymmdd><NNN>, e.g. erp_int_20261203001. A code is the tool's own when it starts with any OWN_SO_PREFIXES. */
 export const isOwnD2cCode = (code: string): boolean => {
@@ -246,42 +272,56 @@ export const D2C_TAB = {
 export type D2cTab = (typeof D2C_TAB)[keyof typeof D2C_TAB];
 
 /** Where a transfer came from: the source of its `created` log row. */
-export const D2C_SOURCE = { SCREEN: 'screen', BULK_CSV: 'bulk_csv' } as const;
+/** system (2026-12-09): made by the Open Sale SKU Transfer mail. */
+export const D2C_SOURCE = { SCREEN: 'screen', BULK_CSV: 'bulk_csv', SYSTEM: 'system' } as const;
 
 /** Source tags of the timeline (plan 2.4). */
 export const D2C_SOURCE_TAG: Record<string, string> = {
   screen: 'TOOL', bulk_csv: 'TOOL', tool_api: 'TOOL · API', uniware: 'UNIWARE', system: 'SYSTEM',
 };
 
-/** Upload template (plan 5.1 + decision 1): PEPIMS's columns, then ours. */
-export const D2C_UPLOAD_COLUMN = {
-  CHANNEL: 'Channel',
-  LOCATION: 'Location',
-  PO_DATE: 'PO Date',
-  PO_NUMBER: 'PO Number',
-  SR_NO: 'Sr No',
-  SKU_NAME: 'SKU Name',
-  SKU_CODE: 'SKU Code',
-  CHANNEL_SKU_CODE: 'Channel SKU Code',
-  QTY: 'Qty',
-  GMV: 'GMV',
-  PO_VALUE: 'PO Value',
-  DISPATCH_LOCATION: 'Dispatch Location',
-  PRIORITY: 'Priority',
-  GROUP: 'Group',
-  TYPE: 'Type',
-  PO_EXPIRY_DATE: 'PO Expiry Date',
-  /** Optional: needed only when the route has 2+ Uniware channels (2026-11-03). */
-  UNIWARE_CHANNEL: 'Uniware Channel',
-} as const;
-export const D2C_UPLOAD_COLUMNS: readonly string[] = Object.values(D2C_UPLOAD_COLUMN);
 /**
- * Columns a file must have (Priority, Type, expiry have defaults; PO Number is optional: filled = the transfer's PO number,
- * empty = generated; Sr No, GMV, PO Value, Channel SKU Code are ignored).
+ * Upload columns (user, 2026-12-10: Date | To | From | SKU | Qty | Priority | Remark | Separate). Each field has its
+ * label (template header + messages) and the other names it is read under: headers are compared lower case, letters
+ * and digits only, so old files (PEPIMS columns: Location, Dispatch Location, PO Date, SKU Code, ...) still read.
+ * Fields with template: false are read when present but not offered. Not read at all (user, 2026-12-10): Channel (every
+ * upload is D2C_UPLOAD_CHANNEL) and PO Number (always generated).
  */
-export const D2C_UPLOAD_REQUIRED: readonly string[] = [
-  D2C_UPLOAD_COLUMN.CHANNEL, D2C_UPLOAD_COLUMN.LOCATION, D2C_UPLOAD_COLUMN.PO_DATE, D2C_UPLOAD_COLUMN.SKU_CODE, D2C_UPLOAD_COLUMN.QTY,
-  D2C_UPLOAD_COLUMN.DISPATCH_LOCATION,
+export interface D2cUploadField { label: string; aliases: readonly string[]; required: boolean; template: boolean }
+export const D2C_UPLOAD_FIELDS = {
+  poDate: { label: 'Date', aliases: ['date', 'podate'], required: true, template: true },
+  location: { label: 'To', aliases: ['to', 'location', 'tolocation', 'tofacility'], required: true, template: true },
+  sender: { label: 'From', aliases: ['from', 'dispatchlocation', 'dispatchfacility'], required: true, template: true },
+  skuCode: { label: 'SKU', aliases: ['sku', 'skucode'], required: true, template: true },
+  qty: { label: 'Qty', aliases: ['qty', 'quantity'], required: true, template: true },
+  priority: { label: 'Priority', aliases: ['priority'], required: false, template: true },
+  remarks: { label: 'Remark', aliases: ['remark', 'remarks'], required: false, template: true },
+  separate: { label: 'Separate', aliases: ['separate', 'seperate'], required: false, template: true },
+  /** Only for a route with 2+ Uniware channels (the check asks for it); not in the template. */
+  uniwareChannel: { label: 'Uniware Channel', aliases: ['uniwarechannel'], required: false, template: false },
+  group: { label: 'Group', aliases: ['group'], required: false, template: false },
+  type: { label: 'Type', aliases: ['type'], required: false, template: false },
+  expiry: { label: 'PO Expiry Date', aliases: ['poexpirydate', 'expiry', 'expirydate'], required: false, template: false },
+  skuName: { label: 'SKU Name', aliases: ['skuname'], required: false, template: false },
+} as const satisfies Record<string, D2cUploadField>;
+export type D2cUploadFieldKey = keyof typeof D2C_UPLOAD_FIELDS;
+/** Field -> its upload label ("sender" -> "From"); used in the upload's messages and sent with each issue. */
+export const D2C_UPLOAD_LABEL: Record<string, string> = Object.fromEntries(Object.entries(D2C_UPLOAD_FIELDS).map(([k, v]) => [k, v.label]));
+/** Every uploaded transfer's channel (user, 2026-12-10: internal transfers, McaffeineB2C). */
+export const D2C_UPLOAD_CHANNEL = 'McaffeineB2C';
+/** Separate column: these mean yes / no (lower case); anything else is a row error. */
+export const D2C_SEPARATE_YES: readonly string[] = ['yes', 'y', '1', 'true'];
+export const D2C_SEPARATE_NO: readonly string[] = ['no', 'n', '0', 'false', ''];
+/** The Group of a transfer made for one Separate SKU (shown in the list / export Group column). */
+export const D2C_SEPARATE_GROUP = (sku: string): string => `Separate · ${sku}`;
+/** Template sample rows (dummy SKUs on purpose: an unedited template cannot import); the date is filled with today. */
+export const D2C_UPLOAD_SAMPLE: readonly (readonly string[])[] = [
+  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_1', '24', 'P1', '', 'No'],
+  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_2', '12', 'P1', '', 'No'],
+  ['Mumbai2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_3', '6', 'P1', '', 'Yes'],
+  ['Gurgaon3', 'GGN_WAREHOUSE', 'SAMPLE_SKU_4', '30', 'P0', 'Urgent restock', 'No'],
+  ['Gurgaon3', 'GGN_WAREHOUSE', 'SAMPLE_SKU_5', '8', 'P0', 'Urgent restock', '1'],
+  ['Bangalore2', 'MUM_WAREHOUSE2', 'SAMPLE_SKU_6', '40', '', '', ''],
 ];
 
 export const D2C_LIMITS = {
@@ -297,6 +337,10 @@ export const D2C_LIMITS = {
   PO_NUMBER_MAX: 255,
   /** Priority: any text up to this length (master_purchase_orders.transferPriority varchar(500); was 20 until 2026-11-30). */
   PRIORITY_MAX: 500,
+  /** Upload: a Date further than this many days from today gets a warning (Excel may have swapped day and month). */
+  UPLOAD_DATE_WARN_DAYS: 30,
+  /** Generated tagged reference: at most this many serials skipped because the number is already used. */
+  TAGGED_REF_MAX_TRIES: 100,
   /** List paging, as PO Overview. */
   DEFAULT_PAGE_SIZE: 100,
   MAX_PAGE_SIZE: 500,
@@ -349,6 +393,12 @@ export const D2C_ROUTES = {
   /** Phase 6: the Uniware status sync. */
   SYNC: '/sync',
   SYNC_STATUS: '/sync-status',
+  /** The Open Sale SKU Transfer mail (2026-12-09): its record, and Check mail now. */
+  OPEN_SALE_MAIL: '/open-sale-mail',
+  UNIWARE_SESSION: '/uniware-session',
+  INVOICE_DOCS: '/invoice-docs',
+  AUTO_REPORT: '/auto-report',
+  OPEN_SALE_MAIL_RUN: '/open-sale-mail/run',
   /** Phase 7: inward POs (one per dispatched invoice) + GRN + variance reason. */
   INVOICES: '/invoices',
   CREATE_INWARD_PO: '/create-inward-po',
@@ -445,6 +495,12 @@ export const D2C_INWARD_PO = {
   EXPIRY_DAYS: 15,
   /** "Receive by" picked in the Create inward PO dialog: offered as today + this many days. */
   RECEIVE_BY_DEFAULT_DAYS: 7,
+  /** Automatic inward PO of a same-city transfer at picklist (user, 2026-12-09): receive by today + this many days. */
+  AUTO_RECEIVE_BY_DAYS: 7,
+  /** At most this many automatic inward POs per sync run (oldest first; the rest wait for the next run). */
+  AUTO_MAX_PER_RUN: 20,
+  /** Remark of the automatic request's log row. */
+  AUTO_REMARK: 'auto: same city, picklist',
 } as const;
 
 /** Sale order item statuses after which the item can no longer be cancelled from the tool (shipped, or already gone). */
@@ -501,7 +557,56 @@ export const D2C_PACKAGE_STATUS = {
   /** Ready to ship or further (sets the header's RTS date). */
   RTS: ['READY_TO_SHIP', 'MANIFESTED'] as readonly string[],
   CANCELLED: 'CANCELLED',
+  /**
+   * A picklist exists, or the package is further on (2026-12-09, same-city auto inward PO). CREATED (allocated, no
+   * picklist yet) and CANCELLED are not in it.
+   */
+  PICKLIST: ['PICKING', 'PICKED', 'PACKED', 'READY_TO_SHIP', 'MANIFESTED', 'DISPATCHED', 'SHIPPED', 'DELIVERED', 'RETURN_EXPECTED', 'RETURNED'] as readonly string[],
 } as const;
 
 /** The SO line price (user, 2026-11-03): 15% of the line's MRP (tax included), rounded to paise. */
 export const d2cSoUnitPrice = (mrp: number): number => Math.round(mrp * D2C_PRICE.SO_MRP_SHARE * 100) / 100;
+
+/**
+ * Invoice PDF onto the inward PO in Uniware (user, 2026-12-09; plan open-sale-r2-plan-v2 s.5): the documents of a PO
+ * live under identifier PO-<code>; the document host is reached with a capability minted with the saved web login.
+ */
+export const D2C_INVOICE_DOCS = {
+  /** Timer: first run this long after start, then every RUN_MINUTES. */
+  FIRST_DELAY_MS: 2 * 60_000,
+  RUN_MINUTES: 30,
+  LOCK: 'd2c-invoice-attach',
+  /** Invoices per run (oldest inward PO first). */
+  MAX_PER_RUN: 20,
+  /** Uniware's ceiling for one document. */
+  MAX_BYTES: 2 * 1024 * 1024,
+  /** Back-off after a failed try: 1, 2, 4 ... runs, at most this long; after MAX_TRIES it stops and mails once. */
+  BACKOFF_MAX_MS: 6 * 60 * 60_000,
+  MAX_TRIES: 10,
+  /** shipment_logs marker of a done attach: action field_changed, field_name this, new_value = the inward PO code. */
+  MARKER_FIELD: 'inwardPoInvoicePdf',
+  /** The file name on the PO. */
+  fileName: (invoiceNo: string): string => `Invoice_${invoiceNo.replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`,
+  /** Mint check of a submitted login: an identifier no PO uses (pre-FG: mint works for any identifier). */
+  HEALTHCHECK_ID: 'PO-ERP-SESSION-HEALTHCHECK',
+  /** Advisory life of a Uniware web login (Google sign-in, about 10 h); staleness is decided by a refused mint. */
+  SESSION_HOURS: 10,
+  TIMEOUT_MS: 30_000,
+  /** Uniware web paths (pre-FG lib/uniware/endpoints.ts, measured 2026-09-01). */
+  PATH: {
+    AUTH: '/data/document/auth/details/get',
+    LIST: '/documents/list',
+    UPLOAD: '/document/V2/upload',
+    UPLOAD_ACK: '/document/V2/acknowledge/upload',
+  },
+  /**
+   * Where the invoice PDF is read from (probe 2026-12-10, package KW/SP/27/00135 at KOL_WAREHOUSE): invoice/details/get
+   * by shippingPackageCode answers the PDF (base64, field "invoice"; getInvoiceLabel gave the same 23 KB file). By
+   * invoiceCode it is refused (unknown field). Uniware REST POST at the SENDER facility; findPdf takes the PDF out.
+   * null would turn the attach off (its mode says so).
+   */
+  PDF_CALL: {
+    path: '/services/rest/v1/invoice/details/get',
+    body: (f) => ({ shippingPackageCode: f.shippingPackageCode }),
+  } as null | { path: string; body: (f: { shippingPackageCode: string; invoiceCode: string | null }) => Record<string, unknown> },
+} as const;
