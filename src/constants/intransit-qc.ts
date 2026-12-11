@@ -45,6 +45,25 @@ export type QcStatus = (typeof QC_STATUS_ORDER)[number];
 export const QC_NO_STATUS: QcStatus = 'Manual Check';
 
 /**
+ * The B2B report's Stock Types in the order of the flow (user, 2026-12-11): what Uniware has not allocated yet, then
+ * the PO's stage (Working, Working Hold, RTS, Dispatched), Manual Check (stage unknown); stock on hand ('SOH') apart.
+ *   - 'Unallocated (Uniware)' = the Open PO Qty (Unallocated + Unfulfillable) of Working / Working Hold lines as rows
+ *     of its own, counted in Total Units. A Manual Check line counts its Open PO Qty in its own units (Manual Check =
+ *     all the units of POs whose stage is not known). The Open PO Qty column stays beside the status rows as a memo
+ *     (never added again).
+ *   - 'Dispatched' is the Final Status 'Intransit' (renamed in the B2B workbook only; D2C keeps 'Intransit').
+ *   - Total In-transit = Working + RTS + Dispatched (QC_TOTAL_INTRANSIT); Working Hold and Manual Check are apart.
+ */
+export const QC_STOCK = { UNALLOCATED: 'Unallocated (Uniware)', DISPATCHED: 'Dispatched', SOH: 'SOH' } as const;
+export const QC_FLOW = [QC_STOCK.UNALLOCATED, 'Working', 'Working Hold', 'RTS', QC_STOCK.DISPATCHED, 'Manual Check'] as const;
+export type QcFlowType = (typeof QC_FLOW)[number];
+export const QC_TOTAL_INTRANSIT: readonly QcFlowType[] = ['Working', 'RTS', QC_STOCK.DISPATCHED];
+/** The Stock Type of a counted line's Final Status. */
+export const QC_STOCK_TYPE_OF: Readonly<Record<QcStatus, QcFlowType>> = {
+  Working: 'Working', 'Working Hold': 'Working Hold', RTS: 'RTS', Intransit: QC_STOCK.DISPATCHED, 'Manual Check': 'Manual Check',
+};
+
+/**
  * Open PO Qty (user, 2026-12-10): what Uniware still has to allocate or cannot fulfil (Export-B2B Unallocated +
  * Unfulfillable Quantity) on sale orders of POs not yet shipped. RTS / Intransit lines count none (a leftover there is
  * a short shipment); COMPLETE / CANCELLED sale orders count none; never more than ordered - cancelled - already

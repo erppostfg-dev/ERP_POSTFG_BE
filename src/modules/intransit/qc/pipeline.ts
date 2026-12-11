@@ -31,9 +31,11 @@ import type { QcChannelRow } from './summary';
  *   combined_intransit  D2C stage for the QC channels; no D2C transfer feed, no open purchase orders; carries Open PO
  *                       Qty, and keeps a Working Hold / Manual Check sale-order line backed by units OR open qty
  *   inventory           qc/inventory.ts: the portals' SOH, same frames / location / entity rules as the D2C stage;
- *                       Stock Type of an in-transit line = its Final Status
+ *                       Stock Type of an in-transit line = its Final Status (Intransit -> Dispatched), and its Open PO
+ *                       Qty again as an 'Unallocated (Uniware)' row (2026-12-11)
  *   final_sku           D2C stage (Final SKU, Split1, Split2, Sheet35(2), Final Sheet35(2), gaps) with Open PO Qty as
- *                       a second units column (split like the stock, counted in Total Final Units)
+ *                       a second units column (split like the stock; a memo, not in Total Final Units: the Unallocated
+ *                       rows count those units)
  *   entity              D2C stage, unchanged
  *   summary             qc/summary.ts: per channel SOH / units per status / open PO / GMV / COGS, shipments per Final
  *                       Status
@@ -112,7 +114,7 @@ export const runQcPipeline = async (settings: QcSettings, onLog?: (line: string)
       carryCols: [QC_OPEN_PO.COLUMN], backedBy: ['final Intransit units', QC_OPEN_PO.COLUMN],
     })],
     ['inventory', () => inventory.run(ctx, has)],
-    ['final_sku', () => finalSku.runFinalSku(ctx, { extraUnits: [QC_OPEN_PO.COLUMN] })],
+    ['final_sku', () => finalSku.runFinalSku(ctx, { extraUnits: [QC_OPEN_PO.COLUMN], extraInTotal: false })],
     ['entity', () => entity.run(ctx)],
     ['summary', () => summary.run(ctx)],
   ];

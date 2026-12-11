@@ -1,10 +1,10 @@
 import { env } from '../../../config/env';
-import { ERROR_CODES, INTRANSIT_RUN_STATUS, QC_STATUS_ORDER } from '../../../constants';
+import { ERROR_CODES, INTRANSIT_RUN_STATUS, QC_FLOW } from '../../../constants';
 import { appError } from '../../../utils/AppError';
 import { getRun } from '../runs.service';
 import { CELL, esc, HEADER_BG, inr, P_STYLE, type WhSummaryMail } from '../wh-summary-mail';
 import type { QcInputUsed } from './pipeline';
-import type { QcChannelRow } from './summary';
+import { flowUnits, totalIntransit, type QcChannelRow } from './summary';
 
 /*
  * The B2B report's mail (user, 2026-12-10): the channel table of a B2B build (stock on hand, in transit per status,
@@ -12,9 +12,14 @@ import type { QcChannelRow } from './summary';
  * the "B2B daily report" list (POST /intransit/runs/:id/mail/send on a B2B build), never on its own.
  */
 
-const HEAD = ['Channel', 'SOH', ...QC_STATUS_ORDER, 'Open PO', 'Total Units', 'GMV', 'COGS (With Tax)'];
+/** The flow's order (2026-12-11), as the workbook's Summary. */
+const FLOW = QC_FLOW.filter((s) => s !== 'Manual Check');
+const HEAD = ['Channel', ...FLOW, 'Total In-transit', 'Manual Check', 'SOH', 'Total Units', 'GMV', 'COGS (With Tax)'];
 
-const values = (r: QcChannelRow): number[] => [r.sohUnits, ...QC_STATUS_ORDER.map((s) => r.statusUnits?.[s] ?? 0), r.openPoUnits ?? 0, r.units, r.gmv, r.cogs];
+const values = (r: QcChannelRow): number[] => {
+  const f = flowUnits(r);
+  return [...FLOW.map((s) => f[s]), totalIntransit(f), f['Manual Check'], r.sohUnits, r.units, r.gmv, r.cogs];
+};
 
 /** The B2B page (the report opens on its newest build). */
 export const qcPageLink = (): string => `${env.auth.redirectUrl.replace(/\/+$/, '')}/planning/intransit-stock?report=b2b`;
@@ -30,22 +35,22 @@ export const qcSummaryMail = (rows: QcChannelRow[], asOf: string, runId: string,
     v.map((n) => `<td style="${CELL}${extra}text-align:right;">${inr(n)}</td>`).join('')}</tr>`;
   const body = rows.map((r) => tr(r.channel, values(r))).join('') + tr('Total', total, `background:${HEADER_BG};font-weight:bold;`);
   const html = `<!doctype html><html><body style="margin:0;padding:16px;">`
-    + `<p style="${P_STYLE}">B2B / quick-commerce stock as of ${esc(asOf)} (stock on hand + in transit + open PO; report #${esc(runId)}):</p>`
+    + `<p style="${P_STYLE}">B2B / quick-commerce stock as of ${esc(asOf)} (unallocated + in transit + stock on hand; report #${esc(runId)}):</p>`
     + `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;"><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table>`
-    + `<p style="${P_STYLE}">Open PO: what Uniware still has to allocate or cannot fulfil on POs in Working, Working Hold or Manual Check; counted in Total Units, GMV and COGS.</p>`
+    + `<p style="${P_STYLE}">Unallocated (Uniware): what Uniware still has to allocate or cannot fulfil on POs in Working or Working Hold; Manual Check counts every unit of its POs. Total In-transit = Working + RTS + Dispatched. Total Units, GMV and COGS count every column.</p>`
     + (oldFiles.length ? `<p style="${P_STYLE}color:#9c5700;">Not the day's fresh copy: ${esc(oldFiles.join(', '))}.</p>` : '')
     + `<p style="${P_STYLE}">See the details on the B2B page: <a href="${esc(link)}">open the B2B report</a> (sign in to POST FG).</p>`
     + `</body></html>`;
   const w = Math.max(...rows.map((r) => r.channel.length), 5);
   const line = (label: string, v: number[]) => `${label.padEnd(w)}  ${v.map((n, i) => inr(n).padStart(Math.max(HEAD[i + 1].length, 10))).join('  ')}`;
   const text = [
-    `B2B / quick-commerce stock as of ${asOf} (stock on hand + in transit + open PO; report #${runId})`,
+    `B2B / quick-commerce stock as of ${asOf} (unallocated + in transit + stock on hand; report #${runId})`,
     '',
     `${'Channel'.padEnd(w)}  ${HEAD.slice(1).map((h) => h.padStart(Math.max(h.length, 10))).join('  ')}`,
     ...rows.map((r) => line(r.channel, values(r))),
     line('Total', total),
     '',
-    'Open PO: what Uniware still has to allocate or cannot fulfil on POs in Working, Working Hold or Manual Check; counted in Total Units, GMV and COGS.',
+    'Unallocated (Uniware): what Uniware still has to allocate or cannot fulfil on POs in Working or Working Hold; Manual Check counts every unit of its POs. Total In-transit = Working + RTS + Dispatched. Total Units, GMV and COGS count every column.',
     ...(oldFiles.length ? [`Not the day's fresh copy: ${oldFiles.join(', ')}.`] : []),
     `See the details on the B2B page: ${link} (sign in to POST FG).`,
   ].join('\n');
