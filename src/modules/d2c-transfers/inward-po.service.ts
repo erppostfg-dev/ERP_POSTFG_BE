@@ -119,6 +119,8 @@ export const inwardReferenceNo = (f: ReferenceNoFacts): { value: string } | { bl
 export interface InwardReserveFacts {
   soState: string | null;
   soCode: string | null;
+  /** The sale order's Uniware status (sync); CANCELLED = no inward PO from the tool (2026-12-11). */
+  soUniwareStatus?: string | null;
   reference: string | null;
   sender: string | null;
   receiving: string | null;
@@ -144,10 +146,15 @@ export const repickHold = (others: InwardReserveFacts['others']): string | null 
   return held ? `earlier package ${held.shippingPackageCode} was cancelled and has inward PO ${held.inwardPoCode ?? '-'}: cancel it in Uniware first, then create this one` : null;
 };
 
+/** A sale order cancelled in Uniware: its inward PO is made by hand there, never by the tool (user, 2026-12-11). */
+export const isSoCancelled = (status: string | null | undefined): boolean => (status ?? '').trim().toUpperCase() === D2C_PACKAGE_STATUS.CANCELLED;
+export const SO_CANCELLED_BLOCK = 'sale order cancelled in Uniware: its inward PO is made by hand in Uniware';
+
 /** Why an inward PO cannot be made for this invoice now, or null (plan 5.5 reserve). */
 export const inwardReserveBlock = (f: InwardReserveFacts): string | null => {
   const i = f.invoice;
   if (f.soState !== R.CREATED || !f.soCode) return 'its transfer has no sale order in Uniware';
+  if (isSoCancelled(f.soUniwareStatus)) return SO_CANCELLED_BLOCK;
   if (i.packageStatus === D2C_PACKAGE_STATUS.CANCELLED) return 'the invoice is not dispatched';
   // same city: from the picklist on (2026-12-09); else only once dispatched
   if (!i.dispatchedAt && !picklistReady(f)) return isSameCity(f.senderCity, f.receivingCity) ? 'no picklist yet in Uniware' : 'the invoice is not dispatched';
@@ -330,7 +337,7 @@ const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: 
     const [senderCity, receivingCity] = [await cityOf(m, po.facility), await cityOf(m, receiving)];
     const all = await invoicesOf(m, uid);
     const others = all.filter((x) => String(x.id) !== String(invoiceId));
-    const facts: InwardReserveFacts = { soState: po.soState, soCode: po.orderNo1, reference: po.poNumber, sender: po.facility, receiving, senderCity, receivingCity, route, invoice: inv, others };
+    const facts: InwardReserveFacts = { soState: po.soState, soCode: po.orderNo1, soUniwareStatus: po.uniwareStatus, reference: po.poNumber, sender: po.facility, receiving, senderCity, receivingCity, route, invoice: inv, others };
     const block = inwardReserveBlock(facts);
     if (block) throw appError(ERROR_CODES.D2C_NOT_EDITABLE, `${po.transferCode as string} invoice ${no}`, block);
     // the PO is created at the receiving facility: the gate checks it (and, when not open, the sender too)

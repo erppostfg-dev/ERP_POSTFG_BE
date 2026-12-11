@@ -4,7 +4,7 @@ import {
   D2C_INVOICE_DOCS, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STAGE, ERROR_CODES, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
 } from '../../constants';
 import { appError } from '../../utils/AppError';
-import { currentAutoInwardMode, facilityAllowed } from './auto-inward';
+import { AUTO_NEVER, currentAutoInwardMode, facilityAllowed } from './auto-inward';
 import { isSameCity } from './inward-po.service';
 import { readSettings } from './settings';
 import { testScopeSql } from './test-mode';
@@ -127,10 +127,11 @@ export const autoReport = async (rawDays: unknown) => {
        LEFT JOIN ${TABLES.MASTER_FACILITIES} rf ON rf.id = d.transfer_facility_id
        LEFT JOIN ${TABLES.MASTER_FACILITIES} sf ON sf.id = p.facilityId
       WHERE p.transferCode IS NOT NULL AND p.soState = ? AND p.transferStage <> ? AND COALESCE(i.package_status, '') <> ? AND i.created_at >= ?
+        AND UPPER(TRIM(COALESCE(p.uniwareStatus, ''))) <> ? AND COALESCE(i.package_status, '') NOT IN (?)
         AND LOWER(TRIM(COALESCE(sf.pickup_location, ''))) <> '' AND LOWER(TRIM(sf.pickup_location)) = LOWER(TRIM(COALESCE(rf.pickup_location, '')))${scope.sql}
       ORDER BY i.created_at DESC, i.id DESC LIMIT ?`,
     [SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED, D2C_PACKAGE_STATUS.CANCELLED, R.CREATED, R.REQUESTED, R.UNKNOWN,
-      R.CREATED, D2C_STAGE.CANCELLED, D2C_PACKAGE_STATUS.CANCELLED, from, ...scope.args, MAX_ROWS],
+      R.CREATED, D2C_STAGE.CANCELLED, D2C_PACKAGE_STATUS.CANCELLED, from, D2C_PACKAGE_STATUS.CANCELLED, AUTO_NEVER, ...scope.args, MAX_ROWS],
   );
   const auto: AutoRow[] = autoRows.filter((r) => isSameCity(r.scity as string | null, r.rcity as string | null)).map((r) => {
     const state = (r.inward_po_state as string | null) ?? null;

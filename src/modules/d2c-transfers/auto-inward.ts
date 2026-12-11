@@ -23,6 +23,7 @@ import { UniwarePoster } from './uniware-transfers';
  */
 
 const R = D2C_REQUEST_STATE;
+export const AUTO_NEVER: readonly string[] = ['RETURN_EXPECTED', 'RETURNED'];
 const LOG = '[d2c-auto-inward]';
 
 export interface AutoInwardCounts {
@@ -59,13 +60,15 @@ export const currentAutoInwardMode = (settings: Pick<D2cSettings, 'live'>): Live
   { envWrites: env.d2c.uniwareWrites, settingsLive: settings.live === true, since: env.d2c.autoInward.since, facilities: env.d2c.autoInward.facilities },
 );
 
-const PICKLIST = D2C_PACKAGE_STATUS.PICKLIST as string[];
+/** Picklist made or later, but never a returned package (2026-12-11: a return is not a transfer to receive). */
+const PICKLIST = (D2C_PACKAGE_STATUS.PICKLIST as string[]).filter((s) => !AUTO_NEVER.includes(s));
 const cityEq = `(LOWER(TRIM(COALESCE(sf.pickup_location, ''))) <> '' AND LOWER(TRIM(sf.pickup_location)) = LOWER(TRIM(COALESCE(rf.pickup_location, ''))))`;
 
 export interface AutoCandidate { id: string; receiving: string | null }
 
 /**
- * Invoices for an automatic inward PO: no inward PO yet, picklist made, same city, SO created, transfer not cancelled /
+ * Invoices for an automatic inward PO: no inward PO yet, picklist made (not returned), same city, SO created and not
+ * CANCELLED in Uniware, transfer not cancelled /
  * closed, no earlier cancelled package holding an inward PO; first seen after `since` (when given). Oldest first.
  */
 export const autoInwardCandidates = async (o: { since: string | null; ids?: string[]; scope: { sql: string; args: unknown[] }; limit: number }): Promise<AutoCandidate[]> => {
@@ -78,11 +81,12 @@ export const autoInwardCandidates = async (o: { since: string | null; ids?: stri
        LEFT JOIN ${TABLES.MASTER_FACILITIES} rf ON rf.id = d.transfer_facility_id
        LEFT JOIN ${TABLES.MASTER_FACILITIES} sf ON sf.id = p.facilityId
       WHERE p.transferCode IS NOT NULL AND p.soState = ? AND p.transferStage NOT IN (?, ?)
+        AND UPPER(TRIM(COALESCE(p.uniwareStatus, ''))) <> ?
         AND i.inward_po_state IS NULL AND i.package_status IN (?) AND ${cityEq}
         AND NOT EXISTS (SELECT 1 FROM ${TABLES.PO_INVOICES} o WHERE o.po_uid = i.po_uid AND o.id <> i.id AND o.package_status = ? AND o.inward_po_state IN (?, ?, ?))
         ${since ? 'AND i.created_at >= ? AND p.soRequestedAt >= ?' : ''}${ids ? ' AND p.uid IN (?)' : ''}${o.scope.sql}
       ORDER BY i.id LIMIT ?`,
-    [R.CREATED, D2C_STAGE.CANCELLED, D2C_STAGE.CLOSED, PICKLIST, D2C_PACKAGE_STATUS.CANCELLED, R.CREATED, R.REQUESTED, R.UNKNOWN,
+    [R.CREATED, D2C_STAGE.CANCELLED, D2C_STAGE.CLOSED, D2C_PACKAGE_STATUS.CANCELLED, PICKLIST, D2C_PACKAGE_STATUS.CANCELLED, R.CREATED, R.REQUESTED, R.UNKNOWN,
       ...(since ? [since, since] : []), ...(ids ? [ids] : []), ...o.scope.args, o.limit],
   );
   return rows.map((r) => ({ id: String(r.id), receiving: r.receiving }));
