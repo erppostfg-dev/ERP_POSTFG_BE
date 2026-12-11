@@ -1,6 +1,6 @@
 import type { EntityManager } from 'typeorm';
 import { describe, expect, it } from 'vitest';
-import { D2C_DEFAULT_SETTINGS, D2C_STATE_KEY, d2cOpenSaleRefTag, d2cOpenSaleReferenceId } from '../../../constants';
+import { D2C_DEFAULT_SETTINGS, D2C_STATE_KEY, d2cOpenSaleReferenceId } from '../../../constants';
 import { openSaleTagOf, peekReferences, prefixDayLike, prefixOfReference, RefSerials, serialOfReference } from '../reference';
 
 /*
@@ -59,15 +59,6 @@ describe('Open Sale reference shape', () => {
     expect(d2cOpenSaleReferenceId('mCaff_Mumbai2', DAY, 1, 'Op')).toBe('mCaff_Mumbai2|09Dec2026|01|Op');
     expect(d2cOpenSaleReferenceId('mCaff_Mumbai2', DAY, 12, 'lo')).toBe('mCaff_Mumbai2|09Dec2026|12|lo');
     expect(d2cOpenSaleReferenceId('mCaff_Mumbai2', DAY, 104, 'lo')).toBe('mCaff_Mumbai2|09Dec2026|104|lo');
-  });
-
-  it('tag = first two letters as written; blank -> NA', () => {
-    expect(d2cOpenSaleRefTag('OpenSaleSuperUrgent')).toBe('Op');
-    expect(d2cOpenSaleRefTag('lowAgeSKU')).toBe('lo');
-    expect(d2cOpenSaleRefTag(' a b|c')).toBe('ab');
-    expect(d2cOpenSaleRefTag('')).toBe('NA');
-    expect(d2cOpenSaleRefTag(null)).toBe('NA');
-    expect(d2cOpenSaleRefTag('|')).toBe('NA');
   });
 
   it('the parser reads both shapes', () => {
@@ -182,7 +173,7 @@ describe('upload references: never an existing or a typed number (2026-12-10)', 
   it('the Open Sale mail and the upload share the counter of a location and day', async () => {
     const db = fakeDb();
     const refs = await RefSerials.open(db.m, settings, DAY);
-    expect(await refs.nextTaggedRef('mCaff_Mumbai2', DAY, d2cOpenSaleRefTag('OpenSale'))).toBe(T('01', 'Op'));
+    expect(await refs.nextTaggedRef('mCaff_Mumbai2', DAY, 'P0')).toBe(T('01', 'P0'));
     expect(await refs.nextTaggedRef('mCaff_Mumbai2', DAY, 'P1')).toBe(T('02'));
   });
 });

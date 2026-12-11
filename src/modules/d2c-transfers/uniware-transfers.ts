@@ -319,6 +319,8 @@ export const classifyPo = (err: unknown): ErrorClass => {
 
 export interface PoDetail {
   code: string; status: string; vendorCode: string | null;
+  /** 'MANUAL' / 'Manual' for one made in Uniware's screen; created = ISO time (2026-12-11). */
+  type?: string | null; created?: string | null;
   /** custom field name -> value */
   fields: Record<string, string>;
   items: { sku: string; qty: number; pending: number; rejected: number; received: number }[];
@@ -330,6 +332,8 @@ export const poDetailOf = (body: Record<string, unknown>): PoDetail => ({
   code: str(body.code ?? body.purchaseOrderCode),
   status: str(body.statusCode).toUpperCase(),
   vendorCode: str(body.vendorCode) || null,
+  type: str(body.type) || null,
+  created: numOrNull(body.created) !== null ? new Date(numOrNull(body.created) as number).toISOString() : null,
   fields: Object.fromEntries(((body.customFieldValues as Record<string, unknown>[] | undefined) ?? [])
     .map((f) => [str(f.fieldName ?? f.name), str(f.fieldValue ?? f.value)] as [string, string]).filter(([k]) => k)),
   items: ((body.purchaseOrderItems as Record<string, unknown>[] | undefined) ?? []).map((i) => ({

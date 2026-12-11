@@ -112,17 +112,17 @@ describe('sheet', () => {
 });
 
 describe('one draft per From + To + Remark', () => {
-  it('two remarks on one lane are two drafts with their own tag; all P0 (2026-12-10)', () => {
+  it('two remarks on one lane are two drafts; all P0, reference tag P0 (2026-12-11)', () => {
     const g = groupsOf([line(), line({ sku: 'MCAFF_B', remark: 'lowAgeSKU' }, 3), line({ remark: 'opensalesuperurgent ' }, 4)], facts);
     expect(g.map((x) => [x.group, x.priority, x.tag, x.lines.length])).toEqual([
-      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #opensalesuperurgent', 'P0', 'Op', 2],
-      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #lowagesku', 'P0', 'lo', 1],
+      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #opensalesuperurgent', 'P0', 'P0', 2],
+      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #lowagesku', 'P0', 'P0', 1],
     ]);
   });
 
-  it('a blank remark is its own draft, tag NA; a long remark stays under the group limit', () => {
+  it('a blank remark is its own draft, tag P0; a long remark stays under the group limit', () => {
     const g = groupsOf([line({ remark: '' }), line({ remark: 'x'.repeat(300) }, 3)], facts);
-    expect(g[0].tag).toBe('NA');
+    expect(g[0].tag).toBe('P0');
     expect(g[0].group.endsWith(' #')).toBe(true);
     expect(g[1].group.length).toBeLessThanOrEqual(100);
     expect(groupKeyOfName(g[1].group)).toBe(g[1].key);

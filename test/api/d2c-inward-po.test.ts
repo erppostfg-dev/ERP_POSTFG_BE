@@ -153,12 +153,22 @@ describe('create inward PO', () => {
 
   it('refused: failed + reason; a retry keeps the same code', async () => {
     const { invoiceId } = await dispatched();
-    answer = () => refuse('INVALID_VENDOR');
+    // only the create is refused (the look for a PO made by hand in Uniware, #78, still answers)
+    answer = (c) => (c.path.endsWith('/purchaseOrder/create') ? refuse('INVALID_VENDOR') : { successful: true });
     await waitJob((await api().post(`${P}/create-inward-po`).set('Cookie', admin.cookie).send({ invoiceIds: [invoiceId], receiveBy: todayIst() }).expect(202)).body.data.id);
     expect(await invoice(invoiceId)).toMatchObject({ inward_po_state: 'failed', inward_po_code: 'erp_it_20261103001-1' });
     answer = () => ({ successful: true });
     await waitJob((await api().post(`${P}/create-inward-po`).set('Cookie', admin.cookie).send({ invoiceIds: [invoiceId], receiveBy: todayIst() }).expect(202)).body.data.id);
     expect(await invoice(invoiceId)).toMatchObject({ inward_po_state: 'created', inward_po_code: 'erp_it_20261103001-1' });
+  });
+
+  it('Uniware cannot be asked for POs made by hand: nothing created, nothing written', async () => {
+    const { invoiceId } = await dispatched();
+    answer = () => refuse('SERVER_BUSY');
+    const job = await waitJob((await api().post(`${P}/create-inward-po`).set('Cookie', admin.cookie).send({ invoiceIds: [invoiceId], receiveBy: todayIst() }).expect(202)).body.data.id);
+    expect(job.results[0].outcome).not.toBe('created');
+    expect(await invoice(invoiceId)).toMatchObject({ inward_po_state: null, inward_po_code: null });
+    expect(calls.filter((c) => c.path.endsWith('/purchaseOrder/create'))).toHaveLength(0);
   });
 
   it('duplicate code -> details get with our SO code = created', async () => {

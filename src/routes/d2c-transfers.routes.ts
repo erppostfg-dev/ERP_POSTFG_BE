@@ -17,7 +17,7 @@ import { readRecord as readOpenSaleRecord } from '../modules/d2c-transfers/open-
 import { currentMode as currentOpenSaleMode } from '../modules/d2c-transfers/open-sale/mode';
 import { runOpenSaleMail } from '../modules/d2c-transfers/open-sale/runner';
 import { autoReport } from '../modules/d2c-transfers/auto-report';
-import { invoiceDocsStatus } from '../modules/d2c-transfers/uniware-docs/attach.service';
+import { invoiceDocsStatus, pdfJob, startPutPdfs } from '../modules/d2c-transfers/uniware-docs/attach.service';
 import { connectSession as connectUniwareSession, sessionInfo as uniwareSessionInfo } from '../modules/d2c-transfers/uniware-docs/session';
 import { startSync, syncStatus } from '../modules/d2c-transfers/sync.service';
 import { changeExpiry, checkId, createFromForm, editDraft } from '../modules/d2c-transfers/transfers.service';
@@ -65,6 +65,7 @@ import { logError } from '../utils/classify-error';
  *   GET   /d2c-transfers/uniware-session     (viewer) the saved Uniware web login: connected / stale / when / by whom (never the cookie)
  *   POST  /d2c-transfers/uniware-session     (editor) { cookies }: Connect Uniware (checked by a mint, kept encrypted)
  *   GET   /d2c-transfers/invoice-docs        (viewer) invoice PDF attach: mode, last run, invoices backing off / given up
+ *   POST  /d2c-transfers/invoice-pdfs        { invoiceIds } Put PDF now -> 202 job (GET /jobs/:jobId); 409 where not live
  *   GET   /d2c-transfers/auto-report?days=30 (viewer) inward POs with / without their invoice PDF (and why); same-city
  *                                            packages: inward PO made by the tool / by hand / missed (and why)
  * phase 7 (inward POs at the receiving facility, one per dispatched invoice; GRN read by the sync):
@@ -228,7 +229,7 @@ router.post(D2C_ROUTES.LIST, ...editor, send(async (req) => {
 
 router.post(D2C_ROUTES.STOCK_CHECK, ...editor, send((req) => stockCheck(req.body)));
 router.post(D2C_ROUTES.CREATE_SO, ...editor, send((req) => startCreateSo(req.body, actor(req)), 202));
-router.get(D2C_ROUTES.JOB, ...editor, send(async (req) => inwardJob(String(req.params.jobId)) ?? soJob(String(req.params.jobId))));
+router.get(D2C_ROUTES.JOB, ...editor, send(async (req) => inwardJob(String(req.params.jobId)) ?? pdfJob(String(req.params.jobId)) ?? soJob(String(req.params.jobId))));
 router.get(D2C_ROUTES.INVOICES, ...viewer, async (req, res, next) => {
   try {
     const { filters, paging } = parseQuery(req);
@@ -264,6 +265,8 @@ router.get(D2C_ROUTES.UNIWARE_SESSION, ...viewer, send(() => uniwareSessionInfo(
 router.post(D2C_ROUTES.UNIWARE_SESSION, ...editor, send((req) => connectUniwareSession(req.body, { id: req.auth!.user.id, name: req.auth!.user.name || req.auth!.user.email })));
 // invoice PDF attach runs: last run + invoices backing off / given up
 router.get(D2C_ROUTES.INVOICE_DOCS, ...viewer, send(() => invoiceDocsStatus()));
+// Put PDF now (2026-12-11): chosen inward POs (any maker, any date) -> 202 job; only where the attach is live
+router.post(D2C_ROUTES.INVOICE_PDFS, ...editor, send((req) => startPutPdfs(req.body, actor(req)), 202));
 // what the automatic jobs did (2026-12-10): invoice PDFs on / missing, same-city inward POs made by the tool / by hand / missed
 router.get(D2C_ROUTES.AUTO_REPORT, ...viewer, send((req) => autoReport(req.query.days)));
 
