@@ -620,7 +620,7 @@ const prune = () => {
 };
 
 /** { invoiceIds: string[] } -> unique ids (400 on a bad list). */
-const invoiceIdsOf = (body: unknown): string[] => {
+export const invoiceIdsOf = (body: unknown): string[] => {
   const raw = body && typeof body === 'object' ? (body as Record<string, unknown>).invoiceIds : undefined;
   if (!Array.isArray(raw) || !raw.length) {
     throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'invoiceIds', code: ERROR_CODES.FIELD_REQUIRED, message: 'invoiceIds must be a non-empty list of invoice ids' }]);

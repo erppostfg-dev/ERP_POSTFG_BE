@@ -395,6 +395,8 @@ export const D2C_ROUTES = {
   OPEN_SALE_MAIL: '/open-sale-mail',
   UNIWARE_SESSION: '/uniware-session',
   INVOICE_DOCS: '/invoice-docs',
+  /** Put PDF now (2026-12-11): { invoiceIds } -> 202 job (GET /jobs/:jobId). */
+  INVOICE_PDFS: '/invoice-pdfs',
   AUTO_REPORT: '/auto-report',
   OPEN_SALE_MAIL_RUN: '/open-sale-mail/run',
   /** Phase 7: inward POs (one per dispatched invoice) + GRN + variance reason. */
@@ -601,6 +603,8 @@ export const D2C_INVOICE_DOCS = {
   LOCK: 'd2c-invoice-attach',
   /** Invoices per run (oldest inward PO first). */
   MAX_PER_RUN: 20,
+  /** Put PDF now (button, 2026-12-11): invoices per click, one at a time. */
+  MANUAL_MAX: 50,
   /** Uniware's ceiling for one document. */
   MAX_BYTES: 2 * 1024 * 1024,
   /** Back-off after a failed try: 1, 2, 4 ... runs, at most this long; after MAX_TRIES it stops and mails once. */

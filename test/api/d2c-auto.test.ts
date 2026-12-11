@@ -11,7 +11,7 @@ import { covers } from '../helpers/routes';
 covers([
   'GET /d2c-transfers/open-sale-mail', 'POST /d2c-transfers/open-sale-mail/run',
   'GET /d2c-transfers/uniware-session', 'POST /d2c-transfers/uniware-session', 'GET /d2c-transfers/invoice-docs',
-  'GET /d2c-transfers/auto-report',
+  'GET /d2c-transfers/auto-report', 'POST /d2c-transfers/invoice-pdfs',
 ]);
 
 const P = '/api/v1/d2c-transfers';
@@ -55,6 +55,15 @@ describe('automation report', () => {
     const r = (await api().get(`${P}/auto-report?days=7`).set('Cookie', viewer.cookie).expect(200)).body.data;
     expect(r).toMatchObject({ days: 7, pdfs: [], auto: [], pdfMode: { live: false }, autoMode: { live: false } });
     await api().get(`${P}/auto-report?days=500`).set('Cookie', viewer.cookie).expect(400);
+  });
+});
+
+describe('Put PDF now', () => {
+  it('viewer 403; a bad list is 400; off prod the attach is not live: 409 and nothing runs', async () => {
+    await api().post(`${P}/invoice-pdfs`).set('Cookie', viewer.cookie).send({ invoiceIds: ['1'] }).expect(403);
+    await api().post(`${P}/invoice-pdfs`).set('Cookie', admin.cookie).send({}).expect(400);
+    const res = await api().post(`${P}/invoice-pdfs`).set('Cookie', admin.cookie).send({ invoiceIds: ['1'] }).expect(409);
+    expect(res.body.error.code).toBe('D2C_PDF_OFF');
   });
 });
 
