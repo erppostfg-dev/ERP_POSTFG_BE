@@ -151,10 +151,6 @@ export const d2cOpenSaleReferenceId = (prefix: string, poDate: string, serial: n
   return `${prefix}|${String(d).padStart(2, '0')}${MONTH_SHORT[mo - 1]}${y}|${String(serial).padStart(2, '0')}|${tag}`;
 };
 
-/** The tag of an Open Sale reference: the remark's first two letters as written (spaces and '|' dropped); none -> 'NA'. */
-export const d2cOpenSaleRefTag = (remark: string | null | undefined): string =>
-  (remark ?? '').replace(/[\s|]+/g, '').slice(0, 2) || 'NA';
-
 /**
  * The tag of an uploaded transfer's generated reference (user, 2026-12-10: To|Date|Sno|first 2 letters of Priority):
  * the priority's first two letters / digits (other characters dropped); none -> 'NA'. P1 -> P1, "Super urgent!" -> Su.

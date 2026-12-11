@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { D2C_LIMITS, d2cOpenSaleRefTag, IST_OFFSET_MS } from '../../../constants';
+import { D2C_LIMITS, d2cPriorityRefTag, IST_OFFSET_MS } from '../../../constants';
 import { OPEN_SALE_MAIL } from '../../../constants/d2c-open-sale';
 import { RawRow } from '../validate';
 import { OpenSaleLine } from './parse';
@@ -8,7 +8,8 @@ import { upToText, upToToken } from './trust';
 /*
  * Sheet lines -> upload rows (plan v2 s.2-3 + R2 decision A, 2026-12-09): ONE draft per From + To + Remark. Its group
  * name `OpenSale <ddMonyyyy> <SENDER>-><Location> #<remark key>` also finds it again when the next mail comes; its
- * reference is <prefix>|<PO date>|<NN>|<first two letters of the remark> (refTag, set after validation). Pure.
+ * reference is <prefix>|<PO date>|<NN>|P0 (the priority, like an upload; user 2026-12-11, was the remark's first two
+ * letters; refTag, set after validation). Pure.
  */
 
 /** Lower case, spaces squashed: 'OpenSale  SuperUrgent ' -> 'opensale superurgent'. */
@@ -99,7 +100,7 @@ export const groupsOf = (lines: OpenSaleLine[], facts: MailFacts): DraftGroup[] 
     if (!g) {
       g = {
         key, lane: laneOf(l.sender, l.location), group: groupNameOf(facts.upTo, l.sender, l.location, l.remark), sender: l.sender.trim(),
-        location: l.location.trim(), remark: l.remark.trim(), tag: d2cOpenSaleRefTag(l.remark.trim()),
+        location: l.location.trim(), remark: l.remark.trim(), tag: d2cPriorityRefTag(OPEN_SALE_MAIL.PRIORITY),
         priority: OPEN_SALE_MAIL.PRIORITY, lines: [],
       };
       out.set(key, g);

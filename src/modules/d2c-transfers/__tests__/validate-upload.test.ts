@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { D2C_DEFAULT_SETTINGS, d2cOpenSaleRefTag, d2cPriorityRefTag } from '../../../constants';
+import { D2C_DEFAULT_SETTINGS, d2cPriorityRefTag } from '../../../constants';
 import { parseUploadDay } from '../reference';
 import { D2cMasters, RawRow, validateRows } from '../validate';
 
@@ -142,10 +142,8 @@ describe('reference tag and upload dates (helpers)', () => {
     expect(d2cPriorityRefTag(null)).toBe('NA');
   });
 
-  it('the Open Sale (remark) tag is unchanged', () => {
-    expect(d2cOpenSaleRefTag('OpenSaleSuperUrgent')).toBe('Op');
-    expect(d2cOpenSaleRefTag(' a b|c')).toBe('ab');
-    expect(d2cOpenSaleRefTag('|')).toBe('NA');
+  it('the Open Sale mail uses the same tag: its priority P0 (2026-12-11)', () => {
+    expect(d2cPriorityRefTag('P0')).toBe('P0');
   });
 
   it('parseUploadDay', () => {
