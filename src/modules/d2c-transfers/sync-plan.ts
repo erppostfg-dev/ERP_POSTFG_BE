@@ -94,7 +94,7 @@ const soStatusText = (so: SoDetail): string =>
 
 export type SyncHeader = Pick<MasterPurchaseOrder,
   'uid' | 'transferStage' | 'soState' | 'rtsDate' | 'dispatchDate' | 'invoiceChallanNumber' | 'invoiceDate' | 'invoiceValue' | 'balanceClosedReason'
-  | 'syncError'> & Partial<Pick<MasterPurchaseOrder, 'statusPlanning' | 'statusWarehouse' | 'statusLogistics'>>;
+  | 'syncError'> & Partial<Pick<MasterPurchaseOrder, 'statusPlanning' | 'statusWarehouse' | 'statusLogistics' | 'uniwareStatus'>>;
 export type SyncLine = Pick<DetailsPurchaseOrder, 'id' | 'skuCode' | 'qty' | 'updatedQty' | 'dispatchedQty' | 'allocatedQty' | 'gmv' | 'poValue'>;
 export type SyncInvoice = Pick<PoInvoice,
   'shippingPackageCode' | 'saleOrderCode' | 'invoiceCode' | 'invoiceDisplayCode' | 'invoiceDate' | 'packageStatus' | 'dispatchedAt' | 'units' | 'skuQty'
@@ -273,6 +273,12 @@ export const planSync = (state: SyncState, so: SoDetail, now: Date = new Date())
   const header: Partial<MasterPurchaseOrder> = {};
   const fieldLog = (field: keyof MasterPurchaseOrder, oldValue: unknown, newValue: unknown) =>
     logs.push({ uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: src, field, oldValue, newValue, uniwareStatus });
+  // the sale order's own Uniware status (2026-12-11): a CANCELLED SO gets no inward PO from the tool (made by hand in Uniware)
+  const soStatus = so.status ? so.status.slice(0, 100) : null;
+  if (soStatus && (h.uniwareStatus ?? null) !== soStatus) {
+    header.uniwareStatus = soStatus;
+    fieldLog('uniwareStatus', h.uniwareStatus ?? null, soStatus);
+  }
   const live2 = allInvoices.filter((i) => i.packageStatus !== D2C_PACKAGE_STATUS.CANCELLED);
   const minTime = (ds: (Date | null)[]) => ds.filter((d): d is Date => !!d).sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
   const firstDispatch = minTime(shipped.map((i) => i.dispatchedAt));
