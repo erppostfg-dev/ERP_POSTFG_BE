@@ -385,8 +385,11 @@ export const joinInwardCodes = (invoices: Pick<PoInvoice, 'id' | 'inwardPoState'
  * the tool makes): then the tool keeps it up to date. A value a person typed on PO Overview (editable since 2026-11-30)
  * is left as it is.
  */
-export const inwardCodesAreOurs = (value: string | null | undefined): boolean =>
-  !value || value.split(',').map((x) => x.trim()).filter(Boolean).every((x) => isOwnD2cCode(x));
+export const inwardCodesAreOurs = (value: string | null | undefined, onInvoices: (string | null | undefined)[] = []): boolean => {
+  // + codes on the transfer's invoices (an adopted / linked PO made by hand, 2026-12-11): the tool keeps joining them
+  const known = new Set(onInvoices.filter(Boolean).map((c) => (c as string).trim().toLowerCase()));
+  return !value || value.split(',').map((x) => x.trim()).filter(Boolean).every((x) => isOwnD2cCode(x) || known.has(x.toLowerCase()));
+};
 
 /*
  * Inward POs made by hand in Uniware (user, 2026-12-01): the warehouses often make the inward PO of a transfer
@@ -582,7 +585,7 @@ export const planGrn = (state: GrnState, read: GrnRead, now: Date = new Date()):
   const header: Partial<MasterPurchaseOrder> = {};
   if (cancelled) {
     const joined = joinInwardCodes(after);
-    if (inwardCodesAreOurs(h.poNumberInwardCWH) && (h.poNumberInwardCWH ?? null) !== joined) {
+    if (inwardCodesAreOurs(h.poNumberInwardCWH, state.invoices.map((i) => i.inwardPoCode)) && (h.poNumberInwardCWH ?? null) !== joined) {
       header.poNumberInwardCWH = joined;
       logs.push({ uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: src, field: 'poNumberInwardCWH', oldValue: h.poNumberInwardCWH, newValue: joined, uniwareStatus });
     }

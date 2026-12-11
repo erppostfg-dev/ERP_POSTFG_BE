@@ -11,6 +11,7 @@ import { draftBlock, editableState } from './transfers.service';
 import { parseDay, peekReferences, todayIst } from './reference';
 import { readSettings } from './settings';
 import { inwardReferenceNo, isSameCity, isSoCancelled, picklistReady, SO_CANCELLED_BLOCK, varianceBlock } from './inward-po.service';
+import { HandDecision, handPoDecisions, HandPo, HandTransfer, matchingPos, readHandIndex, refKey } from './hand-po';
 import { cancelBlock, gateError, gateOf, uniwareWritesAllowed } from './so.service';
 import { editToken, groupOfRemark, safeCell, sourceTag } from './stage';
 import { mrpOf } from './validate';
@@ -563,6 +564,8 @@ export interface D2cInvoiceItem {
   canCreate: boolean; createBlockedBecause: string | null; canVarianceReason: boolean;
   /** 2026-12-09: Uniware package status, same-city lane, inward PO made by the tool itself (auto). */
   packageStatus: string | null; sameCity: boolean; auto: boolean;
+  /** Who made the inward PO (2026-12-11): the tool (Create), the tool by itself (auto) or a person in Uniware (hand). */
+  madeBy: 'tool' | 'auto' | 'hand' | null;
   /** An inward PO exists but the packed qty changed (short pick / split): fix the PO in Uniware. */
   inwardQtyDiffers: { sku: string; inward: number; packed: number }[];
   /** An inward PO exists but the package or the transfer was cancelled: cancel the PO in Uniware. */
@@ -588,7 +591,8 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
               (SELECT CONCAT(o.shipping_package_code, ' ', COALESCE(o.inward_po_code, '-')) FROM ${I} o WHERE o.po_uid = i.po_uid AND o.id <> i.id
                   AND o.package_status = '${D2C_PACKAGE_STATUS.CANCELLED}' AND o.inward_po_state IN ('${R.CREATED}', '${R.REQUESTED}', '${R.UNKNOWN}') LIMIT 1) held,
               EXISTS (SELECT 1 FROM ${LOGS} al WHERE al.shipment_uid = i.po_uid AND al.action = '${SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED}' AND al.new_value = i.inward_po_code
-                  AND al.source = '${SHIPMENT_LOG_SOURCE.SYSTEM}') auto
+                  AND al.source = '${SHIPMENT_LOG_SOURCE.SYSTEM}') auto,
+              EXISTS (SELECT 1 FROM ${LOGS} rl WHERE rl.shipment_uid = i.po_uid AND rl.action = '${SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED}' AND rl.new_value = i.inward_po_code) requested
        ${from} WHERE ${sql}
        ORDER BY ${d2cPriorityOrderSql('p.transferPriority')}, p.poDate ASC, p.uid ASC, i.id ASC LIMIT ? OFFSET ?`,
       [...w.params, p.pageSize, (p.page - 1) * p.pageSize],
@@ -646,10 +650,56 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
       varianceReason: (r.variance_reason as string | null) ?? null, varianceNote: (r.variance_note as string | null) ?? null,
       canCreate: blocked === null, createBlockedBecause: blocked,
       packageStatus, sameCity, auto: !!Number(r.auto), inwardQtyDiffers, cancelledAfterPo,
+      madeBy: state !== R.CREATED ? null : Number(r.auto) ? 'auto' : Number(r.requested) ? 'tool' : 'hand',
       canVarianceReason: varianceBlock({
         grnCompletedAt: r.grn_completed_at as Date | null, receivedUnits: received, units, varianceReason: (r.variance_reason as string | null) ?? null,
       }) === null,
     };
   });
+  await applyHandHolds(items);
   return { items, total: Number(total) };
+};
+
+/**
+ * Rows that could be created but match an inward PO made by hand in Uniware (the sync's index, hand-po.ts): greyed with
+ * the reason (a found one is linked by the next sync; Create would link it too). Database only, no Uniware call.
+ */
+const applyHandHolds = async (items: D2cInvoiceItem[]): Promise<void> => {
+  const open = items.filter((i) => i.canCreate && i.receiving);
+  if (!open.length) return;
+  const uids = [...new Set(open.map((i) => i.uid))];
+  const invs = await AppDataSource.query<Record<string, unknown>[]>(
+    `SELECT id, po_uid, invoice_display_code, invoice_code, package_status, inward_po_state, inward_po_code FROM ${I} WHERE po_uid IN (?) ORDER BY id`, [uids],
+  );
+  const facilities = [...new Set(open.map((i) => i.receiving as string))];
+  const index = new Map((await Promise.all(facilities.map(async (f) => [f, await readHandIndex(f)] as const))));
+  const byUid = new Map<string, HandTransfer>();
+  for (const it of open) {
+    if (byUid.has(it.uid)) continue;
+    byUid.set(it.uid, {
+      reference: it.reference, soCode: it.soCode,
+      invoices: invs.filter((x) => String(x.po_uid) === it.uid).map((x) => ({
+        id: String(x.id), nos: [x.invoice_display_code as string | null, x.invoice_code as string | null], packageStatus: (x.package_status as string | null) ?? null,
+        inwardPoState: (x.inward_po_state as string | null) ?? null, inwardPoCode: (x.inward_po_code as string | null) ?? null,
+      })),
+    });
+  }
+  const matchedOf = new Map<string, HandPo[]>();
+  for (const it of open) {
+    const idx = index.get(it.receiving as string);
+    if (idx && !matchedOf.has(it.uid)) matchedOf.set(it.uid, matchingPos(byUid.get(it.uid) as HandTransfer, idx.pos));
+  }
+  const codes = [...new Set([...matchedOf.values()].flat().map((p) => p.code))];
+  if (!codes.length) return;
+  const taken = new Set((await AppDataSource.query<{ c: string }[]>(`SELECT inward_po_code c FROM ${I} WHERE inward_po_code IN (?)`, [codes])).map((r) => refKey(r.c)));
+  const decided = new Map<string, Map<string, HandDecision>>();
+  for (const it of open) {
+    const matched = matchedOf.get(it.uid);
+    if (!matched?.length) continue;
+    if (!decided.has(it.uid)) decided.set(it.uid, handPoDecisions(byUid.get(it.uid) as HandTransfer, matched, taken));
+    const d = decided.get(it.uid)?.get(it.id);
+    if (!d) continue;
+    it.canCreate = false;
+    it.createBlockedBecause = d.kind === 'link' ? `inward PO ${d.code} made by hand found in Uniware: it is linked by the next sync` : d.reason;
+  }
 };

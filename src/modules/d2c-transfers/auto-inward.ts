@@ -5,6 +5,7 @@ import { LOG_SOURCE } from '../../constants/logging';
 import { log } from '../../utils/logger';
 import { sleep } from '../intransit/sources/http';
 import { currentLiveMode, LiveMode } from './auto-mode';
+import { HandPoLookup } from './hand-po';
 import { createInwardFor } from './inward-po.service';
 import { addDays, todayIst } from './reference';
 import { D2cSettings } from './settings';
@@ -31,6 +32,8 @@ export interface AutoInwardCounts {
   reason: string | null;
   candidates: number;
   created: number;
+  /** An inward PO made by hand in Uniware found and linked instead (2026-12-11). */
+  linked?: number;
   failed: number;
   unknown: number;
   blocked: number;
@@ -94,15 +97,17 @@ export const autoInwardCandidates = async (o: { since: string | null; ids?: stri
 
 /** The automatic step of one sync run. `throttled` = stop the rest of the run (a 429 / no answer). */
 export const runAutoInward = async (
-  settings: D2cSettings, o: { ids?: string[]; scope: { sql: string; args: unknown[] }; api: UniwarePoster },
+  settings: D2cSettings, o: { ids?: string[]; scope: { sql: string; args: unknown[] }; api: UniwarePoster; held?: Set<string> },
 ): Promise<{ counts: AutoInwardCounts; throttled: boolean }> => {
   const mode = currentAutoInwardMode(settings);
-  const counts: AutoInwardCounts = { mode: mode.live ? 'live' : 'dry_run', reason: mode.reason, candidates: 0, created: 0, failed: 0, unknown: 0, blocked: 0, wouldCreate: 0, notes: [] };
+  const counts: AutoInwardCounts = { mode: mode.live ? 'live' : 'dry_run', reason: mode.reason, candidates: 0, created: 0, linked: 0, failed: 0, unknown: 0, blocked: 0, wouldCreate: 0, notes: [] };
   const note = (s: string) => { if (counts.notes.length < 20) counts.notes.push(s.slice(0, 300)); };
   const allowed = env.d2c.autoInward.facilities;
   const all = await autoInwardCandidates({ since: env.d2c.autoInward.since, ids: o.ids, scope: o.scope, limit: D2C_INWARD_PO.AUTO_MAX_PER_RUN * 3 });
   // a dry run lists what any facility would get; live only the allowed receiving facilities
-  const todo = (mode.live ? all.filter((c) => facilityAllowed(c.receiving, allowed)) : all).slice(0, D2C_INWARD_PO.AUTO_MAX_PER_RUN);
+  // held by an inward PO made by hand in Uniware (hand-po-step): not picked, so they do not take the run's slots
+  const free = all.filter((c) => !o.held?.has(c.id));
+  const todo = (mode.live ? free.filter((c) => facilityAllowed(c.receiving, allowed)) : free).slice(0, D2C_INWARD_PO.AUTO_MAX_PER_RUN);
   counts.candidates = todo.length;
   if (!mode.live) {
     counts.wouldCreate = todo.length;
@@ -112,10 +117,12 @@ export const runAutoInward = async (
   const today = todayIst();
   const dates = { receiveBy: addDays(today, D2C_INWARD_PO.AUTO_RECEIVE_BY_DAYS), expiry: addDays(today, D2C_INWARD_PO.EXPIRY_DAYS) };
   let throttled = false;
+  const lookup = new HandPoLookup(o.api, () => sleep(D2C_SYNC.CALL_GAP_MS));
   for (const [n, c] of todo.entries()) {
     if (n > 0) await sleep(D2C_SYNC.CALL_GAP_MS);
-    const r = await createInwardFor(c.id, null, dates, o.api);
+    const r = await createInwardFor(c.id, null, dates, o.api, lookup);
     if (r.outcome === 'created') counts.created++;
+    else if (r.outcome === 'linked') counts.linked = (counts.linked ?? 0) + 1;
     else if (r.outcome === 'failed') counts.failed++;
     else if (r.outcome === 'skipped') counts.blocked++;
     else counts.unknown++;
@@ -126,6 +133,6 @@ export const runAutoInward = async (
       break;
     }
   }
-  if (counts.created || counts.failed || counts.unknown) log.info(LOG_SOURCE.APP, `${LOG} ${JSON.stringify({ ...counts, notes: undefined })}`);
+  if (counts.created || counts.linked || counts.failed || counts.unknown) log.info(LOG_SOURCE.APP, `${LOG} ${JSON.stringify({ ...counts, notes: undefined })}`);
   return { counts, throttled };
 };
