@@ -22,6 +22,7 @@ describe('why no PDF', () => {
   it('in order: cancelled, no invoice no., before switch-on, warehouse off, gave up, backing off, dry run, waiting', () => {
     expect(pdfWhy({ ...base, packageStatus: 'CANCELLED' })).toContain('package cancelled');
     expect(pdfWhy({ ...base, invoiceNo: null })).toBe('no invoice number from Uniware yet');
+    expect(pdfWhy({ ...base, requestedAt: null, byHand: true })).toContain('made by hand in Uniware: not put on automatically (press Put PDF now)');
     expect(pdfWhy({ ...base, requestedAt: '2026-12-01T00:00:00.000Z' })).toContain('before invoice PDFs were switched on');
     expect(pdfWhy({ ...base, receiving: 'mCaff_Gurgaon3' })).toContain('not switched on');
     expect(pdfWhy({ ...base, tryInfo: { tries: 10, nextAt: null, error: 'PO closed' } })).toContain('gave up after 10 tries: PO closed');
