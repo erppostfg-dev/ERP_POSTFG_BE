@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { autoInwardModeOf, facilityAllowed } from '../auto-inward';
-import { InwardReserveFacts, inwardReserveBlock, isSameCity, picklistReady, repickHold } from '../inward-po.service';
+import { AUTO_NEVER, autoInwardModeOf, facilityAllowed } from '../auto-inward';
+import { InwardReserveFacts, inwardReserveBlock, isSameCity, isSoCancelled, picklistReady, repickHold, SO_CANCELLED_BLOCK } from '../inward-po.service';
 import { cancelBlock, inwardLeftWarning } from '../so.service';
 import { tabsOf } from '../stage';
 
@@ -89,5 +89,19 @@ describe('automatic step mode', () => {
     expect(facilityAllowed('mCaff_Gurgaon3', ['mCaff_Mumbai2'])).toBe(false);
     expect(facilityAllowed('mCaff_Gurgaon3', ['*'])).toBe(true);
     expect(facilityAllowed(null, ['*'])).toBe(false);
+  });
+});
+
+describe('sale order cancelled in Uniware (2026-12-11): no inward PO from the tool', () => {
+  it('blocks Create (and so the automatic step) with the made-by-hand reason', () => {
+    expect(isSoCancelled('CANCELLED')).toBe(true);
+    expect(isSoCancelled(' cancelled ')).toBe(true);
+    expect(isSoCancelled('PROCESSING')).toBe(false);
+    expect(isSoCancelled(null)).toBe(false);
+    expect(inwardReserveBlock({ ...sameCity, soUniwareStatus: 'CANCELLED' })).toBe(SO_CANCELLED_BLOCK);
+    expect(inwardReserveBlock({ ...sameCity, soUniwareStatus: 'COMPLETE' })).toBeNull();
+  });
+  it('a returned package is never an automatic candidate', () => {
+    expect(AUTO_NEVER).toEqual(['RETURN_EXPECTED', 'RETURNED']);
   });
 });

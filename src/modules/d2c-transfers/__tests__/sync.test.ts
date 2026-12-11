@@ -82,7 +82,7 @@ describe('planSync: a real dispatched SO', () => {
     });
     expect(actions(p)).toEqual([
       'balance_closed:balanceClosedReason', 'balance_closed:updatedQty', 'field_changed:dispatchDate', 'field_changed:dispatchedQty', 'field_changed:invoiceChallanNumber',
-      'field_changed:rtsDate', 'invoice_seen:packageStatus', 'stage_changed:transferStage',
+      'field_changed:rtsDate', 'field_changed:uniwareStatus', 'invoice_seen:packageStatus', 'stage_changed:transferStage',
     ]);
     expect(p.logs.find((l) => l.action === SHIPMENT_LOG_ACTION.STAGE_CHANGED)?.uniwareStatus).toBe('COMPLETE | SP/G3/2627/1425526 DISPATCHED');
     expect(p.logs.every((l) => l.source === 'uniware' && l.uid === '900')).toBe(true);
@@ -178,7 +178,7 @@ describe('planSync: items cancelled in Uniware', () => {
     expect(p.lines).toEqual([{ id: '1', set: { allocatedQty: 10 } }, { id: '2', set: { updatedQty: 0, updatedGmv: 0, updatedPoValue: 0 } }]);
     expect(p.header.balanceClosedReason).toBeUndefined();
     expect(p.stage).toBe(D2C_STAGE.SALE_ORDER);
-    expect(actions(p)).toEqual(['balance_closed:updatedQty']);
+    expect(actions(p)).toEqual(['balance_closed:updatedQty', 'field_changed:uniwareStatus']);
   });
 
   it('whole SO cancelled in Uniware before any dispatch -> cancelled, reason uniware_cancelled, texts Cancelled', () => {
@@ -206,7 +206,7 @@ describe('planSync: items cancelled in Uniware', () => {
 
   it('an IT-2627-11-004-like SO (cancelled by the tool, transfer already cancelled) changes nothing', () => {
     const so = dto([item('L5840', 'TEST_UNICOM1', 2, { statusCode: 'CANCELLED', cancelledQuantity: 2, allocatedQuantity: 0 })], [], 'CANCELLED');
-    const p = planSync({ header: header({ transferStage: D2C_STAGE.CANCELLED }), lines: [line('5840', 'TEST_UNICOM1', 2, { updatedQty: 0 })], invoices: [] }, so, NOW);
+    const p = planSync({ header: header({ transferStage: D2C_STAGE.CANCELLED, uniwareStatus: so.status }), lines: [line('5840', 'TEST_UNICOM1', 2, { updatedQty: 0 })], invoices: [] }, so, NOW);
     expect(p).toMatchObject({ changed: false, logs: [], stage: 'cancelled' });
   });
 
@@ -214,7 +214,7 @@ describe('planSync: items cancelled in Uniware', () => {
   const liveCancelled = () => dto([{ code: 'L5840', itemSku: 'TEST_UNICOM1', statusCode: 'CANCELLED', totalQuantity: null, cancelledQuantity: null, completedQuantity: null, allocatedQuantity: null, inProcessQuantity: null }], [], 'CANCELLED');
 
   it('item without quantities, CANCELLED, transfer already cancelled by the tool: nothing (as read live)', () => {
-    const p = planSync({ header: header({ transferStage: D2C_STAGE.CANCELLED }), lines: [line('5840', 'TEST_UNICOM1', 2, { updatedQty: 0 })], invoices: [] }, liveCancelled(), NOW);
+    const p = planSync({ header: header({ transferStage: D2C_STAGE.CANCELLED, uniwareStatus: 'CANCELLED' }), lines: [line('5840', 'TEST_UNICOM1', 2, { updatedQty: 0 })], invoices: [] }, liveCancelled(), NOW);
     expect(p).toMatchObject({ changed: false, logs: [] });
   });
 
@@ -233,9 +233,16 @@ describe('planSync: items cancelled in Uniware', () => {
 
   it('a stored sync error is left to the run (combined SO + GRN errors are written once at its end)', () => {
     const so = dto([item('L1', 'SKU_A', 10)], []);
-    const p = planSync({ header: header({ syncError: 'Uniware read failed' }), lines: [line('1', 'SKU_A', 10, { allocatedQty: 10 })], invoices: [] }, so, NOW);
+    const p = planSync({ header: header({ syncError: 'Uniware read failed', uniwareStatus: so.status }), lines: [line('1', 'SKU_A', 10, { allocatedQty: 10 })], invoices: [] }, so, NOW);
     expect(p).toMatchObject({ changed: false, logs: [] });
     expect(p.header.syncError).toBeUndefined();
+  });
+
+  it('the sale order status is kept on the transfer (2026-12-11): a CANCELLED SO stored once, then nothing changes', () => {
+    const s0: SyncState = { header: header({ transferStage: D2C_STAGE.CANCELLED }), lines: [line('5840', 'TEST_UNICOM1', 2, { updatedQty: 0 })], invoices: [] };
+    const p = planSync(s0, liveCancelled(), NOW);
+    expect(p.header.uniwareStatus).toBe('CANCELLED');
+    expect(planSync(applyPlan(s0, p), liveCancelled(), NOW)).toMatchObject({ changed: false, logs: [] });
   });
 });
 

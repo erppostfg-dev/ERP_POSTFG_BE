@@ -10,7 +10,7 @@ import { csvCell } from '../../utils/csv';
 import { draftBlock, editableState } from './transfers.service';
 import { parseDay, peekReferences, todayIst } from './reference';
 import { readSettings } from './settings';
-import { inwardReferenceNo, isSameCity, picklistReady, varianceBlock } from './inward-po.service';
+import { inwardReferenceNo, isSameCity, isSoCancelled, picklistReady, SO_CANCELLED_BLOCK, varianceBlock } from './inward-po.service';
 import { cancelBlock, gateError, gateOf, uniwareWritesAllowed } from './so.service';
 import { editToken, groupOfRemark, safeCell, sourceTag } from './stage';
 import { mrpOf } from './validate';
@@ -584,7 +584,7 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
   const [[{ total }], rows, settings] = await Promise.all([
     AppDataSource.query<{ total: string | number }[]>(`SELECT COUNT(*) total ${from} WHERE ${sql}`, w.params),
     AppDataSource.query<Record<string, unknown>[]>(
-      `SELECT i.*, p.uid, p.transferCode, p.poNumber, p.orderNo1, p.transferStage, p.transferPriority, p.facility, p.soState, rf.code rcode, rf.pickup_location rcity, sf.pickup_location scity, ${ROUTE_VENDOR} vendor,
+      `SELECT i.*, p.uid, p.transferCode, p.poNumber, p.orderNo1, p.transferStage, p.transferPriority, p.facility, p.soState, p.uniwareStatus so_uniware_status, rf.code rcode, rf.pickup_location rcity, sf.pickup_location scity, ${ROUTE_VENDOR} vendor,
               (SELECT CONCAT(o.shipping_package_code, ' ', COALESCE(o.inward_po_code, '-')) FROM ${I} o WHERE o.po_uid = i.po_uid AND o.id <> i.id
                   AND o.package_status = '${D2C_PACKAGE_STATUS.CANCELLED}' AND o.inward_po_state IN ('${R.CREATED}', '${R.REQUESTED}', '${R.UNKNOWN}') LIMIT 1) held,
               EXISTS (SELECT 1 FROM ${LOGS} al WHERE al.shipment_uid = i.po_uid AND al.action = '${SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED}' AND al.new_value = i.inward_po_code
@@ -616,6 +616,7 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
     const blocked = !ready ? (sameCity ? 'no picklist yet in Uniware' : 'not dispatched')
       : created ? `inward PO ${state}`
         : r.soState !== R.CREATED ? 'no sale order in Uniware'
+          : isSoCancelled((r.so_uniware_status as string | null) ?? null) ? SO_CANCELLED_BLOCK
           : !receiving ? 'no receiving facility: fill it in Masters'
             : !vendor ? `vendor code missing on route ${(r.facility as string | null) ?? '-'} -> ${receiving}: fill it in Masters`
               : refBlock ? refBlock
