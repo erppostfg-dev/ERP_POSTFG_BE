@@ -40,7 +40,7 @@ const main = async (): Promise<void> => {
     inputDir: path.resolve(inputDir), templateXlsx: '', outputDir, asOf, fromDate: resolveFromDate(arg('from') ?? '', asOf), deliveredDays: days,
   });
   console.table(result.channels.map((c) => ({
-    channel: c.channel, soh: c.sohUnits, ...c.statusUnits, inTransit: c.intransitUnits, openPo: c.openPoUnits, total: c.units, gmv: c.gmv, cogs: c.cogs,
+    channel: c.channel, ...c.statusUnits, totalInTransit: c.totalIntransitUnits, manualCheckPos: c.manualCheckPos, soh: c.sohUnits, total: c.units, gmv: c.gmv, cogs: c.cogs,
   })));
   for (const w of result.warnings) console.log(`WARNING ${w}`);
   console.log(`written: ${result.reportPath}`);

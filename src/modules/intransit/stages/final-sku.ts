@@ -44,9 +44,11 @@ const anyUnits = (df: Frame, ex: readonly string[]): boolean[] => {
 /**
  * Units columns besides Final Units carried through the splits and Sheet35 (the QC report's Open PO Qty, 2026-12-10):
  * multiplied by a combo's Split Qty, summed like Final Units, a row kept when any of them is non-zero, one more
- * Final Sheet35(2) column counted in its Total. The D2C report has none (D2C_FINAL_SKU_RULES): today's output exactly.
+ * Final Sheet35(2) column counted in its Total unless extraInTotal is false (the QC report from 2026-12-11, whose
+ * Open PO Qty is a memo of units its 'Unallocated (Uniware)' rows already count). The D2C report has none
+ * (D2C_FINAL_SKU_RULES): today's output exactly.
  */
-export interface FinalSkuRules { extraUnits: readonly string[] }
+export interface FinalSkuRules { extraUnits: readonly string[]; extraInTotal?: boolean }
 export const D2C_FINAL_SKU_RULES: FinalSkuRules = { extraUnits: [] };
 
 const finalMap = async (ctx: Context): Promise<Map<string, string>> => {
@@ -208,9 +210,9 @@ export const reportBucket = (channelType: string, location: string): string => {
 
 /**
  * Sheet35(2) pivoted: one Final Units column per reporting bucket (reportBucket); each extra units column summed (not
- * pivoted) before Total Final Units, which counts it.
+ * pivoted) before Total Final Units, which counts it unless inTotal is false.
  */
-const buildFinalSheet35 = (s35: Frame, extra: readonly string[] = []): Frame => {
+const buildFinalSheet35 = (s35: Frame, extra: readonly string[] = [], inTotal = true): Frame => {
   const pivotKey = present(s35, ['Split2 SKU', 'Entity', ...SHEET35_FIELDS, 'Stock Type', 'Consider?', 'Found in Sheet35 Master']);
   const ctRaw = stripped(s35.get('Channel type'));
   const loc = lowerAll(stripped(s35.get('Final Location')));
@@ -229,7 +231,7 @@ const buildFinalSheet35 = (s35: Frame, extra: readonly string[] = []): Frame => 
     for (const i of g.rows) byCt.set(ct[i], (byCt.get(ct[i]) ?? 0) + units[i]);
     const vals = ctCols.map((c) => roundHalfEven(byCt.get(c) ?? 0));
     const extras = extraCols.map((col) => roundHalfEven(g.rows.reduce((t, i) => t + col[i], 0)));
-    return [...g.key, ...vals, ...extras, [...vals, ...extras].reduce((t, v) => t + v, 0)];
+    return [...g.key, ...vals, ...extras, [...vals, ...(inTotal ? extras : [])].reduce((t, v) => t + v, 0)];
   });
   return Frame.fromRows([...pivotKey, ...ctCols, ...extra, 'Total Final Units'], data).sortValues(['Total Final Units'], false);
 };
@@ -362,7 +364,7 @@ export const runFinalSku = async (ctx: Context, rules: FinalSkuRules): Promise<v
   ctx.set('df_split1', split1);
   ctx.set('df_split2', split2);
   ctx.set('df_sheet35', s35);
-  ctx.set('df_final_sheet35', buildFinalSheet35(s35, ex));
+  ctx.set('df_final_sheet35', buildFinalSheet35(s35, ex, rules.extraInTotal ?? true));
   ctx.log(`splits: Split1 ${fmtInt(split1.length)} | Split2 ${fmtInt(split2.length)} | Sheet35 ${fmtInt(s35.length)} rows`);
   if (ctx.frames.has('df_unsynced_inventory')) {
     const un = await unsyncedSheet35(ctx, ctx.get('df_unsynced_inventory'), fmap, sp1, sp2, master, notConsider, s35);
