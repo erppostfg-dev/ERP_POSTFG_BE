@@ -1,10 +1,11 @@
 import fsp from 'fs/promises';
 import path from 'path';
-import { QC_CHANNELS, QC_STATUS_ORDER } from '../../../constants';
+import { QC_CHANNELS, QC_FLOW, QC_STOCK } from '../../../constants';
 import { Context } from '../context';
 import { Cell, Frame } from '../frame';
 import { ColKind, XCell, xlsxBytes, XSheet } from '../xlsx-lite';
 import type { QcInputUsed, QcSettings } from './pipeline';
+import { flowUnits, totalIntransit } from './summary';
 
 /*
  * The QC report's workbook (2026-12-02): values only (xlsx-lite, no template), the D2C report's sheet names in its
@@ -51,15 +52,20 @@ export const frameSheet = (name: string, df: Frame): XSheet => {
   return { name, columns, rows };
 };
 
+/** The Summary's Stock Type columns before Total In-transit: the flow up to Dispatched (Manual Check comes after). */
+const SUMMARY_FLOW = QC_FLOW.filter((s) => s !== 'Manual Check');
+
 const summarySheet = (ctx: Context, days: number): XSheet => {
   const rows = ctx.qcSummary ?? [];
   const stale = (ctx.settings as QcSettings).staleNotes ?? [];
   const src = (f: string | null) => f ?? 'none';
-  const nums = (r: (typeof rows)[number]): number[] => [
-    r.sohUnits, ...QC_STATUS_ORDER.map((s) => r.statusUnits[s]), r.intransitUnits, r.openPoUnits, r.units, r.gmv, r.cogs,
-  ];
-  // SOH, the statuses, In-Transit, Open PO, Total, GMV, COGS
-  const tot = rows.reduce((t, r) => nums(r).map((v, i) => t[i] + v), new Array<number>(QC_STATUS_ORDER.length + 6).fill(0));
+  // the flow (2026-12-11): Unallocated, Working, Working Hold, RTS, Dispatched, Total In-transit, Manual Check, Manual
+  // Check POs, SOH, Total Units, GMV, COGS
+  const nums = (r: (typeof rows)[number]): number[] => {
+    const f = flowUnits(r);
+    return [...SUMMARY_FLOW.map((s) => f[s]), totalIntransit(f), f['Manual Check'], r.manualCheckPos ?? 0, r.sohUnits, r.units, r.gmv, r.cogs];
+  };
+  const tot = rows.reduce((t, r) => nums(r).map((v, i) => t[i] + v), new Array<number>(SUMMARY_FLOW.length + 7).fill(0));
   const table: XCell[][] = [
     ...rows.map((r) => {
       const ch = QC_CHANNELS.find((c) => c.name === r.channel);
@@ -72,11 +78,15 @@ const summarySheet = (ctx: Context, days: number): XSheet => {
     ['How it is worked out: the D2C in-transit report\'s own stages and rules, on these channels\' data.'],
     ['In transit: our PEPIMS shipments to the channel; Final Status as the D2C report (GRN found and <= 50% pending = GRN Done, some = Partial GRN Done,'],
     [`  cancelled / RTO = Don't Consider, delivered more than ${days} days ago with no GRN = GRN-Done(Delivered)); units from Uniware Export-B2B where the PO is there, else PEPIMS.`],
-    ['Lines counted in transit: Working, Working Hold, RTS, Intransit, Manual Check (as D2C), each in its own column and as the Stock Type in Sheet35(2) /'],
-    ['  Final Sheet35(2). "Intransit" is only the lines whose status is Intransit. A sale-order line with no PEPIMS shipment status counts as Manual Check.'],
-    ['Open PO Units: what Uniware still has to allocate or cannot fulfil (Unallocated + Unfulfillable Quantity) on the sale orders of POs in Working,'],
-    ['  Working Hold or Manual Check; never more than ordered - cancelled - already in transit. RTS / Intransit lines and COMPLETE / CANCELLED orders count none.'],
-    ['  Combos are split like the stock. Total Units, GMV and COGS include the Open PO Units.'],
+    ['Columns follow a PO\'s flow: Unallocated (Uniware) -> Working / Working Hold -> RTS -> Dispatched -> GRN at the channel -> SOH.'],
+    ['  Unallocated (Uniware): what Uniware still has to allocate or cannot fulfil (Unallocated + Unfulfillable) on POs in Working or Working Hold;'],
+    ['  never more than ordered - cancelled - already allocated. A Stock Type of its own in Sheet35(2) / Final Sheet35(2); the Open PO Qty column there'],
+    ['  shows Uniware\'s open qty beside the PO\'s status row (a memo, not added again).'],
+    ['  Working / Working Hold / RTS / Dispatched: units allocated in Uniware, by the PO\'s Final Status. Dispatched = shipped, not yet GRN\'d'],
+    ['  (the D2C report calls it Intransit). Total In-transit = Working + RTS + Dispatched.'],
+    ['  Manual Check: every unit (allocated or not) of POs whose stage could not be told (no pick list, or no PEPIMS status); Manual Check POs'],
+    ['  counts those POs. Combos are split like the stock.'],
+    ['  Total Units = Unallocated + Working + Working Hold + RTS + Dispatched + Manual Check + SOH; GMV and COGS count the same units.'],
     ['Stock on hand: the channel\'s own stock file; its codes turned into our SKU by the D2C Channel SKU Mapping, the in-transit map, the channel SKU master,'],
     ['  PEPIMS PO lines (only when they give one SKU) or EAN (sheet Code_Mapping says which).'],
     ['Then Final SKU Mapping, Split1, Split2 and Sheet35(2) for MRP / COGS, Entity by facility, as D2C. GMV / COGS: rows with Consider? = Yes only.'],
@@ -87,11 +97,12 @@ const summarySheet = (ctx: Context, days: number): XSheet => {
   ];
   return {
     name: 'Summary',
-    title: `Quick-commerce / B2B channels: stock on hand + in transit + open PO, as of ${ctx.settings.asOf}`,
+    title: `Quick-commerce / B2B channels: unallocated + in transit + stock on hand, as of ${ctx.settings.asOf}`,
     columns: [
-      { header: 'Channel', width: 14 }, { header: 'SOH Units', kind: 'int' },
-      ...QC_STATUS_ORDER.map((s) => ({ header: s, kind: 'int' as ColKind })),
-      { header: 'In-Transit Units', kind: 'int' }, { header: 'Open PO Units', kind: 'int' }, { header: 'Total Units', kind: 'int' },
+      { header: 'Channel', width: 14 },
+      ...SUMMARY_FLOW.map((s) => ({ header: s, kind: 'int' as ColKind })),
+      { header: 'Total In-transit', kind: 'int' }, { header: 'Manual Check', kind: 'int' }, { header: 'Manual Check POs', kind: 'int' },
+      { header: 'SOH Units', kind: 'int' }, { header: 'Total Units', kind: 'int' },
       { header: 'GMV (Rs)', kind: 'int' }, { header: 'COGS (Rs)', kind: 'int' }, { header: 'COGS Split', kind: 'pct' }, { header: 'SOH file', width: 22 },
       { header: 'GRN file', width: 22 },
     ],
@@ -111,6 +122,10 @@ export const filesUsedSheet = (used: readonly QcInputUsed[]): XSheet => ({
   rows: used.map((u) => [u.name, USED_TEXT[u.from], u.day ?? '', u.at ?? '']),
 });
 
+/** The B2B workbook calls the Final Status 'Intransit' 'Dispatched' (user, 2026-12-11; the stages and D2C keep 'Intransit'). */
+export const dispatchedNamed = (df: Frame): Frame =>
+  (df.has('Final Status') ? df.set('Final Status', df.get('Final Status').map((v) => (typeof v === 'string' && v.trim() === 'Intransit' ? QC_STOCK.DISPATCHED : v))) : df);
+
 /** Write the workbook; returns the row count per sheet. */
 export const writeQcReport = async (ctx: Context, file: string, days: number): Promise<Record<string, number>> => {
   const sheets: XSheet[] = [summarySheet(ctx, days)];
@@ -122,7 +137,7 @@ export const writeQcReport = async (ctx: Context, file: string, days: number): P
   }
   for (const [name, frame] of QC_SHEETS) {
     if (!ctx.frames.has(frame)) continue;
-    const df = ctx.get(frame);
+    const df = dispatchedNamed(ctx.get(frame));
     sheets.push(frameSheet(name, df));
     counts[name] = df.length;
   }

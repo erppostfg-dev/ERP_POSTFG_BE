@@ -55,8 +55,8 @@ describe('applyOpenPo', () => {
 });
 
 describe('Stock Type and aggregateQc', () => {
-  it('Stock Type = the Final Status; anything else -> Manual Check, counted', () => {
-    expect(stockTypeOf(['Working', 'rts', 'Intransit', 'GRN Done'])).toEqual({ types: ['Working', 'RTS', 'Intransit', 'Manual Check'], odd: 1 });
+  it('Stock Type = the Final Status (Intransit -> Dispatched); anything else -> Manual Check, counted', () => {
+    expect(stockTypeOf(['Working', 'rts', 'Intransit', 'GRN Done'])).toEqual({ types: ['Working', 'RTS', 'Dispatched', 'Manual Check'], odd: 1 });
   });
   it('sums Final Units and Open PO Qty per key; no column = 0', () => {
     const KEYS = ['Channel SKU Code', 'SKU Code', 'SKU Name', 'Fulfilment Centre', 'Final Location', 'Channel Name', 'Channel type', 'Stock Type', 'Entity'];
@@ -75,9 +75,11 @@ describe('qcSummaryMail', () => {
   const m = qcSummaryMail([row('Zepto', 10, 5, 2), row('Nykaa', 1, 0, 0)], '2026-12-10', '42', 'https://erp.example/planning/intransit-stock?report=b2b');
   it('channel table with a Total line and the page link', () => {
     expect(m.subject).toBe('B2B stock - 2026-12-10');
-    for (const h of ['SOH', 'Working', 'Working Hold', 'RTS', 'Intransit', 'Manual Check', 'Open PO', 'Total Units', 'GMV', 'COGS (With Tax)']) expect(m.html).toContain(`>${h}</th>`);
+    const heads = [...m.html.matchAll(/>([^<]+)<\/th>/g)].map((x) => x[1]);
+    expect(heads).toEqual(['Channel', 'Unallocated (Uniware)', 'Working', 'Working Hold', 'RTS', 'Dispatched', 'Total In-transit', 'Manual Check', 'SOH', 'Total Units', 'GMV', 'COGS (With Tax)']);
     expect(m.html).toContain('?report=b2b');
-    expect(m.text).toMatch(/^Total\s+11\s+5\s+0\s+0\s+0\s+0\s+2\s+18\s+2,000\s+400$/m);
+    // a build of 2026-12-10 read the new way: Open PO 2 -> Unallocated, Working 5
+    expect(m.text).toMatch(/^Total\s+2\s+5\s+0\s+0\s+0\s+5\s+0\s+11\s+18\s+2,000\s+400$/m);
   });
 });
 
