@@ -16,6 +16,7 @@ import { D2C_HAND_PO } from '../../../constants';
 import {
   HandIndex, handPoDecisions, HandPo, HandPoLookup, HandTransfer, matchingPos, mergePos, readHandIndex, refreshHandIndex,
 } from '../hand-po';
+import { facilityOrder } from '../hand-po-step';
 import { inwardCodesAreOurs } from '../sync-plan';
 import { UniwarePoster } from '../uniware-transfers';
 
@@ -207,5 +208,13 @@ describe('HandPoLookup (Create)', () => {
     const u = fakeUniware([{ code: 'P-1', created: day(1), refs: ['SI/1'], status: 'CANCELLED' }]);
     const r = await new HandPoLookup(u.api).fresh(F, [hp('P-1', ['SI/1'], 'APPROVED')]);
     expect('pos' in r && r.pos.map((p) => p.status)).toEqual(['CANCELLED']);
+  });
+});
+
+describe('facilities the sync refreshes (2026-12-14)', () => {
+  it('waiting ones first, then the ones watched for two live POs, no repeats', () => {
+    expect(facilityOrder(['A', 'B'], ['B', 'C', 'A', 'D'])).toEqual(['A', 'B', 'C', 'D']);
+    expect(facilityOrder([], ['C'])).toEqual(['C']);
+    expect(facilityOrder(['A'], [])).toEqual(['A']);
   });
 });

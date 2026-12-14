@@ -16,6 +16,7 @@ import { startChannelApis } from './modules/channel-api/scheduler';
 import { startRobotSchedule } from './modules/channel-api/flipkart/consignments.service';
 import { startOpenSaleMail } from './modules/d2c-transfers/open-sale/runner';
 import { startInvoiceAttach } from './modules/d2c-transfers/uniware-docs/attach.service';
+import { startUniwareKeepAlive } from './modules/d2c-transfers/uniware-docs/keep-alive';
 import { startD2cSync } from './modules/d2c-transfers/sync.service';
 import { startPoUniwareSync } from './modules/po-uniware-sync/sync.service';
 import { startUniwareOutside } from './modules/uniware-outside/outside.service';
@@ -133,6 +134,8 @@ const start = async (): Promise<void> => {
   const openSaleMail = AppDataSource.isInitialized && !env.laptopMode ? startOpenSaleMail() : undefined;
   // invoice PDF onto inward POs (2026-12-09): a dry run (counts only) unless its live guard allows
   const invoiceAttach = AppDataSource.isInitialized && !env.laptopMode ? startInvoiceAttach() : undefined;
+  // its saved Uniware login pinged every 15 min (2026-12-14): only where invoice PDFs are live; the stale mail while PDFs wait
+  const uniwareKeepAlive = AppDataSource.isInitialized && !env.laptopMode ? startUniwareKeepAlive() : undefined;
   // Channel POs (2026-11-06): their Uniware sale order status, the same way (read-only); same rules.
   const poUniwareSync = AppDataSource.isInitialized && !env.laptopMode ? startPoUniwareSync() : undefined;
   // POs punched in Uniware outside POST_FG (2026-11-25): a read-only search every 2 h; same rules.
@@ -221,6 +224,7 @@ const start = async (): Promise<void> => {
     d2cSync?.stop();
     openSaleMail?.stop();
     invoiceAttach?.stop();
+    uniwareKeepAlive?.stop();
     diskCheck?.stop();
     if (noticeMailer) clearInterval(noticeMailer);
     await worker?.stop();

@@ -86,6 +86,8 @@ export const D2C_STATE_KEY = {
   INVOICE_DOCS: 'd2c:invoice-docs',
   /** Prefix of one row per receiving facility: its inward POs made by hand in Uniware (2026-12-11, hand-po.ts). */
   HAND_PO_PREFIX: 'd2c:hand-po:',
+  /** Packages with two live inward POs in Uniware (the tool's + one made by hand): open / resolved cases (2026-12-14, po-duplicates.ts). */
+  PO_DUPLICATES: 'd2c:po-duplicates',
   /** What the migration inserted (channels, permission rows), for its down(). */
   MIGRATION: 'd2c:migration',
 } as const;
@@ -402,6 +404,8 @@ export const D2C_ROUTES = {
   /** Put PDF now (2026-12-11): { invoiceIds } -> 202 job (GET /jobs/:jobId). */
   INVOICE_PDFS: '/invoice-pdfs',
   AUTO_REPORT: '/auto-report',
+  /** Two live inward POs for one package + the setup check (2026-12-14). */
+  ALERTS: '/alerts',
   OPEN_SALE_MAIL_RUN: '/open-sale-mail/run',
   /** Phase 7: inward POs (one per dispatched invoice) + GRN + variance reason. */
   INVOICES: '/invoices',
@@ -530,7 +534,15 @@ export const D2C_HAND_PO = {
   MEMO_MS: 5 * 60_000,
   /** Stored POs per facility (newest kept). */
   KEEP: 3000,
+  /**
+   * Two live inward POs for one package (2026-12-14, po-duplicates.ts): the tool's POs of the last WATCH_DAYS are
+   * watched; new cases read again in Uniware before they count, open ones again after RECHECK_MIN; mails per run / list.
+   */
+  DUP: { WATCH_DAYS: 30, VERIFY_MAX_PER_RUN: 10, RECHECK_MAX_PER_RUN: 10, MAIL_MAX_PER_RUN: 10, MAIL_LIST_MAX: 50, KEEP_RESOLVED_DAYS: 7 },
 } as const;
+
+/** The setup check of D2C Transfers (2026-12-14, setup-check.ts): rows read, lines per list, memo of the answer. */
+export const D2C_SETUP = { MAX_ROWS: 2000, LIST_MAX: 50, CACHE_MS: 60_000 } as const;
 
 /** Sale order item statuses after which the item can no longer be cancelled from the tool (shipped, or already gone). */
 export const D2C_SO_ITEM_DONE: readonly string[] = [
@@ -645,6 +657,15 @@ export const D2C_INVOICE_DOCS = {
   /** Advisory life of a Uniware web login (Google sign-in, about 10 h); staleness is decided by a refused mint. */
   SESSION_HOURS: 10,
   TIMEOUT_MS: 30_000,
+  /**
+   * Keep-alive of the saved login (2026-12-14, keep-alive.ts): a mint on HEALTHCHECK_ID every MINUTES (skipped when a
+   * real mint worked within SKIP_IF_OK_WITHIN_MS); a stale answer is confirmed once after CONFIRM_DELAY_MS. The stale
+   * mail goes only while invoice PDFs are waiting: once, then every REMIND_HOURS. LIVES_KEEP past logins kept.
+   */
+  KEEPALIVE: {
+    MINUTES: 15, FIRST_DELAY_MS: 3 * 60_000, SKIP_IF_OK_WITHIN_MS: 10 * 60_000, CONFIRM_DELAY_MS: 30_000, REMIND_HOURS: 24, LIVES_KEEP: 10,
+    WAITING_MAX: 5000, WAITING_CACHE_MS: 60_000,
+  },
   /** Uniware web paths (pre-FG lib/uniware/endpoints.ts, measured 2026-09-01). */
   PATH: {
     AUTH: '/data/document/auth/details/get',

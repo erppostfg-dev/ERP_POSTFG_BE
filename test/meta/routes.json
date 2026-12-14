@@ -63,6 +63,7 @@
   "GET /d2c-transfers",
   "GET /d2c-transfers/:id",
   "GET /d2c-transfers/:id/events",
+  "GET /d2c-transfers/alerts",
   "GET /d2c-transfers/auto-report",
   "GET /d2c-transfers/changes",
   "GET /d2c-transfers/counts",

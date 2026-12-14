@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { AppDataSource } from '../../../config/data-source';
 import { env } from '../../../config/env';
 import {
-  D2C_INVOICE_DOCS, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STATE_KEY, ERROR_CODES, MAIL_LIST, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
+  D2C_INVOICE_DOCS, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STATE_KEY, ERROR_CODES, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
 } from '../../../constants';
 import { LOG_SOURCE } from '../../../constants/logging';
 import { AppError, appError } from '../../../utils/AppError';
@@ -10,8 +10,8 @@ import { logError } from '../../../utils/classify-error';
 import { log } from '../../../utils/logger';
 import { sleep } from '../../intransit/sources/http';
 import { withLock } from '../../intransit/s3/lock';
-import { sendToList } from '../../mail/mail-lists.service';
 import { facilityAllowed } from '../auto-inward';
+import { sendD2cAutoMail } from '../d2c-mail';
 import { invoiceIdsOf } from '../inward-po.service';
 import { currentLiveMode, LiveMode } from '../auto-mode';
 import { jsonOf, readSettings } from '../settings';
@@ -20,7 +20,9 @@ import { Actor, writeLogs } from '../transfers.service';
 import { uniwareClient, UniwarePoster } from '../uniware-transfers';
 import { listDocuments, mintWithCookie, UniwareDocsThrottled, UniwareSessionStale, uploadDocument } from './document';
 import { fetchInvoicePdf, pdfSourceReady } from './invoice-pdf';
-import { markOk, markStale, requireCookie, unavailableReason, withCookieSession } from './session';
+import {
+  markOk, markStale, markStaleMailed, readSession, requireCookie, staleMailDue, unavailableReason, withCookieSession,
+} from './session';
 
 /*
  * Invoice PDF onto the inward PO in Uniware (user, 2026-12-09: on EVERY inward PO the tool makes after switch-on; plan
@@ -30,7 +32,8 @@ import { markOk, markStale, requireCookie, unavailableReason, withCookieSession 
  *   mint PO-<code> with the saved web login -> list its documents (our file already there -> marker only) -> invoice PDF
  *   (the probe-confirmed REST call at the sender) -> upload + acknowledge (already exists = done) -> marker.
  * The marker is a shipment_logs row (field_changed, field inwardPoInvoicePdf, new_value = inward PO code): no schema
- * change. A stale login stops the run and mails D2C_AUTO_UNIWARE once per stale period; a 429 stops the run; any other
+ * change. A stale login stops the run and mails D2C_AUTO_UNIWARE while PDFs are waiting (once, then daily: notifyStaleIfDue,
+ * 2026-12-14); a 429 / 5xx at the document login stops the run; any other
  * error backs that invoice off (1, 2, 4 ... runs, at most 6 h) and after MAX_TRIES it stops and mails once.
  * Live only via the shared guard (prod DB + D2C_INVOICE_ATTACH_LIVE) and the probe-confirmed PDF call; else a dry run.
  */
@@ -156,10 +159,21 @@ const writeMarker = (c: AttachCandidate, fileName: string, uploaded: boolean, by
   remark: `${c.invoiceNo} | ${fileName} ${uploaded ? 'put on' : 'was already on'} inward PO ${c.inwardPoCode} in Uniware${by ? ' (Put PDF now)' : ''}`.slice(0, 4000),
 }], randomUUID(), by?.id ?? null));
 
-/** One invoice: mint -> documents -> (PDF -> upload) -> marker. Throws UniwareSessionStale / UniwareDocsThrottled / other. */
-const attachOne = async (c: AttachCandidate, api: UniwarePoster, by: Actor | null = null): Promise<'attached' | 'already'> => {
+/**
+ * One invoice: mint -> documents -> (PDF -> upload) -> marker. Throws UniwareSessionStale (with the login's obtainedAt)
+ * / UniwareDocsThrottled / other. obtainedAt = the login that minted.
+ */
+const attachOne = async (c: AttachCandidate, api: UniwarePoster, by: Actor | null = null): Promise<{ outcome: 'attached' | 'already'; obtainedAt: string | null }> => {
   const fileName = D2C_INVOICE_DOCS.fileName(c.invoiceNo);
-  const cap = await withCookieSession(async () => mintWithCookie(await requireCookie(), `PO-${c.inwardPoCode}`));
+  const { cap, obtainedAt } = await withCookieSession(async () => {
+    const login = await requireCookie();
+    try {
+      return { cap: await mintWithCookie(login.cookie, `PO-${c.inwardPoCode}`), obtainedAt: login.obtainedAt };
+    } catch (err) {
+      if (err instanceof UniwareSessionStale) err.obtainedAt = login.obtainedAt;
+      throw err;
+    }
+  });
   const docs = await listDocuments(cap);
   let uploaded = false;
   if (!docs.some((d) => d.fileName === fileName)) {
@@ -167,15 +181,49 @@ const attachOne = async (c: AttachCandidate, api: UniwarePoster, by: Actor | nul
     uploaded = await uploadDocument(cap, fileName, pdf);
   }
   await writeMarker(c, fileName, uploaded, by);
-  return uploaded ? 'attached' : 'already';
+  return { outcome: uploaded ? 'attached' : 'already', obtainedAt };
 };
 
-// ---- mails ----------------------------------------------------------------------------------------------------------
+// ---- the stale login mail (2026-12-14) ------------------------------------------------------------------------------
 
-const link = () => `${env.auth.redirectUrl.replace(/\/+$/, '')}/operations/d2c-transfers`;
-const mail = (subject: string, text: string): void => {
-  void sendToList(MAIL_LIST.D2C_AUTO_UNIWARE, { subject, text: `${text}\n\n${link()}`, html: `<pre>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre><p><a href="${link()}">${link()}</a></p>` })
-    .catch((err: unknown) => logError(LOG_SOURCE.MAIL, `${LOG} mail not sent`, err));
+let waitingMemo: { at: number; n: number } | null = null;
+
+/** Invoices the run would put a PDF on now (0 when the attach is not live); counted like the run, memoized WAITING_CACHE_MS. */
+export const waitingPdfCount = async (): Promise<number> => {
+  if (!currentAttachMode().live) return 0;
+  const now = Date.now();
+  if (waitingMemo && now - waitingMemo.at < D2C_INVOICE_DOCS.KEEPALIVE.WAITING_CACHE_MS) return waitingMemo.n;
+  const rec = await readDocsRecord();
+  const allowed = attachFacilities();
+  const all = await candidates(env.d2c.invoiceAttach.since, D2C_INVOICE_DOCS.KEEPALIVE.WAITING_MAX);
+  const n = all.filter((c) => facilityAllowed(c.receiving, allowed) && dueNow(rec.byInvoice[c.id], now)).length;
+  waitingMemo = { at: now, n };
+  return n;
+};
+
+/** "Press Connect Uniware" to D2C_AUTO_UNIWARE when due (login dead + PDFs waiting: once, then every REMIND_HOURS). */
+export const notifyStaleIfDue = async (): Promise<void> => {
+  const s = await readSession();
+  if (!(s.stale || !s.enc)) return;
+  const waiting = await waitingPdfCount();
+  if (!staleMailDue(s, waiting, Date.now())) return;
+  const text = [
+    s.enc ? `The saved Uniware login stopped working${s.staleSince ? ` at ${s.staleSince}` : ''}.` : 'No Uniware login is saved.',
+    `Last good use: ${s.lastOkAt ?? '-'}.`,
+    `${waiting} invoice PDF(s) are waiting to be put on their inward POs.`,
+    'Press Connect Uniware on D2C Transfers.',
+  ].join('\n');
+  if (await sendD2cAutoMail(`D2C: press Connect Uniware (${waiting} invoice PDFs are waiting)`, text)) await markStaleMailed(s.obtainedAt);
+};
+
+/** A stale answer: mark that login stale, then mail if due (never throws). */
+const onStale = async (err: UniwareSessionStale): Promise<void> => {
+  try {
+    await markStale(err.obtainedAt ?? null);
+    await notifyStaleIfDue();
+  } catch (e) {
+    logError(LOG_SOURCE.APP, `${LOG} could not mark the login stale`, e);
+  }
 };
 
 // ---- one run --------------------------------------------------------------------------------------------------------
@@ -200,11 +248,14 @@ export const runAttachOnce = async (o: { api?: UniwarePoster } = {}): Promise<In
     return run;
   }
   const api = o.api ?? uniwareClient();
+  let okLogin: string | null | undefined;
   for (const [n, c] of todo.entries()) {
     if (n > 0) await sleep(1_000);
     const fileName = D2C_INVOICE_DOCS.fileName(c.invoiceNo);
     try {
-      const uploaded = (await attachOne(c, api)) === 'attached';
+      const r = await attachOne(c, api);
+      okLogin = r.obtainedAt;
+      const uploaded = r.outcome === 'attached';
       delete rec.byInvoice[c.id];
       if (uploaded) run.attached++;
       else run.alreadyThere++;
@@ -212,7 +263,7 @@ export const runAttachOnce = async (o: { api?: UniwarePoster } = {}): Promise<In
     } catch (err) {
       if (err instanceof UniwareSessionStale) {
         run.stoppedBecause = err.message;
-        if (await markStale()) mail('D2C: press Connect Uniware (invoice PDFs are waiting)', `The saved Uniware login cannot be used: ${err.message}.\nInvoice PDFs are not put on inward POs until someone presses Connect Uniware on D2C Transfers.`);
+        await onStale(err);
         break;
       }
       if (err instanceof UniwareDocsThrottled) {
@@ -224,10 +275,10 @@ export const runAttachOnce = async (o: { api?: UniwarePoster } = {}): Promise<In
       rec.byInvoice[c.id] = f.next;
       run.errors++;
       note(`${c.transferCode} ${c.invoiceNo}: ${text}`);
-      if (f.notify) mail(`D2C: invoice PDF not put on ${c.inwardPoCode}`, `After ${D2C_INVOICE_DOCS.MAX_TRIES} tries the invoice PDF ${fileName} could not be put on inward PO ${c.inwardPoCode} (${c.transferCode}): ${text}.\nPut it on by hand in Uniware.`);
+      if (f.notify) void sendD2cAutoMail(`D2C: invoice PDF not put on ${c.inwardPoCode}`, `After ${D2C_INVOICE_DOCS.MAX_TRIES} tries the invoice PDF ${fileName} could not be put on inward PO ${c.inwardPoCode} (${c.transferCode}): ${text}.\nPut it on by hand in Uniware.`);
     }
   }
-  if (run.attached || run.alreadyThere) await markOk().catch(() => undefined);
+  if (okLogin !== undefined) await markOk(okLogin).catch(() => undefined);
   // keep the record small: invoices that were given up on stay (red on the screen), the rest only while backing off
   rec.lastRun = run;
   await saveDocsRecord(rec);
@@ -322,6 +373,7 @@ export const startPutPdfs = async (body: unknown, by: Actor, api?: UniwarePoster
   void withLock(D2C_INVOICE_DOCS.LOCK, async () => {
     const rec = await readDocsRecord();
     let stopped: string | null = null;
+    let okLogin: string | null | undefined;
     for (const [n, c] of todo.entries()) {
       const base = { invoiceId: c.id, transferCode: c.transferCode, invoiceNo: c.invoiceNo, inwardPoCode: c.inwardPoCode };
       if (stopped) {
@@ -331,19 +383,21 @@ export const startPutPdfs = async (body: unknown, by: Actor, api?: UniwarePoster
       }
       if (n > 0) await sleep(1_000);
       try {
-        job.results.push({ ...base, outcome: await attachOne(c, client, by), error: null });
+        const r = await attachOne(c, client, by);
+        okLogin = r.obtainedAt;
+        job.results.push({ ...base, outcome: r.outcome, error: null });
         delete rec.byInvoice[c.id];
       } catch (err) {
         const text = err instanceof Error ? err.message : String(err);
         if (err instanceof UniwareSessionStale) {
           stopped = `${text}: press Connect Uniware, then try again`;
-          if (await markStale()) mail('D2C: press Connect Uniware (invoice PDFs are waiting)', `The saved Uniware login cannot be used: ${text}.\nInvoice PDFs are not put on inward POs until someone presses Connect Uniware on D2C Transfers.`);
+          await onStale(err);
         } else if (err instanceof UniwareDocsThrottled) stopped = `Uniware is busy (${text}): try again in a few minutes`;
         job.results.push({ ...base, outcome: 'failed', error: (stopped ?? text).slice(0, 300) });
       }
       job.done++;
     }
-    if (job.results.some((r) => r.outcome === 'attached' || r.outcome === 'already')) await markOk().catch(() => undefined);
+    if (okLogin !== undefined) await markOk(okLogin).catch(() => undefined);
     await saveDocsRecord(rec);
   }, PDF_JOB_LOCK_WAIT_S).catch((err: unknown) => {
     const text = err instanceof AppError && err.code === ERROR_CODES.INTRANSIT_BUSY ? 'the automatic run is busy: try again in a few minutes' : (err instanceof Error ? err.message : String(err));

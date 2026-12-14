@@ -1,6 +1,6 @@
 import { AppDataSource } from '../../config/data-source';
 import {
-  D2C_HAND_PO, D2C_PACKAGE_STATUS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_STAGE, D2C_SYNC, pepimsDispatchedSql, pepimsReadyInvoiceSql, TABLES,
+  D2C_HAND_PO, D2C_PACKAGE_STATUS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_STAGE, D2C_SYNC, isOwnD2cCode, pepimsDispatchedSql, pepimsReadyInvoiceSql, TABLES,
 } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { log } from '../../utils/logger';
@@ -17,6 +17,8 @@ import { errorText, UniwarePoster } from './uniware-transfers';
  * the GRN reads: refresh the index of every receiving facility with a package waiting for an inward PO, read matched
  * POs again when their status is old, link the found ones to their (ready) package, and tell the automatic step which
  * packages are held (so they do not take its slots).
+ * 2026-12-14: the facilities where the tool made an inward PO in the last DUP.WATCH_DAYS are refreshed too (after the
+ * waiting ones), so the two-live-POs check (po-duplicates.ts) sees the POs made there by hand.
  */
 
 const R = D2C_REQUEST_STATE;
@@ -71,21 +73,39 @@ export const waitingTransfers = async (o: { ids?: string[]; scope: { sql: string
   return [...by.values()];
 };
 
+/** Receiving facilities with an inward PO the tool made (own code) in the last DUP.WATCH_DAYS days, package not cancelled. */
+export const watchFacilities = async (scope: { sql: string; args: unknown[] }): Promise<string[]> => {
+  const rows = await AppDataSource.query<{ f: string; code: string }[]>(
+    `SELECT DISTINCT i.receiving_facility_code f, i.inward_po_code code
+       FROM ${TABLES.PO_INVOICES} i JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = i.po_uid
+      WHERE p.transferCode IS NOT NULL AND i.inward_po_state = ? AND i.inward_po_code IS NOT NULL
+        AND i.inward_po_requested_at >= NOW() - INTERVAL ? DAY AND COALESCE(i.package_status, '') <> ? AND i.receiving_facility_code IS NOT NULL${scope.sql}`,
+    [R.CREATED, D2C_HAND_PO.DUP.WATCH_DAYS, D2C_PACKAGE_STATUS.CANCELLED, ...scope.args],
+  );
+  return [...new Set(rows.filter((r) => isOwnD2cCode(r.code)).map((r) => r.f))];
+};
+
+/** The facilities to refresh (pure, tested): the waiting ones first, then the watched-only ones, no repeats. */
+export const facilityOrder = (waiting: string[], watch: string[]): string[] => [...new Set([...waiting, ...watch])];
+
 const stale = (p: HandPo, now: Date) => p.status !== D2C_PO_STATUS.CANCELLED && now.getTime() - Date.parse(p.checkedAt) > D2C_HAND_PO.RECHECK_MIN * 60_000;
 
 export const runHandPoStep = async (
   api: UniwarePoster, o: { ids?: string[]; scope: { sql: string; args: unknown[] } },
-): Promise<{ counts: HandPoCounts; held: Set<string> }> => {
+): Promise<{ counts: HandPoCounts; held: Set<string>; index: Map<string, HandIndex>; watched: string[] }> => {
   const counts: HandPoCounts = { facilities: 0, detailsRead: 0, linked: 0, held: 0, notReady: [], error: null };
   const held = new Set<string>();
+  const index = new Map<string, HandIndex>();
   const todo = await waitingTransfers(o);
-  if (!todo.length) return { counts, held };
+  // Sync now on some rows: only their facilities (the two-live-POs check runs on full runs only)
+  const watch = o.ids?.length ? [] : await watchFacilities(o.scope);
+  if (!todo.length && !watch.length) return { counts, held, index, watched: watch };
   const now = new Date();
   const pause = () => sleep(D2C_SYNC.CALL_GAP_MS);
-  const facilities = [...new Set(todo.map((w) => w.receiving))];
+  const waitingFacilities = [...new Set(todo.map((w) => w.receiving))];
+  const facilities = facilityOrder(waitingFacilities, watch);
   counts.facilities = facilities.length;
   const budget: RefreshBudget = { left: D2C_HAND_PO.MAX_DETAILS_PER_RUN, read: 0 };
-  const index = new Map<string, HandIndex>();
   for (const f of facilities) {
     if (counts.error) break;
     try {
@@ -101,7 +121,7 @@ export const runHandPoStep = async (
       const idx = await readHandIndex(f);
       if (idx) index.set(f, idx);
     }
-    if (!index.get(f)?.done) counts.notReady.push(f);
+    if (waitingFacilities.includes(f) && !index.get(f)?.done) counts.notReady.push(f);
   }
   const dirty = new Set<string>();
   for (const w of todo) {
@@ -153,5 +173,5 @@ export const runHandPoStep = async (
   }
   for (const f of dirty) await saveHandIndex(f, index.get(f) as HandIndex);
   if (counts.linked || counts.error) log.info(LOG_SOURCE.APP, `${LOG} ${JSON.stringify(counts)}`);
-  return { counts, held };
+  return { counts, held, index, watched: watch };
 };

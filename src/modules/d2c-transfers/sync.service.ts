@@ -17,7 +17,9 @@ import { flushChanges } from '../po-overview/po-overview.live';
 import { jsonOf, readSettings } from './settings';
 import { sleep } from '../intransit/sources/http';
 import { AutoInwardCounts, runAutoInward } from './auto-inward';
-import { HandPoCounts, runHandPoStep } from './hand-po-step';
+import { HandIndex, readHandIndex } from './hand-po';
+import { HandPoCounts, runHandPoStep, watchFacilities } from './hand-po-step';
+import { PoDuplicateCounts, runPoDuplicateStep } from './po-duplicates';
 import { invoiceReceivingOf, reconcileInwardPo } from './inward-po.service';
 import { reconcileSo } from './so.service';
 import { receivingOfLocation, testScopeSql } from './test-mode';
@@ -68,6 +70,8 @@ export interface SyncCounts {
   autoInward?: AutoInwardCounts;
   /** Inward POs made by hand in Uniware: index refresh, linked, held (2026-12-11, hand-po-step.ts). */
   handPo?: HandPoCounts;
+  /** Packages with two live inward POs in Uniware (2026-12-14, po-duplicates.ts; full runs only). */
+  poDuplicates?: PoDuplicateCounts;
 }
 export interface SyncRecord {
   lastStartedAt: string | null; lastEndedAt: string | null; lastOkAt: string | null; lastError: string | null;
@@ -386,10 +390,14 @@ export const runSyncPass = async (o: SyncRunOptions = {}): Promise<{ counts: Syn
     }
     // inward POs made by hand in Uniware (found by Reference ID / invoice no. / SO code): linked before the GRN pick
     let handHeld = new Set<string>();
+    let handIndex: Map<string, HandIndex> | null = null;
+    let handWatched: string[] = [];
     try {
       const hand = await runHandPoStep(api, { ids: o.ids, scope });
       counts.handPo = hand.counts;
       handHeld = hand.held;
+      handIndex = hand.index;
+      handWatched = hand.watched;
     } catch (err) {
       logError(LOG_SOURCE.APP, `${LOG} hand-made inward PO step failed`, err);
     }
@@ -451,6 +459,23 @@ export const runSyncPass = async (o: SyncRunOptions = {}): Promise<{ counts: Syn
       } else if (total > 0 && down + grnDown === total) {
         failed = true;
         error = 'Uniware could not be reached (no answer for any transfer)';
+      }
+      // two live inward POs for one package (2026-12-14): full runs only, not after a hand-PO step error (e.g. 429); its own errors never fail the run
+      if (!failed && !o.ids?.length && !counts.handPo?.error) {
+        try {
+          if (!handIndex) {
+            // the hand-made PO step threw: its saved indexes
+            handWatched = await watchFacilities(scope);
+            handIndex = new Map();
+            for (const f of handWatched) {
+              const idx = await readHandIndex(f);
+              if (idx) handIndex.set(f, idx);
+            }
+          }
+          counts.poDuplicates = await runPoDuplicateStep(api, { index: handIndex, watched: handWatched, scope });
+        } catch (err) {
+          logError(LOG_SOURCE.APP, `${LOG} two-live-POs step failed`, err);
+        }
       }
     }
   } catch (err) {

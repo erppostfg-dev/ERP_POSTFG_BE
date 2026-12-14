@@ -47,3 +47,19 @@ describe('why no automatic inward PO', () => {
     expect(autoWhy(base)).toEqual({ status: 'waiting', why: 'waiting for the next sync' });
   });
 });
+
+describe('blocked by setup (2026-12-14)', () => {
+  const base = {
+    packageStatus: 'PICKING', inwardPoState: null, inwardPoError: null, held: null, soRequestedAt: '2026-12-11T00:00:00.000Z', seenAt: '2026-12-11T01:00:00.000Z',
+    receiving: 'mCaff_Mumbai2', mode: { live: true, reason: null }, since: '2026-12-10T00:00:00+05:30', facilities: ['mCaff_Mumbai2'], sender: 'KOL_WAREHOUSE',
+  };
+  it('vendor code missing = blocked, after the picklist / refused / re-pick checks', () => {
+    expect(autoWhy({ ...base, vendorMissing: true })).toEqual({
+      status: 'blocked', why: 'vendor code missing on route KOL_WAREHOUSE -> mCaff_Mumbai2: fill it in Masters > Transfer routes (then it is made at the next sync)',
+    });
+    expect(autoWhy({ ...base, vendorMissing: true, packageStatus: 'CREATED' }).status).toBe('waiting');
+    expect(autoWhy({ ...base, vendorMissing: true, inwardPoState: 'failed', inwardPoError: 'INVALID_VENDOR_CODE' }).why).toContain('Uniware refused it');
+    expect(autoWhy({ ...base, vendorMissing: true, held: 'PKG1' }).why).toContain('earlier package PKG1');
+    expect(autoWhy({ ...base, vendorMissing: false })).toEqual({ status: 'waiting', why: 'waiting for the next sync' });
+  });
+});
