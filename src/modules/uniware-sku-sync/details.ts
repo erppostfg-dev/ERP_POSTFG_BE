@@ -1,9 +1,10 @@
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
-import { MASTER_LOG_ACTION, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, TABLES, UNIWARE_SKU_SYNC } from '../../constants';
+import { COMMON_SKU_ACTIVITY, MASTER_LOG_ACTION, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, TABLES, UNIWARE_SKU_SYNC } from '../../constants';
 import { getItemDto, type UniwareApi, type UniwareItemDto } from '../intransit/sources/uniware';
 import { updateMany } from '../intransit/masters-db';
 import { logMasterChanges, MasterLogEntry } from '../masters/master-log';
+import { writeActivity } from './activity';
 import { forgetMasters } from '../masters/masters.cache';
 import type { FieldChange, ReportList, SyncPlan } from './plan';
 
@@ -172,6 +173,10 @@ export const runDetailsStep = async (o: { runId: number; plan: SyncPlan; fetcher
         type: MASTER_LOG_TYPE.PEP_SKU, recordId: u.id, rowKey: u.code, action: MASTER_LOG_ACTION.FIELD_CHANGED, field: c.field, oldValue: c.old, newValue: c.new,
       })));
       await logMasterChanges(m, history, { id: null }, MASTER_LOG_SOURCE.SCRIPT, `Uniware item details, run #${o.runId}`);
+      await writeActivity(m, updates.flatMap((u) => u.changes.map((c) => ({
+        code: u.code, commonSkuId: ids.get(lc(u.code)) ?? null, source: COMMON_SKU_ACTIVITY.SOURCE.UNIWARE_DETAILS, runId: o.runId,
+        target: COMMON_SKU_ACTIVITY.TARGET.POSTFG, action: COMMON_SKU_ACTIVITY.ACTION.CHANGED, field: c.field, old: c.old, new: c.new,
+      }))), now);
     }
     return updates;
   });

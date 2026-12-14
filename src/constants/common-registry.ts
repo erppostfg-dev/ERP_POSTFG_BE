@@ -41,8 +41,17 @@ export const COMMON_LEN = { SKU_CODE: 100, SKU_NAME: 500, FACILITY_CODE: 100, FA
 /** Every common_* object; the guard test (test/meta/common-guard.test.ts) keeps later migrations off them. */
 export const COMMON_OBJECTS: readonly string[] = [
   TABLES.COMMON_USERS, TABLES.COMMON_USER_APP_MAP, TABLES.COMMON_SKUS, TABLES.COMMON_FACILITIES, TABLES.COMMON_FACILITY_ENTITIES,
-  TABLES.COMMON_BRAND_ALIASES, TABLES.COMMON_TAX_CLASS_MAP, TABLES.COMMON_SKU_UNIWARE_DETAILS,
+  TABLES.COMMON_BRAND_ALIASES, TABLES.COMMON_TAX_CLASS_MAP, TABLES.COMMON_SKU_UNIWARE_DETAILS, TABLES.COMMON_SKU_ACTIVITY,
 ];
+
+/** common_sku_activity words (Pre-FG's import uses the same: source prefg_import, target prefg). */
+export const COMMON_SKU_ACTIVITY = {
+  SOURCE: { UNIWARE_SYNC: 'uniware_sync', UNIWARE_DETAILS: 'uniware_details' },
+  TARGET: { SHARED: 'shared', POSTFG: 'postfg' },
+  ACTION: { ADDED: 'added', CHANGED: 'changed', ACTIVATED: 'activated', DEACTIVATED: 'deactivated' },
+  VALUE_MAX: 1000,
+  CHUNK: 500,
+} as const;
 
 /** Codes never change (owner, 2026-12-09: users identify by them, case included): what to do instead. */
 export const COMMON_CODE_FIX = 'create the new code in Uniware and switch the old one off';
