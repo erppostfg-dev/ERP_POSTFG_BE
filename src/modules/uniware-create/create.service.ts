@@ -249,6 +249,22 @@ const finish = async (row: UniwareCreate, status: UniwareCreateStatus, extra: Pa
   }
 };
 
+/*
+ * channelProductId (the channel's SKU, 2026-12-14) is not in Uniware's create docs. Safety net (user 2026-12-14: try it on
+ * prod, safely): Uniware refuses an order that carries it -> the same order is sent again at once WITHOUT it, and this
+ * server stops sending it until a restart (one log line), so no create ever fails because of it.
+ */
+let channelSkuRefused = false;
+const hasChannelSku = (payload: Record<string, unknown>): boolean =>
+  ((payload.saleOrder as { saleOrderItems?: Record<string, unknown>[] } | undefined)?.saleOrderItems ?? []).some((i) => 'channelProductId' in i);
+const withoutChannelSku = (payload: Record<string, unknown>): Record<string, unknown> => {
+  const so = payload.saleOrder as Record<string, unknown>;
+  const items = (so.saleOrderItems as Record<string, unknown>[]).map(({ channelProductId: _drop, ...rest }) => rest);
+  return { ...payload, saleOrder: { ...so, saleOrderItems: items } };
+};
+/** Test hook. */
+export const resetChannelSkuRefused = (): void => { channelSkuRefused = false; };
+
 const errorText = (err: unknown): string => (refusalMessages(err) ?? [err instanceof Error ? err.message : String(err)]).join(' | ').slice(0, 2000);
 
 /** Works one claimed row; throws only a 429 (the round stops). */
@@ -268,8 +284,20 @@ const createOne = async (row: UniwareCreate, api: UniwarePoster) => {
   const sizes = { items: request.items, orderValue: request.value.toFixed(2) };
 
   // 3. create; any error -> read back
+  const payload = channelSkuRefused && hasChannelSku(request.payload) ? withoutChannelSku(request.payload) : request.payload;
   try {
-    await api.post(UNIWARE_CREATE.CREATE_SO, request.payload, request.facility);
+    try {
+      await api.post(UNIWARE_CREATE.CREATE_SO, payload, request.facility);
+    } catch (err) {
+      // refused while carrying the channel SKU -> not created? then once more without it (safety net above)
+      if (isThrottled(err) || refusalMessages(err) === null || !hasChannelSku(payload)) throw err;
+      if (await readSaleOrder(api, row.saleOrderCode, row.facility).catch(() => null)) throw err;
+      await api.post(UNIWARE_CREATE.CREATE_SO, withoutChannelSku(payload), request.facility);
+      // refused WITH it, created WITHOUT it = the field is the problem: stop sending it (a refusal for another reason
+      // fails both tries and changes nothing here)
+      channelSkuRefused = true;
+      logError(LOG_SOURCE.APP, `${LOG} ${row.saleOrderCode}: Uniware refused the order with channelProductId (${errorText(err)}), created it without; no channel SKU sent from now until a restart`, err);
+    }
     log.info(LOG_SOURCE.APP, `${LOG} created ${row.saleOrderCode} (${request.items} unit(s), ${request.value})`);
     return finish(row, UNIWARE_CREATE_STATUS.CREATED, sizes);
   } catch (err) {
