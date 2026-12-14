@@ -11,6 +11,7 @@ import {
   IssueType,
   PO_REVIEW_LINK_MINUTES,
   PoWarning,
+  REVIEW_DELTA,
   REVIEW_SUBMISSION_STATUS,
   REVIEW_SUBMISSION_TYPE,
   UPLOAD_STATUS,
@@ -37,6 +38,8 @@ export interface PoReviewListQuery {
   /** Calendar days (YYYY-MM-DD) in Indian time, both included. */
   from?: string;
   to?: string;
+  /** Only these uploads (the delta answer, 2026-12-09): still filtered by status and the rest. */
+  ids?: string[];
   page: number;
   pageSize: number;
 }
@@ -138,7 +141,12 @@ export const listPoReview = async (query: PoReviewListQuery): Promise<{ items: P
   // Failed: a dismissed PO (Failed tab "Dismiss", 2026-11-04) is kept but not listed
   if (query.status === UPLOAD_STATUS.FAILED) qb.andWhere("JSON_EXTRACT(u.errorDetails, '$.dismissed') IS NULL");
   if (query.channel) qb.andWhere('u.channel = :channel', { channel: query.channel });
-  if (query.q) qb.andWhere('(u.poNumber LIKE :q OR u.fileName LIKE :q)', { q: `%${query.q}%` });
+  // search (2026-12-09: Processed searches all dates on the server): PO number, file, channel, sale order code, ingest ID
+  if (query.q) {
+    const byId = /^\d+$/.test(query.q) ? ' OR u.id = :qid' : '';
+    qb.andWhere(`(u.poNumber LIKE :q OR u.fileName LIKE :q OR u.channel LIKE :q OR po.orderNo1 LIKE :q${byId})`, { q: `%${query.q}%`, qid: query.q });
+  }
+  if (query.ids) qb.andWhere('u.id IN (:...ids)', { ids: query.ids.length ? query.ids : ['0'] });
   // Completed POs not yet uploaded into Uniware always show, whatever the date range (user, 2026-10-19).
   const range: string[] = [];
   const params: Record<string, unknown> = {};
@@ -515,4 +523,36 @@ export const getPoFile = async (uploadId: string): Promise<NonNullable<Awaited<R
   const file = typeof upload.fileUrl === 'string' && upload.fileUrl.startsWith('s3://') ? await openS3File(upload.fileUrl) : undefined;
   if (!file) throw appError(ERROR_CODES.PO_FILE_MISSING, uploadId);
   return file;
+};
+
+// ---- GET /po-review?changedSince (2026-12-09) -------------------------------------------------------------------
+
+/** The database's clock as a cursor (REVIEW_DELTA.CURSOR_PATTERN): taken BEFORE a list is read, so nothing is missed. */
+export const reviewCursor = async (): Promise<string> => {
+  const [r] = await AppDataSource.query<{ c: string }[]>(`SELECT DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s') c`);
+  return r.c;
+};
+
+/**
+ * Uploads changed since the cursor: po_uploads (any change: the DB sets updated_at) + review submissions (submit /
+ * approve / reject): the same two tables the live version watches. Two index range reads (idx_*_updated). null = more
+ * than REVIEW_DELTA.MAX_IDS (the screen reloads its list instead).
+ */
+export const changedUploadIds = async (since: string): Promise<string[] | null> => {
+  const rows = await AppDataSource.query<{ id: string }[]>(
+    `SELECT id FROM ${TABLES.PO_UPLOADS} WHERE updated_at >= ? - INTERVAL ${REVIEW_DELTA.OVERLAP_SEC} SECOND
+     UNION SELECT upload_id FROM ${TABLES.PO_REVIEW_SUBMISSIONS} WHERE updated_at >= ? - INTERVAL ${REVIEW_DELTA.OVERLAP_SEC} SECOND
+     LIMIT ${REVIEW_DELTA.MAX_IDS + 1}`, [since, since]);
+  return rows.length > REVIEW_DELTA.MAX_IDS ? null : rows.map((r) => String(r.id));
+};
+
+/** The delta answer: the changed POs that belong to this list now (items) and those that left it (removed). */
+export const listPoReviewChanges = async (query: PoReviewListQuery, since: string) => {
+  const cursor = await reviewCursor();
+  const ids = await changedUploadIds(since);
+  if (ids === null) return { items: [] as PoReviewListItem[], removed: [] as string[], full: true, cursor };
+  if (!ids.length) return { items: [] as PoReviewListItem[], removed: [] as string[], full: false, cursor };
+  const { items } = await listPoReview({ ...query, ids, page: 1, pageSize: REVIEW_DELTA.MAX_IDS });
+  const kept = new Set(items.map((i) => i.uploadId));
+  return { items, removed: ids.filter((id) => !kept.has(id)), full: false, cursor };
 };

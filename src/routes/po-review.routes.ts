@@ -12,6 +12,7 @@ import {
   PO_REVIEW_LIST,
   PO_REVIEW_REMARK_MAX,
   PO_REVIEW_QUERY,
+  REVIEW_DELTA,
   PRICE_CHOICE,
   PriceChoice,
   REVIEW_LIVE,
@@ -27,7 +28,7 @@ import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { allows, hasCapability, resolveAccess } from '../modules/auth/access.service';
 import { cached } from '../modules/cache/cache.service';
 import { CACHE_NS } from '../constants/cache';
-import { getPoFile, getPoReview, listPoReview, PoReviewListQuery } from '../modules/po-review/po-review.service';
+import { getPoFile, getPoReview, listPoReview, listPoReviewChanges, PoReviewListQuery, reviewCursor } from '../modules/po-review/po-review.service';
 import { reviewEvents, reviewVersion } from '../modules/po-review/po-review.live';
 import { recheckInReview } from '../modules/po-review/recheck.service';
 import { downloadCombined, downloadOne, markUploaded } from '../modules/po-review/uniware-handoff.service';
@@ -70,7 +71,7 @@ const text = (req: Request, name: string): string | undefined => {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 };
 
-const parseListQuery = (req: Request): PoReviewListQuery => {
+const parseListQuery = (req: Request): PoReviewListQuery & { since?: string } => {
   const problems: Problem[] = [];
 
   const status = text(req, PO_REVIEW_QUERY.STATUS) ?? UPLOAD_STATUS.NEEDS_REVIEW;
@@ -113,8 +114,14 @@ const parseListQuery = (req: Request): PoReviewListQuery => {
   const page = int(PO_REVIEW_QUERY.PAGE, 1, Number.MAX_SAFE_INTEGER);
   const pageSize = int(PO_REVIEW_QUERY.PAGE_SIZE, PO_REVIEW_LIST.DEFAULT_PAGE_SIZE, PO_REVIEW_LIST.MAX_PAGE_SIZE);
 
+  const since = text(req, PO_REVIEW_QUERY.CHANGED_SINCE);
+  if (since !== undefined && !REVIEW_DELTA.CURSOR_PATTERN.test(since)) {
+    problems.push({ field: PO_REVIEW_QUERY.CHANGED_SINCE, code: ERROR_CODES.FIELD_BAD_FORMAT, message: errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, PO_REVIEW_QUERY.CHANGED_SINCE, REVIEW_DELTA.CURSOR_RULE) });
+  }
+
   if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
   return {
+    since,
     status: status as UploadStatus,
     channel: text(req, PO_REVIEW_QUERY.CHANNEL),
     q: text(req, PO_REVIEW_QUERY.Q),
@@ -127,13 +134,22 @@ const parseListQuery = (req: Request): PoReviewListQuery => {
 
 router.get('/', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
   try {
-    const query = parseListQuery(req);
-    // the same page for every viewer (each live change made every open screen reload it): shared cache (part 2,
-    // 2026-11-10). The key holds the review version (1 indexed read), so a change by ANY process / server = a new key;
-    // our own actions also drop them at once (bumpReview).
+    const { since, ...query } = parseListQuery(req);
+    // 2026-12-09: a live change asks only what changed since its last load (changedSince = meta.cursor of that answer)
+    if (since) {
+      const d = await listPoReviewChanges(query, since);
+      res.json({ data: d.items, meta: { cursor: d.cursor, removed: d.removed, full: d.full } });
+      return;
+    }
+    // the same page for every viewer: shared cache (part 2, 2026-11-10). The key holds the review version (1 indexed
+    // read), so a change by ANY process / server = a new key; our own actions also drop them at once (bumpReview).
+    // meta.cursor (2026-12-09) = the database clock taken BEFORE the list was read: the next changedSince.
     const version = await reviewVersion();
-    const { items, total } = await cached(CACHE_NS.PO_REVIEW_LISTS, `${version}:${JSON.stringify(query)}`, () => listPoReview(query));
-    res.json({ data: items, meta: { page: query.page, pageSize: query.pageSize, total } });
+    const { items, total, cursor } = await cached(CACHE_NS.PO_REVIEW_LISTS, `${version}:${JSON.stringify(query)}`, async () => {
+      const at = await reviewCursor();
+      return { ...(await listPoReview(query)), cursor: at };
+    });
+    res.json({ data: items, meta: { page: query.page, pageSize: query.pageSize, total, cursor } });
   } catch (err) {
     next(err);
   }
