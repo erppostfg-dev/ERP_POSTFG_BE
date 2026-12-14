@@ -164,7 +164,12 @@ export const ERRORS = {
   NOTICES_OFF: define(409, () => 'Notices are switched off (Users & Roles -> Settings)'),
   NOTICE_EVERYONE_NOT_ALLOWED: define(403, () => 'Only an admin or a developer can send a notice to everyone'),
   NOTICE_DAILY_LIMIT: define(429, (max: number) => `You have sent ${max} notices in the last 24 hours: try again later`),
-  NOTICE_REPLY_NOT_ALLOWED: define(400, () => 'You can reply only to a notice sent to you alone (not to one sent to everyone or by you)'),
+  NOTICE_GROUPS_NOT_ALLOWED: define(403, () => 'Only an admin or a developer can send a notice to a role or a team'),
+  NOTICE_EMAIL_NOT_ALLOWED: define(403, () => 'Only an admin or a developer can email a notice'),
+  NOTICE_NOT_FOUND: define(404, (id: string) => `Notice ${id} not found (taken back or older than its days)`),
+  NOTICE_NOT_YOURS: define(403, () => 'Only the sender (or an admin / developer) can do this on a notice'),
+  NOTICE_TAKE_BACK_LATE: define(409, (minutes: number) => `A notice can be taken back only in the first ${minutes} minutes`),
+  NOTICE_REPLY_NOT_ALLOWED: define(400, () => 'You can reply only to a notice sent to you (not to one sent to everyone, by you or by POST_FG)'),
   // --- Line items download (2026-10-26) ---
   LINE_ITEMS_TOO_MANY: define(400, (max: number) => `Pick at most ${max} POs for one line items download`),
   LINE_ITEMS_NOT_PROCESSED: define(409, (ids: string) => `Only processed POs have saved line items: upload(s) ${ids} are not processed`),

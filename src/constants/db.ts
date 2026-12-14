@@ -98,6 +98,7 @@ export const TABLES = {
   // Notices (2026-11-10, constants/notices.ts): one-way notes in the bell, kept 2 days; seen = newest notice id per person.
   NOTICES: 'notices',
   NOTICE_SEEN: 'notice_seen',
+  NOTICE_READS: 'notice_reads',
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts): Marketing / Institutional orders, their lines, saved
   // delivery locations and the PO number counter (MKT-2026-0001 / INST-2026-0001).
   BULK_ORDERS: 'bulk_orders',
