@@ -13,6 +13,7 @@ import { IntransitSettings } from './context';
 import { BookInput, writeInputsBook } from './inputs-book';
 import { runPipeline } from './pipeline';
 import { QcSettings, runQcPipeline } from './qc/pipeline';
+import { qcSheetsOrWarning } from './qc/sheets';
 import { runPortalJob } from './qc/portals/job';
 import type { PortalJob, WorkerAsk } from './qc/portals/types';
 import { frameCsvChunks } from './sources/files';
@@ -38,7 +39,8 @@ export type WorkerJob =
   /** Every daily input of a build in one workbook, a dated tab per file (2026-11-02, inputs-book.ts). */
   | { kind: 'inputs-book'; inputDir: string; files: BookInput[]; outFile: string }
   /** The QC / B2B report (2026-12-02, qc/pipeline.ts): its workbook in settings.outputDir. */
-  | { kind: 'qc-report'; settings: QcSettings }
+  /** sheets: also the dashboard's sheets as <outputDir>/sheets/<sheet>.csv.gz (2026-12-13, qc/sheets.ts). */
+  | { kind: 'qc-report'; settings: QcSettings; sheets?: boolean }
   /** Flipkart scheduled consignments (channel-api/flipkart, 2026-10-30): the same Seller Hub login, one browser job at a time. */
   | { kind: typeof FLIPKART.ROBOT_JOB; seller: SellerHubConfig; cacheDir: string; known: string[] }
   /** Myntra STRs (channel-api/myntra, 2026-11-03): the in-transit Myntra login, the STRs in the email's order. */
@@ -79,7 +81,11 @@ const run = async (job: WorkerJob): Promise<unknown> => {
       .catch((err: unknown) => ({ status: 'failed' as const, reason: err instanceof Error ? err.message : String(err), checked: 0, combos: [], unknownInUniware: 0, lookedUp: 0 }));
     return { ...result, comboCheck };
   }
-  if (job.kind === 'qc-report') return (await runQcPipeline(job.settings, log)).result;
+  if (job.kind === 'qc-report') {
+    const { ctx, result } = await runQcPipeline(job.settings, log);
+    // the dashboard's sheets (2026-12-13), after the workbook; a problem there is a warning, never a failed build
+    return job.sheets ? qcSheetsOrWarning(ctx, result, job.settings.outputDir, log) : result;
+  }
   if (job.kind === 'qc-portal') return runPortalJob(job, log, askParent);
   if (job.kind === 'inputs-book') return writeInputsBook(job.inputDir, job.files, job.outFile, log);
   if (job.kind === FLIPKART.ROBOT_JOB) return fetchScheduledConsignments(job.seller, job.cacheDir, job.known, log);

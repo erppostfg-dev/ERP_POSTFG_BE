@@ -457,6 +457,10 @@ export const INTRANSIT_ROUTES = {
   QC_INPUT: '/qc/inputs/:name',
   QC_RUNS: '/qc/runs',
   QC_STOCK: '/qc/stock',
+  /** The Dashboard pill (2026-12-13). */
+  DASHBOARD_DAY: '/dashboard/day',
+  DASHBOARD_TREND: '/dashboard/trend',
+  DASHBOARD_BRANDS: '/dashboard/brands',
 } as const;
 
 // ---- S3 storage (user, 2026-10-26; folders in modules/intransit/s3/layout.ts) ------------------------------------

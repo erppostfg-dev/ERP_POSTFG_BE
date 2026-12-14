@@ -3,7 +3,7 @@ import fsp from 'fs/promises';
 import path from 'path';
 import { AppDataSource } from '../../../config/data-source';
 import { env } from '../../../config/env';
-import { QC_INPUT_DAYS, QC_REPORT_NAME, RUN_RECORD_FILE } from '../../../constants';
+import { QC_INPUT_DAYS, QC_REPORT_NAME, QC_SHEETS_DIR, RUN_RECORD_FILE } from '../../../constants';
 import { IntransitRun } from '../../../entities';
 import { runRecord } from '../run-record';
 import { baseName, fyOf, monthOf, newStamp, stampTime } from '../s3/layout';
@@ -20,6 +20,7 @@ import { mergeGrn } from './files';
  *   <R>QC GRN History/<name>/<stamp>__<name>                          the merged GRN history, a version per change 95 days
  *   <R>QC GRN History/<name>/<stamp>__<name>.state.json               the mails merged into that version
  *   <R>QC Report/<FY>/<Month>/<day>/<HH-MM-SS>_run<id>/QC_InTransit_SOH_Report.xlsx, run.json            90 days
+ *   <R>QC Report/.../<HH-MM-SS>_run<id>/sheets/<sheet>.csv.gz   the dashboard's sheets (2026-12-13, QC_DASH_SHEETS)
  * A machine without the S3 store keeps the same tree on its disk under INTRANSIT_DIR/qc-store/ (a .meta.json beside
  * each file). Writes are never queued: a GRN history that did not reach S3 would be merged again from an older one.
  */
@@ -304,6 +305,19 @@ export const publishQcReport = async (run: IntransitRun, file: string): Promise<
   const key = `${base}${QC_REPORT_NAME}`;
   await backend().put(key, await fsp.readFile(file), { byId: run.createdBy, byName: ((run.options ?? {}) as { byName?: string }).byName ?? null, source: 'build', runId: run.id, day: run.asOf });
   return key;
+};
+
+/** The dashboard's sheets of a finished QC build (<dir>/sheets/*.csv.gz, qc/sheets.ts) beside its workbook; returns how many. */
+export const publishQcSheets = async (run: IntransitRun, dir: string): Promise<number> => {
+  const base = qcReportDir(run, writeScope());
+  if (!base) throw new Error(`run ${run.id} has no build folder`);
+  const from = path.join(dir, QC_SHEETS_DIR);
+  const names = (await fsp.readdir(from).catch(() => [] as string[])).filter((n) => n.endsWith('.csv.gz'));
+  const byName = ((run.options ?? {}) as { byName?: string }).byName ?? null;
+  for (const name of names) {
+    await backend().put(`${base}${QC_SHEETS_DIR}/${name}`, await fsp.readFile(path.join(from, name)), { byId: run.createdBy, byName, source: 'build', runId: run.id, day: run.asOf });
+  }
+  return names.length;
 };
 
 /** run.json of a QC build beside its workbook (when it ends). */

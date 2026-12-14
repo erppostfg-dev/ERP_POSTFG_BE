@@ -8,6 +8,8 @@ import {
   INTRANSIT_REPORT_NAME,
   INTRANSIT_RUN_KIND,
   INTRANSIT_RUN_STATUS,
+  QC_DASH_SHEETS,
+  QC_SHEETS_DIR,
   RUN_EXTRA_FILES,
   SHEET_FRAMES,
 } from '../../constants';
@@ -19,7 +21,8 @@ import { DB_MASTER_FILES, mastersFromDb } from './masters-export';
 import { getReportFile, getRun, reportDownloadName, runFilePath } from './runs.service';
 import { resolveStored } from './s3/inputs';
 import { dataOf, queuedOf } from './s3/queue';
-import { reportDirOf } from './s3/run-store';
+import { qcReportDir } from './qc/store';
+import { reportDirOf, scopeOfRun } from './s3/run-store';
 import { storageOn } from './s3/scope';
 import { getBytes, head, open } from './s3/store';
 import { readXlsxSheet, toCsv } from './sources/files';
@@ -143,16 +146,28 @@ export const reportBlob = async (id: string): Promise<StoredBlob> => {
 // ---- report sheets ---------------------------------------------------------------------------------------------
 
 const REPORT_SHEETS = new Set(SHEET_FRAMES.map(([label]) => label));
+/** A B2B (QC) build's sheets saved apart (2026-12-13, the dashboard's; QC_DASH_SHEETS). */
+const QC_SAVED_SHEETS = new Set<string>(QC_DASH_SHEETS);
+
+/** A B2B build's saved sheet (S3, beside its workbook); its builds before 2026-12-13 have none. */
+const qcSheetBlob = async (run: IntransitRun, sheet: string): Promise<StoredBlob> => {
+  const base = qcReportDir(run, scopeOfRun(run));
+  if (!base || !QC_SAVED_SHEETS.has(sheet)) throw appError(ERROR_CODES.INTRANSIT_SHEETS_UNAVAILABLE, sheet);
+  return { ...(await s3Blob(`${base}${QC_SHEETS_DIR}/${sheet}.csv.gz`, `${sheet}.csv`, () => appError(ERROR_CODES.INTRANSIT_SHEETS_UNAVAILABLE, sheet))), gzip: true };
+};
 
 /**
  * A sheet of a succeeded report run as CSV. S3 store: the gzipped CSV its build saved, sent as stored (never parsed
- * here). Disk store (older runs): read from the workbook for this one answer, not kept.
+ * here); a B2B build: the sheets it saved for the dashboard (2026-12-13). Disk store (older runs): read from the
+ * workbook for this one answer, not kept (a B2B workbook has Code_Mapping too).
  */
 export const reportSheetBlob = async (id: string, sheet: string): Promise<StoredBlob> => {
-  if (!REPORT_SHEETS.has(sheet)) throw appError(ERROR_CODES.INTRANSIT_SHEET_UNKNOWN, sheet);
+  if (!REPORT_SHEETS.has(sheet) && !QC_SAVED_SHEETS.has(sheet)) throw appError(ERROR_CODES.INTRANSIT_SHEET_UNKNOWN, sheet);
   if (storageOn()) {
     const run = await findRunRow(id);
     if (run.status !== INTRANSIT_RUN_STATUS.SUCCEEDED) throw appError(ERROR_CODES.INTRANSIT_RUN_NOT_DONE, id, run.status);
+    if (run.kind === INTRANSIT_RUN_KIND.QC_REPORT) return qcSheetBlob(run, sheet);
+    if (!REPORT_SHEETS.has(sheet)) throw appError(ERROR_CODES.INTRANSIT_SHEET_UNKNOWN, sheet);
     const base = reportDirOf(run);
     if (!base) throw appError(ERROR_CODES.INTRANSIT_SHEETS_UNAVAILABLE, sheet);
     return { ...(await s3Blob(`${base}sheets/${sheet}.csv.gz`, `${sheet}.csv`, expired(id))), gzip: true };
