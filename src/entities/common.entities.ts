@@ -244,3 +244,19 @@ export class CommonSkuUniwareDetail {
   @Column({ name: 'item_json', type: 'json' }) itemJson: unknown;
   @Column({ name: 'fetched_at', type: 'datetime', precision: 6 }) fetchedAt: Date;
 }
+
+/** common_sku_activity: one row per SKU event, written by the Uniware SKU sync and Pre-FG's import (2026-12-14). */
+@Entity({ name: TABLES.COMMON_SKU_ACTIVITY, synchronize: false })
+export class CommonSkuActivity {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' }) id: string;
+  @Column({ name: 'sku_code', type: 'varchar', length: 100 }) skuCode: string;
+  @Column({ name: 'common_sku_id', type: 'bigint', nullable: true }) commonSkuId: string | null;
+  @Column({ name: 'happened_at', type: 'datetime', precision: 6 }) happenedAt: Date;
+  @Column({ name: 'source', type: 'varchar', length: 30 }) source: string;
+  @Column({ name: 'run_id', type: 'int', nullable: true }) runId: number | null;
+  @Column({ name: 'target', type: 'varchar', length: 20 }) target: string;
+  @Column({ name: 'action', type: 'varchar', length: 20 }) action: string;
+  @Column({ name: 'field', type: 'varchar', length: 64, nullable: true }) field: string | null;
+  @Column({ name: 'old_value', type: 'varchar', length: 1000, nullable: true }) oldValue: string | null;
+  @Column({ name: 'new_value', type: 'varchar', length: 1000, nullable: true }) newValue: string | null;
+}

@@ -14,6 +14,7 @@ import { insertMany, updateMany } from '../intransit/masters-db';
 import type { Part } from '../intransit/masters-import';
 import { addedWith, logMasterChanges, MasterLogEntry } from '../masters/master-log';
 import { forgetMasters } from '../masters/masters.cache';
+import { syncActivity, writeActivity } from './activity';
 import { DetailsFetcher, runDetailsStep } from './details';
 import { ItemMasterFetcher, parseItemMaster } from './item-master';
 import { brandKey, planSync, PostfgSku, RegistrySku, RegistryValues, summaryOf, SyncPlan, taxKey } from './plan';
@@ -153,6 +154,8 @@ const writePlan = async (m: EntityManager, plan: SyncPlan, runId: number): Promi
     }
   }
   if (history.length) await logMasterChanges(m, history, { id: null }, MASTER_LOG_SOURCE.SCRIPT, `Uniware Item Master sync, run #${runId}`);
+  // the dated SKU activity (shared list + Post-FG), for the Control Tower's SKU history
+  await writeActivity(m, syncActivity(plan, runId, ids), now);
 
   // g) Split1 combos Uniware has other parts for: replaced (old -> new is in the run's report)
   for (const c of plan.combos) {
