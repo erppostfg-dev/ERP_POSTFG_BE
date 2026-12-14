@@ -10,6 +10,7 @@ import { decodeText, tokenizeCsv } from './io';
 import { readXlsxSheet, textXlsx, TextSheet } from './sources/files';
 import { Log } from './sources/http';
 import { getItem, uniwareCatalog, UniwareItem } from './sources/uniware';
+import { ensureCommonSku } from '../common/registry';
 
 /*
  * npm run intransit:masters: the in-transit masters move from files into the database (user, 2026-10-22/23; plan
@@ -64,7 +65,7 @@ const sheetRecords = (raw: Uint8Array, sheet: string): Record<string, string>[] 
   return rows.filter((r) => r.some((c) => (c ?? '').trim())).map((r) => Object.fromEntries(h.map((k, i) => [k.trim(), (r[i] ?? '').trim()])));
 };
 
-type Part = { sku: string; qty: number };
+export type Part = { sku: string; qty: number };
 
 /** A split file as combo -> parts in first-appearance order, quantity = number of rows of that part. */
 const splitOf = (rows: Record<string, string>[]): Map<string, { combo: string; parts: Part[] }> => {
@@ -79,9 +80,17 @@ const splitOf = (rows: Record<string, string>[]): Map<string, { combo: string; p
   }
   return out;
 };
-const sameParts = (a: Part[], b: Part[]): boolean =>
+export const sameParts = (a: Part[], b: Part[]): boolean =>
   a.length === b.length && a.every((x) => b.some((y) => lc(y.sku) === lc(x.sku) && y.qty === x.qty));
-const partsText = (p: Part[]): string => p.map((x) => `${x.sku} x${x.qty}`).join(', ');
+export const partsText = (p: Part[]): string => p.map((x) => `${x.sku} x${x.qty}`).join(', ');
+
+/**
+ * Uniware decides a combo's parts (user, 2026-10-23): the parts to store when Uniware has the combo as a BUNDLE with
+ * other parts than ours; null = keep ours (not a bundle there, no parts there, or the same parts). Used by this import
+ * (Split1) and by the nightly Uniware SKU sync (modules/uniware-sku-sync, 2026-12-02).
+ */
+export const uniwareBundleParts = (ours: Part[], it: { type: string; components: Part[] } | null | undefined): Part[] | null =>
+  it && it.type.toUpperCase() === 'BUNDLE' && it.components.length && !sameParts(ours, it.components) ? it.components : null;
 
 /**
  * Uniware items, cached for a day in INTRANSIT_DIR/cache (null = Uniware does not know the SKU). With useUniware false
@@ -172,8 +181,9 @@ export const importIntransitMasters = async (opts: { apply: boolean; log: Log; o
       const it = stage === SKU_COMPONENT_STAGE.SPLIT1 ? items.get(lc(combo)) : undefined;
       let stored = fileParts;
       let why = '';
-      if (it && it.type.toUpperCase() === 'BUNDLE' && it.components.length && !sameParts(fileParts, it.components)) {
-        stored = it.components; why = 'Uniware bundle differs: Uniware used';
+      const fromUniware = uniwareBundleParts(fileParts, it);
+      if (fromUniware) {
+        stored = fromUniware; why = 'Uniware bundle differs: Uniware used';
       } else if (fileParts.length === 1 && lc(fileParts[0].sku) === lc(combo) && fileParts[0].qty > 1) {
         stored = [{ sku: fileParts[0].sku, qty: 1 }]; why = `split into itself x${fileParts[0].qty}: qty 1`;
       } else if (stage === SKU_COMPONENT_STAGE.SPLIT1 && it === null) why = 'not in Uniware: file kept';
@@ -340,7 +350,12 @@ export const importIntransitMasters = async (opts: { apply: boolean; log: Log; o
       const res = (await m.query(`INSERT INTO ${TABLES.MASTER_CHANNELS} (slug, display_name, db_aliases, has_processor, is_active) VALUES (?, ?, ?, 0, 0)`, [slug, dn, JSON.stringify([dn, slug, dn.toLowerCase()])])) as { insertId: number };
       chIdx.set(key(dn), { id: res.insertId, name: dn });
     }
-    if (newSkus.length) await insert(TABLES.MASTER_SKUS, newSkus.map(({ _from, ...r }) => ({ ...r, created_at: now, updated_at: now })));
+    if (newSkus.length) {
+      // shared registry first (2026-12-02, Release A): each new code's common_skus id, in this transaction
+      const rows: Record<string, unknown>[] = [];
+      for (const { _from, ...r } of newSkus) rows.push({ ...r, common_sku_id: await ensureCommonSku(m, r.pep_code, { productName: r.product_name }), created_at: now, updated_at: now });
+      await insert(TABLES.MASTER_SKUS, rows);
+    }
     for (const [k, v] of cols) {
       const pep = skuCase.get(k);
       if (!pep) continue;

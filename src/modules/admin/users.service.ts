@@ -22,6 +22,7 @@ import {
 import { ActivityLog, MasterFacility, Role, User, UserFacility, UserRole } from '../../entities';
 import { AppError, appError } from '../../utils/AppError';
 import { forgetAccess, resolveAllAccess } from '../auth/access.service';
+import { refreshLocalUserFromRegistry, registerAppUser, updateRegistryUserName } from '../common/registry';
 import { forgetSessions } from '../auth/session.service';
 import { sendMail } from '../mail/mailer.service';
 import { LOG_SOURCE } from '../../constants/logging';
@@ -169,6 +170,10 @@ export const createUser = async (input: UserInput, by: Actor): Promise<UserItem>
       users.create({ email, name: input.name?.trim() || nameFromEmail(email), status: USER_STATUS.ACTIVE, poTeam: input.team ?? null, addedBy: by.id }),
     );
     id = user.id;
+    // shared registry (2026-12-02, Release A): the person + the link to this users row, in the same transaction; a person
+    // the registry already knows (e.g. from Pre-FG) keeps the registry's name, which this row then takes
+    await registerAppUser(m, id, email, user.name);
+    await refreshLocalUserFromRegistry(m, id);
     await setRoles(m, id, input.roles ?? []);
     await setFacilities(m, id, found ?? []);
     await audit(m, by, `users: added ${email} roles=${(input.roles ?? []).join('+') || '-'} team=${input.team ?? '-'} facilities=${(input.facilities ?? []).join('+') || '-'}`);
@@ -197,6 +202,8 @@ export const updateUser = async (id: number, input: UserInput, by: Actor): Promi
     if (input.team !== undefined && input.team !== user.poTeam) { set.poTeam = input.team; changes.push(`team=${input.team ?? '-'}`); }
     if (input.status !== undefined && input.status !== (user.status ?? USER_STATUS.ACTIVE)) { set.status = input.status; changes.push(`status=${input.status}`); }
     if (Object.keys(set).length) await users.update(id, set);
+    // the registry owns the name (2026-12-02): a rename here is written there too
+    if (set.name) await updateRegistryUserName(m, id, set.name);
     if (input.roles) { await setRoles(m, id, input.roles); changes.push(`roles=${input.roles.join('+') || '-'}`); }
     if (found) { await setFacilities(m, id, found); changes.push(`facilities=${input.facilities!.join('+') || '-'}`); }
     if (changes.length) await audit(m, by, `users: changed ${user.email} ${changes.join(' ')}`);

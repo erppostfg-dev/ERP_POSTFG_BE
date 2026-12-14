@@ -26,6 +26,7 @@ import { env } from '../config/env';
 import { D2C_FINAL_STAGES, MASTER_LOG_ACTION, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, TABLES } from '../constants';
 import { User } from '../entities';
 import { addedWith, logMasterChanges, MasterLogEntry } from '../modules/masters/master-log';
+import { ensureCommonFacility } from '../modules/common/registry';
 import { readSettings } from '../modules/d2c-transfers/settings';
 
 const APPLY = process.argv.includes('--apply');
@@ -152,9 +153,11 @@ const main = async (): Promise<void> => {
       const logs: MasterLogEntry[] = [];
       let facilityId = facility?.id;
       if (!facilityId) {
+        // shared registry first (2026-12-02, Release A; TEST_FACILITY is registered like any facility, owner)
+        const commonId = await ensureCommonFacility(m, F.code, { name: F.name });
         const r = await m.query(
-          `INSERT INTO ${TABLES.MASTER_FACILITIES} (code, name, is_active, allow_internal_transfer, uniware_export, intransit_group, intransit_type, intransit_feed, stock_formula, source, remarks, created_at, updated_at)
-           VALUES (?, ?, 1, 1, 0, NULL, NULL, NULL, NULL, 'manual', ?, ?, ?)`, [F.code, F.name, F.remarks, now, now]);
+          `INSERT INTO ${TABLES.MASTER_FACILITIES} (code, name, is_active, allow_internal_transfer, uniware_export, intransit_group, intransit_type, intransit_feed, stock_formula, source, remarks, common_facility_id, created_at, updated_at)
+           VALUES (?, ?, 1, 1, 0, NULL, NULL, NULL, NULL, 'manual', ?, ?, ?, ?)`, [F.code, F.name, F.remarks, commonId, now, now]);
         facilityId = (r as { insertId: number }).insertId;
         logs.push({ type: MASTER_LOG_TYPE.FACILITY, recordId: facilityId, rowKey: F.code, action: MASTER_LOG_ACTION.CREATED,
           newValue: addedWith({ name: F.name, isActive: true, allowInternalTransfer: true, uniwareExport: false }) });

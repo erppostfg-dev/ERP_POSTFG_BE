@@ -9,6 +9,7 @@ import { log as appLog } from '../../utils/logger';
 import { sendToList } from '../mail/mail-lists.service';
 import { facilityCheckMail } from './facility-check-mail';
 import { assertMastersWritable } from './masters-db';
+import { ensureCommonFacility } from '../common/registry';
 import { withLock } from './s3/lock';
 import { PROD_SCOPE, writeScope } from './s3/scope';
 import { searchFacilityParties, uniwareCatalog, type UniwareFacility, UNIWARE_KEYS } from './sources/uniware';
@@ -87,23 +88,26 @@ export const guessBucket = (code: string): string | null => {
 const aliasesOf = (r: MasterRow): string[] =>
   Array.isArray(r.aliases) ? r.aliases : r.aliases ? (JSON.parse(r.aliases) as string[]) : [];
 
-/** New and disabled facilities from Uniware's enabled list and master_facilities (codes compared ignoring case). */
+/**
+ * New and disabled facilities from Uniware's enabled list and master_facilities. Codes and aliases compare EXACTLY (owner,
+ * 2026-11-30: case variants are different facilities); only the ignored list still ignores case.
+ */
 export const compareFacilities = (
   enabled: readonly UniwareFacility[], master: readonly MasterRow[], ignored: readonly string[],
 ): { newFacilities: NewFacility[]; disabled: DisabledFacility[] } => {
   const inUse = (r: MasterRow): boolean => !!Number(r.is_active) && (!!Number(r.uniware_export) || !!r.intransit_group);
   const byCode = new Map<string, MasterRow[]>();
   for (const r of master) {
-    for (const k of [r.code, ...aliasesOf(r)]) byCode.set(lc(k), [...(byCode.get(lc(k)) ?? []), r]);
+    for (const k of [r.code, ...aliasesOf(r)]) byCode.set(k, [...(byCode.get(k) ?? []), r]);
   }
   const skip = new Set(ignored.map(lc));
-  const enabledCodes = new Set(enabled.map((f) => lc(f.code)));
+  const enabledCodes = new Set(enabled.map((f) => f.code));
   const newFacilities = enabled
-    .filter((f) => !skip.has(lc(f.code)) && !(byCode.get(lc(f.code)) ?? []).some(inUse))
-    .map((f) => ({ ...f, inMaster: byCode.has(lc(f.code)), guess: guessBucket(f.code) }))
+    .filter((f) => !skip.has(lc(f.code)) && !(byCode.get(f.code) ?? []).some(inUse))
+    .map((f) => ({ ...f, inMaster: byCode.has(f.code), guess: guessBucket(f.code) }))
     .sort((a, b) => a.code.localeCompare(b.code));
   const disabled = master
-    .filter((r) => inUse(r) && ![r.code, ...aliasesOf(r)].some((k) => enabledCodes.has(lc(k))))
+    .filter((r) => inUse(r) && ![r.code, ...aliasesOf(r)].some((k) => enabledCodes.has(k)))
     .map((r) => ({ code: r.code, name: r.name, group: r.intransit_group, exported: !!Number(r.uniware_export) }))
     .sort((a, b) => a.code.localeCompare(b.code));
   return { newFacilities, disabled };
@@ -203,11 +207,11 @@ const audit = (by: Actor, what: string): Promise<unknown> =>
     createdOn: new Date(Date.now() + IST_OFFSET_MS),
   });
 
-/** The master row of `code` (exact spelling first, then ignoring case). */
-const findMaster = async (code: string): Promise<MasterFacility | null> => {
-  const repo = AppDataSource.getRepository(MasterFacility);
-  return (await repo.findOneBy({ code })) ?? (await repo.createQueryBuilder('f').where('LOWER(f.code) = :c', { c: lc(code) }).getOne());
-};
+/**
+ * The master row of `code`, EXACT spelling only (2026-12-02, shared registry: codes are case-sensitive, so MUM_Warehouse2
+ * is never taken for MUM_WAREHOUSE2; the "ignoring case" fallback is gone, also for Stop).
+ */
+const findMaster = async (code: string): Promise<MasterFacility | null> => AppDataSource.getRepository(MasterFacility).findOneBy({ code });
 
 /** Add a new facility: exported from the next Uniware fetch, its stock counted in bucket `group` from the next build. */
 export const addFacility = async (code: string, group: string, by: Actor): Promise<FacilityCheckView> => {
@@ -217,14 +221,17 @@ export const addFacility = async (code: string, group: string, by: Actor): Promi
   const state = await readState();
   const item = state.newFacilities.find((f) => f.code === code);
   if (!item) throw appError(ERROR_CODES.INTRANSIT_FACILITY_NOT_IN_CHECK, code);
-  const repo = AppDataSource.getRepository(MasterFacility);
-  const row = (await findMaster(code)) ?? repo.create({ code: item.code, name: item.name, source: MASTER_SOURCE.UNIWARE });
+  const row = (await findMaster(code)) ?? AppDataSource.getRepository(MasterFacility).create({ code: item.code, name: item.name, source: MASTER_SOURCE.UNIWARE });
   // its bucket's feed and units formula (changed later in Masters > Warehouses)
   const stock = defaultFacilityStock(bucket.group, row.code);
   Object.assign(row, {
     uniwareExport: true, intransitGroup: bucket.group, intransitType: bucket.type, intransitFeed: stock?.feed ?? null, stockFormula: stock?.formula ?? null, isActive: true,
   });
-  await repo.save(row);
+  // shared registry (2026-12-02, Release A): the code's common_facilities id, in the same transaction as the row
+  await AppDataSource.transaction(async (m) => {
+    row.commonFacilityId ??= await ensureCommonFacility(m, row.code, { name: row.name });
+    await m.getRepository(MasterFacility).save(row);
+  });
   await audit(by, `added ${row.code} as ${bucket.group}`);
   await writeState({ ...state, newFacilities: state.newFacilities.filter((f) => f !== item) });
   return getFacilityCheck();

@@ -15,6 +15,7 @@ import { AppDataSource } from '../config/data-source';
 import { ERROR_CODES, IST_OFFSET_MS, USER_STATUS, USER_TEAM, UserTeam } from '../constants';
 import { ActivityLog, MasterFacility, User, UserFacility } from '../entities';
 import { appError } from '../utils/AppError';
+import { registerAppUser, updateRegistryUserName } from '../modules/common/registry';
 
 const arg = (name: string): string | undefined => {
   const i = process.argv.indexOf(`--${name}`);
@@ -50,6 +51,8 @@ const main = async (): Promise<void> => {
         changes.push(`add user ${email} ("${name}", active)`);
         if (APPLY) user = await users.save(users.create({ email, name, status: USER_STATUS.ACTIVE }));
       }
+      // shared registry (2026-12-02, Release A): the person + the link to this users row (unchanged when already linked)
+      if (APPLY && user) await registerAppUser(m, user.id, user.email, user.name);
 
       const set: Partial<User> = {};
       if (team !== undefined) {
@@ -61,6 +64,8 @@ const main = async (): Promise<void> => {
       const name = arg('name')?.trim();
       if (user && name && name !== user.name) { set.name = name; changes.push(`name "${user.name}" -> "${name}"`); }
       if (APPLY && user && Object.keys(set).length) await users.update(user.id, set);
+      // the registry owns the name: a rename is written there too
+      if (APPLY && user && set.name) await updateRegistryUserName(m, user.id, set.name);
 
       if (codes) {
         // Exact codes: the column is case-sensitive, so MUM_WAREHOUSE2 and MUM_Warehouse2 are found separately.
