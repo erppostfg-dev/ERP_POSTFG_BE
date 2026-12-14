@@ -91,7 +91,7 @@ const main = async (): Promise<void> => {
       // POs in review whose problems this load fixed pass now (2026-10-22, REVIEW_RECHECK).
       const r = await recheckInReview({ trigger: REVIEW_RECHECK.TRIGGER.MASTER_LOAD });
       const passed = r.completed.map((c) => `${c.poNumber} -> ${c.saleOrder}`).join(', ');
-      console.log(`\nRe-check of POs in review: ${r.checked} checked, ${r.issuesClosed} issue(s) fixed by the master, ${r.completed.length} PO(s) passed${passed ? `: ${passed}` : ''}, ${r.partly} partly fixed.`);
+      console.log(`\nRe-check of POs in review: ${r.checked} checked, ${r.issuesClosed} issue(s) fixed by the master, ${r.issuesAdded} new issue(s) found, ${r.completed.length} PO(s) passed${passed ? `: ${passed}` : ''}, ${r.partly} partly fixed.`);
     }
     console.log(APPLY ? '\nDone. Next: npm run masters:link' : '\nDry run only. Add --apply to write.');
   } finally {
