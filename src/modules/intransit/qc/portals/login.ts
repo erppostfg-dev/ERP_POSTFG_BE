@@ -4,6 +4,7 @@ import { getGmail } from '../../../email-intake/gmail.client';
 import { waitForPortalOtp } from '../../../email-intake/otp-mail';
 import { bodyText, Log, pageState, savePortalSession, sessionSavedAt } from './browser';
 import { findOtpBoxes, OtpBoxes, typeOtp } from './otp-input';
+import { startLoginDiag } from './login-diag';
 import { instamartLoggedIn } from './rows';
 import type { PortalCreds } from './types';
 
@@ -51,7 +52,7 @@ interface PortalLogin {
   loginUrl: string;
   loggedIn(page: Page): Promise<boolean>;
   /** Fill the first screen(s) and press the button that makes the portal mail the code. */
-  requestOtp(page: Page, c: PortalCreds): Promise<void>;
+  requestOtp(page: Page, c: PortalCreds, beforeClick?: () => Promise<void>): Promise<void>;
   enterOtp?(page: Page, boxes: OtpBoxes, code: string): Promise<void>;
   /** After the login, on to the page the work starts from (Instamart: the Supply Portal). */
   afterLogin?(page: Page): Promise<void>;
@@ -160,8 +161,9 @@ const LOGINS: Record<QcPortal, PortalLogin> = {
   nykaa: {
     homeUrl: QC_PORTAL_URLS.nykaa.history,
     loginUrl: QC_PORTAL_URLS.nykaa.login,
-    async requestOtp(page, c) {
+    async requestOtp(page, c, beforeClick) {
       await page.locator('input[name="email"]').fill(c.user);
+      await beforeClick?.(); // TEMPORARY diag (test/nykaa-login-diag)
       await page.getByRole('button', { name: /Login to Nykaa/i }).click();
       await page.waitForURL(/\/auth\/verify/, { timeout: 30_000 });
     },
@@ -227,6 +229,8 @@ export const loginPortal = async (
     if (await robot.loggedIn(page)) return loggedInNow('saved login');
     log(`${portal}: the saved login has expired`);
   } else if (savedAt !== null) log(`${portal}: the saved login is too old - logging in afresh`);
+  // TEMPORARY diag (test/nykaa-login-diag): what the Nykaa login sent and got back, when it stops
+  const diag = portal === 'nykaa' ? startLoginDiag(portal, page, log, sessionFile) : null;
   try {
     await page.goto(robot.loginUrl, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(3_000);
@@ -245,7 +249,7 @@ export const loginPortal = async (
     if (refused) throw new LoginNeeded(`${portal}: no new login - ${refused}`);
     log(`${portal}: logging in (a code will be mailed to the login)`);
     const sentAfterMs = Date.now();
-    await robot.requestOtp(page, c);
+    await robot.requestOtp(page, c, diag ? () => diag.form('input[name="email"]', /Login to Nykaa/i) : undefined);
     const boxes = await findOtpBoxes(page, 30_000);
     if (!boxes) {
       await stopIfBlocked(portal, page, gate, log);
@@ -271,9 +275,11 @@ export const loginPortal = async (
     await page.waitForTimeout(2_000);
     await savePortalSession(context, sessionFile);
     log(`${portal}: logged in (login saved)`);
+    diag?.stop();
     return { codeUsedAt: istHhmm(usedAt) };
   } catch (err) {
     log(`${portal}: page when the login stopped: ${await pageState(page)}`);
+    await diag?.dump(err instanceof Error ? err.message : String(err)).catch(() => undefined);
     if (err instanceof LoginNeeded) throw err;
     throw new LoginNeeded(`${portal}: ${firstLine(err)}`);
   }
