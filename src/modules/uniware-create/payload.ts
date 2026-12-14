@@ -94,6 +94,7 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     const qty = Number(l.Quantity);
     const price = Number(l['Selling Price']);
     const sku = l['Item SKU Code'];
+    const channelSku = (l['Channel Product Id'] ?? '').trim();
     if (!sku) missing.push(`line ${i + 1}: SKU`);
     if (!Number.isInteger(qty) || qty <= 0) missing.push(`line ${i + 1}: quantity "${l.Quantity}"`);
     if (!Number.isFinite(price) || price < 0) missing.push(`line ${i + 1}: selling price "${l['Selling Price']}"`);
@@ -106,6 +107,10 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     items.push({
       code: UNIWARE_CREATE.ITEM_CODE(itemCode, nth),
       itemSku: sku,
+      // the channel's own SKU (Nykaa / Zepto code) as the CSV's "Channel Product Id" (user + Aadya 2026-12-14: channels
+      // must see their SKU on Uniware invoices); NOT in Uniware's create docs (Get Sale Order returns it): proven by a
+      // TEST_FACILITY order first. itemSku stays our SKU (Uniware's item master). Empty = not sent.
+      ...(channelSku ? { channelProductId: channelSku } : {}),
       quantity: qty,
       shippingMethodCode: l['Shipping Method'] || UNIWARE_CSV.SHIPPING_METHOD,
       sellingPrice: price,
