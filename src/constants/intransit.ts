@@ -457,8 +457,6 @@ export const INTRANSIT_ROUTES = {
   QC_INPUT: '/qc/inputs/:name',
   QC_RUNS: '/qc/runs',
   QC_STOCK: '/qc/stock',
-  /** TEMPORARY (test/nykaa-login-diag): the Nykaa login test, dev server only. */
-  QC_NYKAA_PROBE: '/qc/nykaa-login-test',
   /** The Dashboard pill (2026-12-13). */
   DASHBOARD_DAY: '/dashboard/day',
   DASHBOARD_TREND: '/dashboard/trend',

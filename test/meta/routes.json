@@ -91,7 +91,6 @@
   "GET /intransit/periods",
   "GET /intransit/periods/download",
   "GET /intransit/qc/day",
-  "GET /intransit/qc/nykaa-login-test",
   "GET /intransit/qc/runs",
   "GET /intransit/qc/stock",
   "GET /intransit/runs",
