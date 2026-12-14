@@ -5,7 +5,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { Context } from '../context';
 import { Frame } from '../frame';
 import * as finalSku from '../stages/final-sku';
-import { OUT_COLS } from '../stages/inventory';
+import { OUT_COLS, UNSYNCED_STOCK_TYPE, withoutUnsynced } from '../stages/inventory';
+import * as whSummaryStage from '../stages/wh-summary';
 
 /*
  * The Final SKU / Split1 / Split2 / Sheet35 stage: the D2C report's output pinned (snapshot taken on the code before
@@ -101,5 +102,41 @@ describe('final_sku stage, B2B Open PO Qty (2026-12-10)', () => {
     }
     expect(s35.reduce((t, r) => t + Number(r['Open PO Qty']), 0)).toBe(6 + 5 + 3);
     expect(ctx.get('df_split1').columns.slice(-2)).toEqual(['Final Units', 'Open PO Qty']);
+  });
+});
+
+describe('final_sku stage, unsynced rows in Sheet35(2) (2026-12-14)', () => {
+  /** The no-unsynced D2C context plus quarantined stock of SKU1 (via LIST1) and SKU2. */
+  const withUnsynced = (): Context => {
+    const ctx = newCtx(false);
+    ctx.set('df_unsynced_inventory', Frame.fromRows(OUT_COLS, [
+      ['C1', 'LIST1', 'Name', 'FC1', 'gurgaon', 'GGN', 'GGNMWH', UNSYNCED_STOCK_TYPE, 'PEP', 6],
+      ['C9', 'SKU2', 'Name', 'FC1', 'gurgaon', 'GGN', 'GGNMWH', UNSYNCED_STOCK_TYPE, 'PEP', 3],
+    ]));
+    return ctx;
+  };
+
+  it('adds them as Stock Type Unsynced; the stock rows and the WH table stay as without them', async () => {
+    const plain = newCtx(false);
+    await finalSku.run(plain);
+    await whSummaryStage.run(plain);
+    const ctx = withUnsynced();
+    await finalSku.run(ctx);
+    await whSummaryStage.run(ctx);
+
+    const s35 = ctx.get('df_sheet35');
+    const unsynced = s35.filter(s35.get('Stock Type').map((t) => t === UNSYNCED_STOCK_TYPE));
+    expect(unsynced.get('Final Units').reduce((t: number, u) => t + Number(u), 0)).toBe(9);
+    // the stock rows are exactly the build without unsynced stock
+    const stock = withoutUnsynced(s35);
+    expect(stock.columns.map((c) => stock.get(c))).toEqual(plain.get('df_sheet35').columns.map((c) => plain.get('df_sheet35').get(c)));
+    // Final Sheet35(2): an Unsynced row per SKU
+    const f35 = ctx.get('df_final_sheet35');
+    const types = f35.get('Stock Type');
+    const units = f35.get('Total Final Units');
+    expect(types.reduce((t: number, s, i) => t + (s === UNSYNCED_STOCK_TYPE ? Number(units[i]) : 0), 0)).toBe(9);
+    // the totals: as without unsynced stock; the unsynced table is its own
+    expect(ctx.whSummary).toEqual(plain.whSummary);
+    expect(ctx.whSummaryUnsynced?.reduce((t, r) => t + r.units, 0)).toBe(9);
   });
 });

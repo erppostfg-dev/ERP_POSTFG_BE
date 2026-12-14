@@ -133,6 +133,13 @@ const marketplaceSoh = async (ctx: Context, skuMap: Map<string, string>, drop: S
 export const UNSYNCED_STOCK_TYPE = 'Unsynced';
 
 /**
+ * Sheet35(2) / Final Sheet35(2) carry the unsynced rows too (Stock Type Unsynced, user 2026-12-14); every total of the
+ * stock (WH table, Stock.xlsx) is of the other rows only.
+ */
+export const withoutUnsynced = (df: Frame): Frame =>
+  df.has('Stock Type') ? df.filter(df.get('Stock Type').map((t) => t !== UNSYNCED_STOCK_TYPE)) : df;
+
+/**
  * Each counted facility's rows of the Inventory Snapshot: SOH by the facility's formula, or (unsynced) its Unsynced
  * Inventory alone - the quarantined stock the total leaves out (user, 2026-12-02).
  */
