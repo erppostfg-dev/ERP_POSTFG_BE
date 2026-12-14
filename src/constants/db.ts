@@ -166,6 +166,8 @@ export const TABLES = {
   COMMON_TAX_CLASS_MAP: 'common_tax_class_map',
   /** Full Uniware item (catalog/itemType/get) per registry SKU, written by the Uniware SKU sync (2026-12-09). */
   COMMON_SKU_UNIWARE_DETAILS: 'common_sku_uniware_details',
+  /** One row per SKU event (added / changed, by source and run), 2026-12-14. */
+  COMMON_SKU_ACTIVITY: 'common_sku_activity',
   /** Uniware Item Master -> SKU sync (2026-12-02, constants/uniware-sku-sync.ts): one row per run, with its report. */
   UNIWARE_SKU_SYNC_RUNS: 'uniware_sku_sync_runs',
 } as const;

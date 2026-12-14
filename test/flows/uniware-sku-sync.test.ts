@@ -245,8 +245,26 @@ describe('Uniware SKU sync: item details step (2026-12-09, Uniware owns dimensio
     expect(run.report.detailsUnknown.items).toEqual(['MCaf42']);
     expect(run.report.detailsChanged.count).toBeGreaterThan(0);
 
+    // the dated SKU activity: the details change of MCaf40, with its run
+    expect(await one("SELECT source, run_id, target, action, old_value, new_value FROM common_sku_activity WHERE sku_code = 'MCaf40' AND field = 'lengthMm'"))
+      .toEqual({ source: 'uniware_details', run_id: runId, target: 'postfg', action: 'changed', old_value: '10.00', new_value: '50' });
+
     const again = await runUniwareSkuSync({ runId: await openRun('apply', 'test'), mode: 'apply', fetcher, detailsFetcher });
     expect(again.summary.skusDetailsUpdated).toBe(0);
+  });
+
+  it('activity: every apply event is dated with its run (added to the shared list / Post-FG, changed, switched off); report mode writes none', async () => {
+    await runUniwareSkuSync({ runId: await openRun('report', 'test'), mode: 'report', fetcher });
+    expect(await count('common_sku_activity')).toBe(0);
+    const runId = await openRun('apply', 'test');
+    const r = await runUniwareSkuSync({ runId, mode: 'apply', fetcher });
+    const by = async (where: string) => count('common_sku_activity', `run_id = ${runId} AND source = 'uniware_sync' AND ${where}`);
+    expect(await by("target = 'shared' AND action = 'added'")).toBe(r.summary.registryAdded);
+    expect(await by("target = 'postfg' AND action = 'added'")).toBe(r.summary.skusAdded);
+    expect(await by("target = 'postfg' AND action = 'deactivated'")).toBe(r.summary.skusDeactivated);
+    const added = await one<{ common_sku_id: string | null; happened_at: Date }>("SELECT common_sku_id, happened_at FROM common_sku_activity WHERE target = 'postfg' AND action = 'added' LIMIT 1");
+    expect(added.common_sku_id).not.toBeNull();
+    expect(added.happened_at).toBeInstanceOf(Date);
   });
 
   it('report mode runs no details step', async () => {

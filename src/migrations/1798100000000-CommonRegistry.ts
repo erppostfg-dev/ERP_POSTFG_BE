@@ -14,7 +14,7 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  */
 const COMMON = [
     'common_users', 'common_user_app_map', 'common_skus', 'common_facilities', 'common_facility_entities', 'common_brand_aliases', 'common_tax_class_map',
-    'common_sku_uniware_details',
+    'common_sku_uniware_details', 'common_sku_activity',
 ];
 
 const CREATE_COMMON = [
@@ -122,6 +122,24 @@ const CREATE_COMMON = [
   UNIQUE KEY uq_cud_sku_code (sku_code),
   CONSTRAINT fk_cud_common_sku FOREIGN KEY (common_sku_id) REFERENCES common_skus (id) ON DELETE CASCADE
 ) ENGINE=InnoDB COMMENT='Full Uniware catalog/itemType/get per registry SKU (read-only copy; Uniware owns it)'`,
+    // One row per SKU event (2026-12-14, owner): when the sync added a SKU and what changed when, by which run. The
+    // Uniware sync (Post-FG) and Pre-FG's import write it; the Control Tower reads it.
+    `CREATE TABLE IF NOT EXISTS common_sku_activity (
+  id            BIGINT NOT NULL AUTO_INCREMENT,
+  sku_code      VARCHAR(100) NOT NULL,
+  common_sku_id BIGINT NULL,
+  happened_at   DATETIME(6) NOT NULL,
+  source        VARCHAR(30) NOT NULL,
+  run_id        INT NULL,
+  target        VARCHAR(20) NOT NULL,
+  action        VARCHAR(20) NOT NULL,
+  field         VARCHAR(64) NULL,
+  old_value     VARCHAR(1000) NULL,
+  new_value     VARCHAR(1000) NULL,
+  PRIMARY KEY (id),
+  KEY idx_csa_code_at (sku_code, happened_at),
+  KEY idx_csa_at (happened_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='SKU events: added / changed / activated / deactivated, by source and run'`,
 ];
 
 // Seeds (owner decisions 01/02-12-2026). INSERT IGNORE keeps re-runs harmless.
