@@ -33,9 +33,9 @@ describe('duplicatesOf', () => {
   it('the erp_it_ prefix counts as the tool\'s', () => {
     expect(duplicatesOf(tr([inv('1', 'SI/1', { inwardPoCode: 'ERP_IT_20261201001-1' })]), [hp('PO-H1', ['SI/1'])], new Set())).toHaveLength(1);
   });
-  it('reference / SO code only: one package -> by reference; 2 packages none waiting -> ambiguous per own; one waiting -> none', () => {
+  it('reference / SO code only: one package -> by reference, ambiguous (page only); 2 packages none waiting -> ambiguous per own; one waiting -> none', () => {
     const one = duplicatesOf(tr([inv('1', 'SI/1')]), [hp('PO-H1', ['REF/1'])], new Set());
-    expect(one).toEqual([expect.objectContaining({ by: 'reference', ambiguous: false })]);
+    expect(one).toEqual([expect.objectContaining({ by: 'reference', ambiguous: true })]);
     const two = duplicatesOf(tr([inv('1', 'SI/1'), inv('2', 'SI/2')]), [hp('PO-H1', ['erp_it_20261201001'])], new Set());
     expect(two.map((f) => [f.invoiceId, f.ambiguous])).toEqual([['1', true], ['2', true]]);
     const waiting = tr([inv('1', 'SI/1'), inv('2', 'SI/2', { inwardPoState: null, inwardPoCode: null, requestedAt: null })]);

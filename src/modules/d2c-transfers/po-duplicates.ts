@@ -18,8 +18,9 @@ import { errorText, getPurchaseOrder, UniwarePoster } from './uniware-transfers'
  * a new case is read again in Uniware first (both POs found, neither cancelled), an open one again after RECHECK_MIN;
  * it resolves when one PO is cancelled / gone, the package is cancelled, the invoice no longer holds the tool's code
  * or the hand-made PO got linked to an invoice. Mails (D2C_AUTO_UNIWARE, only where the auto inward guard is live):
- * the old backlog as ONE mail once every watched facility's index is complete, then one mail per new case. A PO naming
- * only the transfer (Reference ID / SO code) of a transfer with 2+ packages is "ambiguous": page only, never mailed.
+ * the old backlog as ONE mail once every watched facility's index is complete, then one mail per new case. Only a PO
+ * naming the invoice number is mailed; one naming only the transfer (Reference ID / SO code) is "ambiguous": page
+ * only, never mailed, whatever the package count (2026-12-14: avoid false alarms).
  * Uniware is only read here (purchaseOrder get); a Uniware error stops the step, never the sync.
  */
 
@@ -74,7 +75,8 @@ export const duplicatesOf = (t: DupTransfer, pos: HandPo[], taken: Set<string>):
       continue;
     }
     // names the transfer only (Reference ID / SO code)
-    if (packages === 1 && own.length === 1) add(own[0], p, 'reference', false);
+    // page only (ambiguous), never mailed: one Reference ID covers every package of the transfer
+    if (packages === 1 && own.length === 1) add(own[0], p, 'reference', true);
     else if (!waitingAny) for (const i of own) add(i, p, 'reference', true);
   }
   return out;
