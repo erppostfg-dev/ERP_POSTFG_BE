@@ -7,7 +7,7 @@ import { AppError } from '../../utils/AppError';
 import { logError } from '../../utils/classify-error';
 import { log } from '../../utils/logger';
 import { readS3Json } from '../email-intake/s3-mirror.service';
-import { issueKey } from '../po-pipeline/po-uploads.service';
+import { issueKey, originalValues } from '../po-pipeline/po-uploads.service';
 import { ProcessedPo } from '../po-processing/common/processed-po';
 import { ChannelMasterData, MasterDataReader } from '../po-validation/master-data';
 import { validatePo } from '../po-validation/validate-po';
@@ -21,7 +21,11 @@ import { bumpReview } from './po-review.live';
  *   2. its open issues of a master-fixable type (SKU / location / MRP / price / total) that validation no longer finds
  *      are closed: approved by "system", remark "Fixed in master, re-checked automatically", an issue action row;
  *   3. nothing open left and validation clean -> saved like an approved PO (completeAfterRecheck: sale order + CSV);
- *      something left -> it stays in review with only that.
+ *      something left -> it stays in review with only that;
+ *   4. problems validation finds NOW that the PO never had (any status) are added as open issues, when this run closed
+ *      something or nothing is open (user 2026-12-14, Nykaa NB226566 + 5: the SKU got mapped, the price then differed,
+ *      but no PRICE_MISMATCH issue was made -> 0 open issues, no Price check card, PO stuck in review). Issues a person
+ *      already decided (approved / rejected) are never added again.
  * Never touched: POs waiting for approval / rejected / completed (only status needs_review is read) and issues that
  * need a person (expired, FOC / revised, duplicate, OCR, qty, a Verify remark). One bad PO never stops the others.
  */
@@ -30,6 +34,8 @@ export interface RecheckResult {
   checked: number;
   /** Issues closed because the master now fixes them. */
   issuesClosed: number;
+  /** New issues found after a master fix (e.g. a price mismatch once the SKU is mapped). */
+  issuesAdded: number;
   /** POs that passed and were saved (sale order + CSV). */
   completed: { uploadId: string; poNumber: string | null; saleOrder: string }[];
   /** POs that had some issues closed but still need a person. */
@@ -38,7 +44,7 @@ export interface RecheckResult {
 }
 
 export const recheckInReview = async (opts: { channels?: string[]; trigger: string } = { trigger: REVIEW_RECHECK.TRIGGER.TIMER }): Promise<RecheckResult> => {
-  const out: RecheckResult = { checked: 0, issuesClosed: 0, completed: [], partly: 0, failed: 0 };
+  const out: RecheckResult = { checked: 0, issuesClosed: 0, issuesAdded: 0, completed: [], partly: 0, failed: 0 };
   const where = { status: UPLOAD_STATUS.NEEDS_REVIEW, ...(opts.channels?.length ? { channel: In(opts.channels) } : {}) };
   const uploads = await AppDataSource.getRepository(PoUpload).find({ where, order: { id: 'ASC' } });
   if (!uploads.length) return out;
@@ -77,7 +83,27 @@ export const recheckInReview = async (opts: { channels?: string[]; trigger: stri
       }
       out.issuesClosed += fixed.length;
 
-      const left = open.length - fixed.length;
+      let left = open.length - fixed.length;
+      let added: string[] = [];
+      if (fixed.length || left === 0) {
+        const known = new Set((await issues.findBy({ uploadId: u.id })).map((i) => issueKey(i.issueType, i.lineNo, i.fieldName)));
+        added = [];
+        for (const i of v.issues) {
+          const key = issueKey(i.type, i.lineNo, i.field);
+          if (known.has(key)) continue;
+          known.add(key);
+          await issues.save(issues.create({
+            uploadId: u.id, lineNo: typeof i.lineNo === 'number' ? i.lineNo : null, issueType: i.type, fieldName: i.field,
+            details: i.message.slice(0, 500), originalValues: originalValues(i, v), status: ISSUE_STATUS.OPEN,
+          }));
+          added.push(key);
+        }
+        if (added.length) {
+          left += added.length;
+          out.issuesAdded += added.length;
+          log.info(LOG_SOURCE.APP, `[recheck] upload ${u.id} ${u.poNumber ?? ''}: ${added.length} new issue(s) found after the master fix (${added.join(', ')})`);
+        }
+      }
       if (left === 0 && v.issues.length === 0 && v.location && fixed.length) {
         try {
           const r = await completeAfterRecheck(String(u.id), REVIEW_RECHECK.REMARK);
@@ -87,16 +113,16 @@ export const recheckInReview = async (opts: { channels?: string[]; trigger: stri
           if (!(err instanceof AppError) || err.statusCode >= 500) throw err;
           out.partly++;
         }
-      } else if (fixed.length) out.partly++;
+      } else if (fixed.length || added.length) out.partly++;
     } catch (err) {
       out.failed++;
       logError(LOG_SOURCE.APP, `[recheck] upload ${u.id} could not be re-checked (stays in review)`, err);
     }
   }
-  if (out.issuesClosed || out.completed.length) bumpReview();
+  if (out.issuesClosed || out.issuesAdded || out.completed.length) bumpReview();
   log.info(
     LOG_SOURCE.APP,
-    `[recheck] ${opts.trigger}: ${out.checked} in review checked, ${out.issuesClosed} issue(s) fixed in master, ${out.completed.length} PO(s) passed${out.completed.length ? ` (${out.completed.map((c) => `${c.poNumber} ${c.saleOrder}`).join(', ')})` : ''}, ${out.partly} partly, ${out.failed} failed`,
+    `[recheck] ${opts.trigger}: ${out.checked} in review checked, ${out.issuesClosed} issue(s) fixed in master, ${out.issuesAdded} new issue(s) found, ${out.completed.length} PO(s) passed${out.completed.length ? ` (${out.completed.map((c) => `${c.poNumber} ${c.saleOrder}`).join(', ')})` : ''}, ${out.partly} partly, ${out.failed} failed`,
   );
   return out;
 };

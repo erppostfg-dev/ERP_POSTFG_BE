@@ -223,6 +223,28 @@ describe('re-check after a master fix', () => {
     expect(await statusOf(bad)).toBe('completed');
   });
 
+  it('SKU added to the master but its price differs -> the SKU issue closes AND a price issue opens (Price check), once', async () => {
+    // Nykaa NB226566 + 5 (2026-12-14): the re-check closed SKU_NOT_MAPPED, never raised the price difference -> 0 open
+    // issues, no Price check card, PO stuck in review.
+    const po = bigBasketPo(m, { po_number: 'IRA90000009', po_value: 3000, net_amount: 3000 });
+    po.line_items = [{ ...po.line_items[0], channel_sku_code: 'BB-NEW-ITEM-9', landing_rate: 300, line_total: 3000 }];
+    const bad = await runPo(po);
+    expect(await rows('SELECT issue_type, status FROM po_issues WHERE upload_id = ?', [bad.id])).toEqual([{ issue_type: 'SKU_NOT_MAPPED', status: 'open' }]);
+    await insert('master_channel_skus', {
+      pep_code: m.pepCode, pep_sku_id: m.pepSkuId, channel_id: BB.id, channel_name: BB.name, channel_code: 'BB-NEW-ITEM-9', product_name: 'Test Coffee Body Scrub 100g',
+      brand_name: 'mCaffeine', mrp: 499, margin: 0.3, rate_after_margin: 349.3, ean_code: '8906000000017', is_active: 1,
+    });
+    const res = await api().post(`${V}/po-review/recheck`).set('Cookie', reviewer.cookie).expect(200);
+    expect(res.body.data).toMatchObject({ checked: 1, issuesClosed: 1, issuesAdded: 2, partly: 1 });
+    expect(await statusOf(bad)).toBe('needs_review');
+    const issues = await rows<{ issue_type: string; status: string; line_no: number | null }>('SELECT issue_type, status, line_no FROM po_issues WHERE upload_id = ? ORDER BY id', [bad.id]);
+    expect(issues).toEqual([{ issue_type: 'SKU_NOT_MAPPED', status: 'approved', line_no: 1 }, { issue_type: 'PRICE_MISMATCH', status: 'open', line_no: 1 },
+      { issue_type: 'TOTAL_MISMATCH', status: 'open', line_no: null }]); // as a fresh PO with this price would have
+    const again = await api().post(`${V}/po-review/recheck`).set('Cookie', reviewer.cookie).expect(200);
+    expect(again.body.data).toMatchObject({ issuesClosed: 0, issuesAdded: 0 });
+    expect(await count('po_issues', 'upload_id = ?', [bad.id])).toBe(3);
+  });
+
   it('a viewer cannot start a re-check', async () => {
     const manager = await loginAs('operations-manager');
     const nobody = await loginAs(null);
