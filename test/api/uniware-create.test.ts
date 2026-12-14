@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../../src/config/env';
-import { runCreateRound, startUniwareCreate } from '../../src/modules/uniware-create/create.service';
+import { resetChannelSkuRefused, runCreateRound, startUniwareCreate } from '../../src/modules/uniware-create/create.service';
 import { setPoUniwareClient, UniwareHttpError, type UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, insert, resetDb, rows } from '../helpers/db';
@@ -74,6 +74,7 @@ beforeEach(async () => {
   calls = [];
   onCreate = () => undefined;
   setPoUniwareClient(fake);
+  resetChannelSkuRefused();
   env.uniwareCreate.enabled = true;
   env.uniwareCreate.orderPhone = '9999999999';
 });
@@ -160,7 +161,7 @@ describe('creating', () => {
     expect(so).not.toHaveProperty('addresses');
     expect(so).not.toHaveProperty('shippingAddress');
     const items = so.saleOrderItems as Record<string, unknown>[];
-    expect(items).toEqual([expect.objectContaining({ itemSku: m.pepCode, quantity: 10, sellingPrice: 349.3, totalPrice: 349.3, shippingMethodCode: 'STD', facilityCode: m.facilityCode })]);
+    expect(items).toEqual([expect.objectContaining({ itemSku: m.pepCode, channelProductId: m.channelCode, quantity: 10, sellingPrice: 349.3, totalPrice: 349.3, shippingMethodCode: 'STD', facilityCode: m.facilityCode })]);
     // in Uniware now: marked uploaded by the person who asked, History says it was the API, status read at once
     const up = (await rows<{ at: unknown; uby: number }>('SELECT uniware_uploaded_at at, uniware_uploaded_by uby FROM po_uploads WHERE id = ?', [a.id]))[0];
     expect(up.at).not.toBeNull();
@@ -204,6 +205,35 @@ describe('creating', () => {
     await settle();
     expect(await stateOf(b.id)).toMatchObject({ status: 'created' });
     expect(creates()).toHaveLength(1);
+  });
+
+  it('2026-12-14 safety net: Uniware refuses channelProductId -> the same order again without it (created); later orders go without', async () => {
+    onCreate = (body) => {
+      const items = (body.saleOrder as { saleOrderItems: Record<string, unknown>[] }).saleOrderItems;
+      if (items.some((i) => 'channelProductId' in i)) throw new Error(`${CREATE} refused: ${JSON.stringify([{ code: 1002, message: 'INVALID_REQUEST', description: 'Unrecognized field channelProductId' }])}`);
+    };
+    const a = await ready('IRA91100030');
+    await ask([a.id]).expect(202);
+    await settle();
+    expect(await stateOf(a.id)).toMatchObject({ status: 'created', error: null });
+    const tried = creates().map((c) => (c.body.saleOrder as { saleOrderItems: Record<string, unknown>[] }).saleOrderItems[0]);
+    expect(tried).toEqual([expect.objectContaining({ channelProductId: m.channelCode }), expect.not.objectContaining({ channelProductId: expect.anything() })]);
+    calls = [];
+    const b = await ready('IRA91100031');
+    await ask([b.id]).expect(202);
+    await settle();
+    expect(await stateOf(b.id)).toMatchObject({ status: 'created' });
+    expect(creates()).toHaveLength(1); // straight without it
+    expect((creates()[0].body.saleOrder as { saleOrderItems: Record<string, unknown>[] }).saleOrderItems[0]).not.toHaveProperty('channelProductId');
+  });
+
+  it('a refusal for another reason still fails after the retry without channelProductId (never created twice)', async () => {
+    onCreate = () => { throw new Error(`${CREATE} refused: ${JSON.stringify([{ code: 1001, message: 'INVALID_ITEM_SKU', description: 'Item MCAFF_TEST_001 not found' }])}`); };
+    const a = await ready('IRA91100032');
+    await ask([a.id]).expect(202);
+    await settle();
+    expect(await stateOf(a.id)).toMatchObject({ status: 'failed', error: 'INVALID_ITEM_SKU: Item MCAFF_TEST_001 not found' });
+    expect(creates()).toHaveLength(2);
   });
 
   it('a network error is tried again (3 tries in all), then failed; a row cut off by a restart is picked up again', async () => {
