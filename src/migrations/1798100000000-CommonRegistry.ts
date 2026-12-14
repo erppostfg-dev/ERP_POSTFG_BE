@@ -14,7 +14,7 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  */
 const COMMON = [
     'common_users', 'common_user_app_map', 'common_skus', 'common_facilities', 'common_facility_entities', 'common_brand_aliases', 'common_tax_class_map',
-    'common_sku_uniware_details', 'common_sku_activity',
+    'common_sku_uniware_details', 'history_details_skus',
 ];
 
 const CREATE_COMMON = [
@@ -124,7 +124,7 @@ const CREATE_COMMON = [
 ) ENGINE=InnoDB COMMENT='Full Uniware catalog/itemType/get per registry SKU (read-only copy; Uniware owns it)'`,
     // One row per SKU event (2026-12-14, owner): when the sync added a SKU and what changed when, by which run. The
     // Uniware sync (Post-FG) and Pre-FG's import write it; the Control Tower reads it.
-    `CREATE TABLE IF NOT EXISTS common_sku_activity (
+    `CREATE TABLE IF NOT EXISTS history_details_skus (
   id            BIGINT NOT NULL AUTO_INCREMENT,
   sku_code      VARCHAR(100) NOT NULL,
   common_sku_id BIGINT NULL,
