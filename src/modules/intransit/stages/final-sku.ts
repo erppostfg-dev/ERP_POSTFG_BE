@@ -370,6 +370,13 @@ export const runFinalSku = async (ctx: Context, rules: FinalSkuRules): Promise<v
     const un = await unsyncedSheet35(ctx, ctx.get('df_unsynced_inventory'), fmap, sp1, sp2, master, notConsider, s35);
     ctx.set('df_sheet35_unsynced', un);
     ctx.log(`  unsynced: Sheet35 ${fmtInt(un.length)} rows`);
+    // a Stock Type of its own in Sheet35(2) / Final Sheet35(2) too, beside SOH and Intransit (user, 2026-12-14); the
+    // totals leave it out (withoutUnsynced), and the new-SKU check above was of the stock only
+    if (un.length) {
+      const all = Frame.concat([s35, un]);
+      ctx.set('df_sheet35', all);
+      ctx.set('df_final_sheet35', buildFinalSheet35(all, ex, rules.extraInTotal ?? true));
+    }
   }
 
   const combGap = comb.set('Consider?', markConsider(comb, ['Final SKU Code', 'SKU Code'], notConsider));

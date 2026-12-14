@@ -4,6 +4,7 @@ import { INTRANSIT_STOCK_STATUSES, MAIL_FILES, MARKETPLACE_CHANNELS } from '../.
 import { Context, fmtInt } from './context';
 import { Cell, Frame, pyStr, pyStrip, toNumber } from './frame';
 import { reportBucket } from './stages/final-sku';
+import { withoutUnsynced } from './stages/inventory';
 import { UNSYNCED_TABLE_TITLE, WH_COLUMNS, whRowOf } from './stages/wh-summary';
 import { ColKind, XCell, XSheet, xlsxBytes } from './xlsx-lite';
 
@@ -150,9 +151,11 @@ const b2cSheet = (stock: Frame): XSheet => {
 /** Write both files into `outDir`; returns their names. */
 export const writeMailFiles = async (ctx: Context, outDir: string): Promise<string[]> => {
   const s35 = ctx.get('df_sheet35');
-  const stock = stockSheet(s35, ctx.settings.asOf);
+  // Stock and the WH tables: the stock only; the Sheet35 tab as the workbook's, unsynced rows included (2026-12-14)
+  const stockOnly = withoutUnsynced(s35);
+  const stock = stockSheet(stockOnly, ctx.settings.asOf);
   const b2c = b2cSheet(ctx.get('df_intransit_stock'));
-  await fsp.writeFile(path.join(outDir, MAIL_FILES.STOCK), xlsxBytes([stock, sheet35Sheet(s35), ...whSheets(ctx, s35)]));
+  await fsp.writeFile(path.join(outDir, MAIL_FILES.STOCK), xlsxBytes([stock, sheet35Sheet(s35), ...whSheets(ctx, stockOnly)]));
   await fsp.writeFile(path.join(outDir, MAIL_FILES.B2C), xlsxBytes([b2c]));
   ctx.log(`mail files: ${MAIL_FILES.STOCK} (${fmtInt(stock.rows.length)} SKUs), ${MAIL_FILES.B2C} (${fmtInt(b2c.rows.length)} PO lines)`);
   return [MAIL_FILES.STOCK, MAIL_FILES.B2C];

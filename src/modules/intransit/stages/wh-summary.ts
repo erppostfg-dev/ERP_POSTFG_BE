@@ -1,5 +1,6 @@
 import { Context, fmtInt } from '../context';
 import { Cell, Frame, pyStr, toNumber } from '../frame';
+import { withoutUnsynced } from './inventory';
 
 /*
  * WH summary (user, 2026-10-29; the table the in-transit mail will carry): GMV, units and COGS of the stock on hand +
@@ -95,7 +96,8 @@ export const whSummaryFrame = (rows: WhSummaryRow[], unsynced?: WhSummaryRow[]):
   ]);
 
 export const run = async (ctx: Context): Promise<void> => {
-  const { rows, unpricedUnits } = whSummary(ctx.get('df_sheet35'));
+  // the stock only: Sheet35(2) also has the unsynced rows (2026-12-14), their own table below
+  const { rows, unpricedUnits } = whSummary(withoutUnsynced(ctx.get('df_sheet35')));
   ctx.whSummary = rows;
   ctx.log(`  WH summary: ${rows.map((r) => `${r.wh} ${fmtInt(r.units)}`).join(' | ')}`);
   if (unpricedUnits) ctx.log(`  WH summary: ${fmtInt(unpricedUnits)} units have no MRP / COGS in the Sheet35 master (counted in Units only)`);

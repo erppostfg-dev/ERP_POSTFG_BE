@@ -22,6 +22,7 @@ import { reportSheetBlob } from '../modules/intransit/file-preview.service';
 import { parseCsvFrame } from '../modules/intransit/io';
 import { listRuns } from '../modules/intransit/runs.service';
 import { findNewSkus } from '../modules/intransit/sku-fill';
+import { withoutUnsynced } from '../modules/intransit/stages/inventory';
 import { applyIssueAnswers, reviewSettings } from '../modules/intransit/sku-review';
 import { textXlsx } from '../modules/intransit/sources/files';
 
@@ -50,7 +51,8 @@ const main = async (): Promise<void> => {
       const raw = await blob.read();
       ctx.set(frame, parseCsvFrame(Buffer.from(blob.gzip ? gunzipSync(raw) : raw).toString('utf8'), sheet));
     }
-    const items = findNewSkus(ctx, ctx.get('df_sheet35'), await reviewSettings(null, '.'));
+    // the stock only, as the build asks (Sheet35(2) also has the unsynced rows since 2026-12-14)
+    const items = findNewSkus(ctx, withoutUnsynced(ctx.get('df_sheet35')), await reviewSettings(null, '.'));
     const day = new Date().toISOString().slice(0, 10);
     const out = arg('out') ?? path.join(env.intransit.dir, 'import', `sku-backlog-${day}.xlsx`);
     await fs.mkdir(path.dirname(out), { recursive: true });
