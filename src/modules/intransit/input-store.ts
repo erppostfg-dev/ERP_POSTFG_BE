@@ -51,7 +51,8 @@ export const istDay = (at: Date | number): string => new Date(new Date(at).getTi
 /** `date` as a day to work on (default today): YYYY-MM-DD, a real day, not in the future. 400 otherwise. */
 export const checkDate = (date?: unknown): string => {
   if (date === undefined || date === null || date === '') return istToday();
-  if (typeof date !== 'string' || !DAY_RE.test(date) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date || date > istToday()) {
+  // a day that does not exist (2026-13-01) is a 400 too, not a RangeError (2026-12-13)
+  if (typeof date !== 'string' || !DAY_RE.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`)) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date || date > istToday()) {
     throw appError(ERROR_CODES.INTRANSIT_DATE_INVALID, String(date));
   }
   return date;

@@ -1,6 +1,7 @@
-import { ERROR_CODES } from '../../../constants';
+import { ERROR_CODES, QC_SHEETS_DIR } from '../../../constants';
 import { appError } from '../../../utils/AppError';
 import { istToday } from '../input-store';
+import { QC_FOLDER } from '../qc/store';
 import { BUILD_JSON, FOLDER, monthPrefix, SNAPSHOT_SHEETS } from './layout';
 import { BuildJson, buildJsonFor } from './run-store';
 import { isVisibleKey, rootOf, visibleScopes } from './scope';
@@ -72,9 +73,16 @@ export const snapshotFor = async (day: string): Promise<SnapshotView> => {
   return { requested: day, shown: { day: build.day, runId: build.runId, builtAt: build.builtAt }, latestMissing: build.day !== day, files };
 };
 
-/** A Daily Snapshot / Full Report file to send (null: 304 or gone). Only the in-transit store's own keys. */
+/** A B2B build's saved sheet (2026-12-13, the dashboard's): <R>QC Report/<FY>/<Month>/<day>/<folder>/sheets/<sheet>.csv.gz. */
+const isQcSheetKey = (key: string): boolean =>
+  visibleScopes().some((s) => new RegExp(`^${rootOf(s)}${QC_FOLDER.REPORT}/FY\\d{2}-\\d{2}/[A-Za-z]+/\\d{4}-\\d{2}-\\d{2}/[^/]+/${QC_SHEETS_DIR}/[^/]+\\.csv\\.gz$`).test(key));
+
+/**
+ * A Daily Snapshot / Full Report file to send (null: 304 or gone). Only the in-transit store's own keys; of the QC
+ * Report folders only the builds' saved sheets (never a workbook or run.json).
+ */
 export const openSnapshotFile = async (key: string, ifNoneMatch?: string): Promise<Opened | 'not-modified'> => {
-  const allowed = isVisibleKey(key) && visibleScopes().some((s) => [FOLDER.DAILY_SNAPSHOT, FOLDER.FULL_REPORT].some((f) => key.startsWith(`${rootOf(s)}${f}/`)));
+  const allowed = isVisibleKey(key) && (visibleScopes().some((s) => [FOLDER.DAILY_SNAPSHOT, FOLDER.FULL_REPORT].some((f) => key.startsWith(`${rootOf(s)}${f}/`))) || isQcSheetKey(key));
   if (!allowed || key.endsWith(BUILD_JSON) || key.includes('..')) throw appError(ERROR_CODES.INTRANSIT_FILE_NOT_FOUND, key);
   const o = await open(key, { ifNoneMatch });
   if (!o) throw appError(ERROR_CODES.INTRANSIT_REPORT_EXPIRED, key);

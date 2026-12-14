@@ -6,7 +6,7 @@ import { createGunzip, gzipSync } from 'zlib';
 import { LessThanOrEqual } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
-import { ERROR_CODES, INTRANSIT_FOLDERS, INTRANSIT_RUN_KIND, INTRANSIT_RUN_STATUS } from '../../constants';
+import { ERROR_CODES, INTRANSIT_FOLDERS, INTRANSIT_RUN_KIND, INTRANSIT_RUN_STATUS, QC_DASH_SHEETS } from '../../constants';
 import { IntransitRun } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { checkDate } from './input-store';
@@ -24,7 +24,12 @@ import { step } from '../../utils/log-call';
  * GET /intransit/snapshot?day= and GET /intransit/snapshot/file?key= (Inventory Calculation, user 2026-10-26): the
  * Daily Snapshot of the newest day <= day with a final build, from S3. Until the disk store is moved (plan phase S5),
  * a machine without the S3 store serves the same from its newest build's sheets/ folder (keys "disk:<run>/<sheet>").
+ * A B2B build's dashboard sheets (2026-12-13, QC_DASH_SHEETS) are served the same way: S3 keys of its QC Report folder,
+ * or "disk:<run>/<sheet>" from its run folder.
  */
+
+/** The sheet names a disk key may name. */
+const DISK_SHEETS = new Set<string>([...SNAPSHOT_SHEETS, ...QC_DASH_SHEETS]);
 
 const DISK_KEY_RE = /^disk:(\d+)\/(.+)$/;
 
@@ -76,7 +81,7 @@ export const getSnapshot = async (day: unknown): Promise<SnapshotView> => {
 export const snapshotFile = async (key: string, ifNoneMatch?: string): Promise<{ body: Readable | null; etag: string }> => {
   const disk = DISK_KEY_RE.exec(key);
   if (disk) {
-    if (storageOn() || !(SNAPSHOT_SHEETS as readonly string[]).includes(disk[2])) throw appError(ERROR_CODES.INTRANSIT_FILE_NOT_FOUND, key);
+    if (storageOn() || !DISK_SHEETS.has(disk[2])) throw appError(ERROR_CODES.INTRANSIT_FILE_NOT_FOUND, key);
     const file = diskSheet(disk[1], disk[2]);
     const st = await fsp.stat(file).catch(() => null);
     if (!st) throw appError(ERROR_CODES.INTRANSIT_FILE_NOT_FOUND, key);
