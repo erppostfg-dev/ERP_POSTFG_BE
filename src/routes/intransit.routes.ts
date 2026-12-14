@@ -11,7 +11,6 @@ import { addToSplit1, ComboRows, finalSkuListings, mapVariants, split1Parents, V
 import { answerRunIssues, continueRun, deleteRun, getRun, getRunLog, latestInventory, listRuns, Requester, RunView, startConnector, startQcReport, startReport, stopRun } from '../modules/intransit/runs.service';
 import { qcRunMail } from '../modules/intransit/qc/qc-mail';
 import { getQcDay, qcStock, saveQcUpload } from '../modules/intransit/qc/service';
-import { nykaaProbeResult, probePage, probeRefusal, startNykaaProbe } from '../modules/intransit/qc/portals/nykaa-probe';
 import { listPeriods } from '../modules/intransit/s3/periods';
 import { retryStorage, storageStatus } from '../modules/intransit/s3/status';
 import { storageOn } from '../modules/intransit/s3/scope';
@@ -125,7 +124,6 @@ import { createGunzip, createGzip } from 'zlib';
  *   POST   /intransit/qc/runs               editor; { asOf? } -> 202 the queued QC build (GRN mails read first for today)
  *   GET    /intransit/qc/runs               the QC builds, newest first (GET /runs/:id, /runs/:id/log, /runs/:id/report,
  *                                          /runs/:id/stop and DELETE /runs/:id work for them too)
- *   GET    /intransit/qc/nykaa-login-test[?run=1]  TEMPORARY: the Nykaa login test (dev server only; html page)
  *   GET    /intransit/qc/stock?day=         the channel table (SOH / in transit per status / open PO / total / GMV / COGS) of
  *                                          the newest finished QC build on or before the day: { data: { requested, runId,
  *                                          asOf, builtAt, channels } }
@@ -547,23 +545,6 @@ router.post(INTRANSIT_ROUTES.QC_RUNS, ...editor, async (req, res, next) => {
     }
     // portals: false = skip the portal robots in this build (2026-12-03); anything else = they run (today, live server)
     res.status(202).json({ data: await startQcReport(who(req), { asOf: (asOf as string) || undefined, portals: portals !== false }) });
-  } catch (err) {
-    next(err);
-  }
-});
-
-// TEMPORARY (test/nykaa-login-diag, 2026-12-14): the Nykaa login test on the dev server; ?run=1 starts one
-router.get(INTRANSIT_ROUTES.QC_NYKAA_PROBE, ...editor, async (req, res, next) => {
-  try {
-    let note: string | null = null;
-    if (req.query.run === '1') {
-      note = await probeRefusal();
-      if (!note) {
-        await startNykaaProbe();
-        note = 'Test started - this page refreshes until it is done (about 45 s).';
-      } else note = `Not started: ${note}`;
-    }
-    res.set('Cache-Control', 'private, no-store').type('html').send(probePage(await nykaaProbeResult(), note));
   } catch (err) {
     next(err);
   }
