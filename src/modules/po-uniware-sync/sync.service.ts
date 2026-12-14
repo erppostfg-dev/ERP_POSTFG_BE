@@ -19,6 +19,7 @@ import { readSaleOrder, SoDetail } from './sale-order';
 import { uniwareViewOf, UniwareView } from './view';
 import { applyBulkTracking, bulkOrdersOfPos } from '../bulk-orders/bulk-tracking.service';
 import { isThrottled, poUniwareClient, UniwarePoster } from './uniware-client';
+import { fillEmpty, type FillRow } from './fill-empty';
 import { forgetCache } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
 
@@ -33,7 +34,8 @@ import { CACHE_NS } from '../../constants/cache';
  *     the oldest read, MAX_PER_RUN at most;
  *   - per PO: saleorder/get with Facility = the PO's facility, OUTSIDE any transaction; then in one transaction the row
  *     FOR UPDATE, planPoSync on what is stored NOW, only the sync's OWN fields (uniwareStatus / syncError) + lastSyncedAt,
- *     and what Uniware says into po_uniware_state (view.ts; 2026-12-01: the team's columns are never written any more);
+ *     and what Uniware says into po_uniware_state (view.ts; 2026-12-01: the team's columns are never written any more,
+ *     EXCEPT fill-only-empty once the PO is fully out: dispatch date / invoice / delivery date, fill-empty.ts, 2026-12-09);
  *   - an ON / OFF switch (SETTINGS_KEY, admin / developer): OFF = no timed run, button / Sync now refused;
  *   - INVALID_SALE_ORDER_CODE = not uploaded yet: uniwareStatus "Not in Uniware yet", read again next time;
  *   - 2 at a time with a pause (the API user is shared with in-transit / D2C); a 429 that outlives the retries stops the
@@ -192,7 +194,7 @@ const candidates = async (o: PoSyncRunOptions, now = new Date()): Promise<Candid
 // ---- one PO ------------------------------------------------------------------------------------------------------------
 
 /** shipment_logs rows of one PO (source uniware). */
-const writeLogs = async (m: EntityManager, uid: string, logs: { field: string; oldValue: unknown; newValue: unknown }[], uniwareStatus: string) => {
+const writeLogs = async (m: EntityManager, uid: string, logs: { field: string; oldValue: unknown; newValue: unknown }[], uniwareStatus: string, remark: string | null = null) => {
   if (!logs.length) return;
   const text = (v: unknown): string | null => {
     if (v === null || v === undefined) return null;
@@ -202,7 +204,7 @@ const writeLogs = async (m: EntityManager, uid: string, logs: { field: string; o
   const batchId = randomUUID();
   await m.getRepository(ShipmentLog).insert(logs.map((l) => ({
     shipmentUid: uid, userId: null, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.UNIWARE, fieldName: l.field, lineId: null,
-    batchId, oldValue: text(l.oldValue), newValue: text(l.newValue), remark: null, uniwareStatus,
+    batchId, oldValue: text(l.oldValue), newValue: text(l.newValue), remark, uniwareStatus,
   })));
 };
 
@@ -244,12 +246,16 @@ const applyAnswer = async (c: Candidate, so: SoDetail | null, now = new Date()):
     const plan = systemOnly(planPoSync(state, so, now, { uploadedAt: c.uploadedAt, wasDone: !!row.uniwareDoneAt }));
     // done by Uniware's own answer: from now on only the after-care reads
     const doneNow = plan.done && !row.uniwareDoneAt ? { uniwareDoneAt: now } : {};
-    await repo.update({ uid: c.uid }, { ...plan.set, ...doneNow, lastSyncedAt: now, ...(plan.logs.length ? { updatedAt: now } : {}) });
-    await writeLogs(m, c.uid, plan.logs, plan.uniwareText);
     const view = so ? uniwareViewOf(so, now, c.rtsSeenAt) : null;
     const viewChanged = !!view && view.viewHash !== c.viewHash;
+    // 2026-12-09: empty team columns filled from this same answer once the PO is fully out (no extra read / call)
+    const fill = view && viewChanged ? fillEmpty(row as unknown as FillRow, view) : { set: {}, logs: [] as ReturnType<typeof fillEmpty>['logs'] };
+    const logs = [...plan.logs, ...fill.logs];
+    await repo.update({ uid: c.uid }, { ...plan.set, ...fill.set, ...doneNow, lastSyncedAt: now, ...(logs.length ? { updatedAt: now } : {}) });
+    await writeLogs(m, c.uid, plan.logs, plan.uniwareText);
+    await writeLogs(m, c.uid, fill.logs, plan.uniwareText, PO_UNIWARE_SYNC.FILL_REMARK);
     if (view && viewChanged) await saveView(m, c.uid, view, now);
-    return { changed: plan.logs.length > 0 || viewChanged, done: plan.done };
+    return { changed: logs.length > 0 || viewChanged, done: plan.done };
   });
 
 /** A Uniware error on one PO: kept on the row (syncError), the run goes on. */
