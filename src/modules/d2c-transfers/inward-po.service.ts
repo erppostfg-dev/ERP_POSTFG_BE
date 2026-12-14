@@ -165,7 +165,7 @@ export const inwardReserveBlock = (f: InwardReserveFacts): string | null => {
   }
   if (!f.reference) return 'its transfer has no reference ID';
   if (!f.receiving) return 'no receiving facility for the transfer location: fill it in Masters';
-  if (!f.route || !f.route.vendorCode) return `vendor code missing on route ${f.sender ?? '-'} -> ${f.receiving}: fill it in Masters`;
+  if (!f.route || !f.route.vendorCode?.trim()) return `vendor code missing on route ${f.sender ?? '-'} -> ${f.receiving}: fill it in Masters`;
   if (!inwardItemsOf(i.skuQty).length) return 'nothing was dispatched on this invoice';
   const hold = repickHold(f.others);
   if (hold) return hold;

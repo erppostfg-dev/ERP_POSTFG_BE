@@ -7,6 +7,7 @@ import { appError } from '../../utils/AppError';
 import { AUTO_NEVER, currentAutoInwardMode, facilityAllowed } from './auto-inward';
 import { isSameCity } from './inward-po.service';
 import { readSettings } from './settings';
+import { routeVendorSql } from './setup-check';
 import { testScopeSql } from './test-mode';
 import { attachFacilities, currentAttachMode, readDocsRecord } from './uniware-docs/attach.service';
 
@@ -17,7 +18,7 @@ import { attachFacilities, currentAttachMode, readDocsRecord } from './uniware-d
  *          SINCE, warehouse not listed, backing off / gave up with Uniware's reason, dry run, waiting for the next run).
  *   auto   every same-city package with a picklist (or further) -> inward PO made by the tool, made by hand, or missed
  *          and why (no picklist yet, earlier package re-picked, request failed, before SINCE, warehouse not listed,
- *          dry run, waiting for the next sync).
+ *          dry run, waiting for the next sync), or blocked by setup (route vendor code missing, 2026-12-14).
  */
 
 const R = D2C_REQUEST_STATE;
@@ -43,7 +44,7 @@ export interface PdfRow {
   canPut: boolean;
 }
 
-export type AutoStatus = 'auto' | 'hand' | 'missed' | 'waiting';
+export type AutoStatus = 'auto' | 'hand' | 'missed' | 'waiting' | 'blocked';
 export interface AutoRow {
   invoiceId: string; uid: string; transferCode: string; packageCode: string; packageStatus: string | null; sender: string | null; receiving: string | null;
   invoiceNo: string | null; units: number; seenAt: string | null; inwardPoCode: string | null; inwardPoState: string | null; status: AutoStatus; why: string | null;
@@ -71,10 +72,15 @@ export const pdfWhy = (r: {
 export const autoWhy = (r: {
   packageStatus: string | null; inwardPoState: string | null; inwardPoError: string | null; held: string | null; soRequestedAt: string | null;
   seenAt: string | null; receiving: string | null; mode: { live: boolean; reason: string | null }; since: string | null; facilities: string[];
-}): { status: 'missed' | 'waiting'; why: string } => {
+  /** The route has no vendor code (2026-12-14): the sync does not try it until Masters is fixed. */
+  vendorMissing?: boolean; sender?: string | null;
+}): { status: 'missed' | 'waiting' | 'blocked'; why: string } => {
   if (!D2C_PACKAGE_STATUS.PICKLIST.includes((r.packageStatus ?? '').toUpperCase())) return { status: 'waiting', why: 'no picklist yet in Uniware' };
   if (r.inwardPoState === R.FAILED) return { status: 'missed', why: `Uniware refused it: ${r.inwardPoError ?? '-'} (press Create inward PO to try again)` };
   if (r.held) return { status: 'missed', why: `earlier package ${r.held} was cancelled with an inward PO: cancel that PO in Uniware, then press Create` };
+  if (r.vendorMissing) {
+    return { status: 'blocked', why: `vendor code missing on route ${r.sender ?? '-'} -> ${r.receiving ?? '-'}: fill it in Masters > Transfer routes (then it is made at the next sync)` };
+  }
   const since = r.since ? new Date(r.since).toISOString() : null;
   if (since && ((r.seenAt && r.seenAt < since) || (r.soRequestedAt && r.soRequestedAt < since))) return { status: 'missed', why: 'from before the automatic inward PO was switched on: press Create inward PO' };
   if (!r.mode.live) return { status: 'missed', why: `not creating on this server (${r.mode.reason ?? 'dry run'}): press Create inward PO` };
@@ -127,7 +133,7 @@ export const autoReport = async (rawDays: unknown) => {
   const autoRows = await AppDataSource.query<Record<string, unknown>[]>(
     `SELECT i.id, i.po_uid uid, p.transferCode, i.shipping_package_code, i.package_status, p.facility sender, rf.code receiving, i.units, i.created_at seen_at,
             COALESCE(i.invoice_display_code, i.invoice_code) invoice_no,
-            i.inward_po_code, i.inward_po_state, i.inward_po_error, p.soRequestedAt, sf.pickup_location scity, rf.pickup_location rcity,
+            i.inward_po_code, i.inward_po_state, i.inward_po_error, p.soRequestedAt, sf.pickup_location scity, rf.pickup_location rcity, ${routeVendorSql} vendor,
             (SELECT a.source FROM ${L} a WHERE a.shipment_uid = i.po_uid AND a.action = ? AND a.new_value = i.inward_po_code ORDER BY a.id LIMIT 1) made_by,
             (SELECT o.shipping_package_code FROM ${TABLES.PO_INVOICES} o WHERE o.po_uid = i.po_uid AND o.id <> i.id AND o.package_status = ?
                 AND o.inward_po_state IN (?, ?, ?) LIMIT 1) held
@@ -158,6 +164,7 @@ export const autoReport = async (rawDays: unknown) => {
     const w = autoWhy({
       packageStatus: base.packageStatus, inwardPoState: state, inwardPoError: (r.inward_po_error as string | null) ?? null, held: (r.held as string | null) ?? null,
       soRequestedAt: iso(r.soRequestedAt), seenAt: base.seenAt, receiving: base.receiving, mode: autoMode, since: env.d2c.autoInward.since, facilities: env.d2c.autoInward.facilities,
+      vendorMissing: !r.vendor, sender: base.sender,
     });
     return { ...base, status: w.status, why: w.why };
   });
