@@ -23,8 +23,8 @@ describe('buildCreateRequest', () => {
     expect(so).not.toHaveProperty('addresses');
     expect(so).not.toHaveProperty('shippingAddress');
     expect(so.saleOrderItems).toEqual([
-      { code: 'MCaf41', itemSku: 'MCaf41', quantity: 2, shippingMethodCode: 'STD', sellingPrice: 100.5, totalPrice: 100.5, facilityCode: 'MUM_WAREHOUSE2' },
-      { code: 'MCaf42', itemSku: 'MCaf42', quantity: 1, shippingMethodCode: 'STD', sellingPrice: 50, totalPrice: 50, facilityCode: 'MUM_WAREHOUSE2' },
+      { code: 'MCaf41', itemSku: 'MCaf41', channelProductId: 'FSN1', quantity: 2, shippingMethodCode: 'STD', sellingPrice: 100.5, totalPrice: 100.5, facilityCode: 'MUM_WAREHOUSE2' },
+      { code: 'MCaf42', itemSku: 'MCaf42', channelProductId: 'FSN1', quantity: 1, shippingMethodCode: 'STD', sellingPrice: 50, totalPrice: 50, facilityCode: 'MUM_WAREHOUSE2' },
     ]);
     expect(r.request).toMatchObject({ facility: 'MUM_WAREHOUSE2', items: 3, value: 251, kind: 'b2b' });
     expect(so).not.toHaveProperty('customerGSTIN');
@@ -37,6 +37,13 @@ describe('buildCreateRequest', () => {
       expect.objectContaining({ code: 'MCaf41-2', quantity: 1, sellingPrice: 305.32, totalPrice: 305.32 }),
     ]);
     expect(r.request).toMatchObject({ items: 25, value: 7633 });
+  });
+
+  it('2026-12-14: the channel SKU goes as channelProductId (itemSku stays ours); empty Channel Product Id = not sent', () => {
+    const r = buildCreateRequest(csv([row({ 'Item SKU Code': 'MCFGKIT0088F0003_S', 'Sale Order Item Code': 'MCFGKIT0088F0003_S', 'Channel Product Id': ' MCAFF00000721 ' }), row({ 'Channel Product Id': '' })]), null);
+    const [a, b] = r.request!.payload.saleOrder.saleOrderItems as Record<string, unknown>[];
+    expect(a).toMatchObject({ itemSku: 'MCFGKIT0088F0003_S', channelProductId: 'MCAFF00000721' });
+    expect(b).not.toHaveProperty('channelProductId');
   });
 
   it('B2B without a customer code: not sent', () => {
