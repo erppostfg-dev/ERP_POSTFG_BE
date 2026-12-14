@@ -171,6 +171,31 @@ export const TABLES = {
   HISTORY_DETAILS_SKUS: 'history_details_skus',
   /** Uniware Item Master -> SKU sync (2026-12-02, constants/uniware-sku-sync.ts): one row per run, with its report. */
   UNIWARE_SKU_SYNC_RUNS: 'uniware_sku_sync_runs',
+  /**
+   * Open PO Working masters (2026-12-02; constants/po-working.ts). NEW tables only (user: never change an existing table
+   * for this feature; revert = drop them): they point at master_channels / master_facilities / master_skus by id.
+   */
+  OPW_CHANNEL_RULES: 'opw_channel_rules',
+  OPW_WAREHOUSES: 'opw_warehouses',
+  OPW_RATE_CITIES: 'opw_rate_cities',
+  OPW_LANES: 'opw_lanes',
+  OPW_PINCODE_RATE_CITIES: 'opw_pincode_rate_cities',
+  OPW_CITY_RATE_CITIES: 'opw_city_rate_cities',
+  OPW_SKU_PACKS: 'opw_sku_packs',
+  OPW_CHANGE_LOGS: 'opw_change_logs',
+  OPW_VIRTUAL_STOCK: 'opw_virtual_stock',
+  OPW_SKU_REMARKS: 'opw_sku_remarks',
+  /** 2026-12-08: days to move stock from one warehouse to another (PM: depends on location). */
+  OPW_TRANSFER_DAYS: 'opw_transfer_days',
+  OPW_STOCK_LOADS: 'opw_stock_loads',
+  OPW_STOCK_BATCHES: 'opw_stock_batches',
+  OPW_STOCK_SKUS: 'opw_stock_skus',
+  OPW_SO_LINES: 'opw_so_lines',
+  OPW_SO_CLOSED_POS: 'opw_so_closed_pos',
+  OPW_PURCHASE_LINES: 'opw_purchase_lines',
+  OPW_ENGINE_RUNS: 'opw_engine_runs',
+  OPW_ENGINE_POS: 'opw_engine_pos',
+  OPW_FINAL_ACTIONS: 'opw_final_actions',
 } as const;
 
 /** master_sku_components.stage: which split file a combo's parts come from (the report splits in two stages). */

@@ -77,6 +77,9 @@ export const PO_SYSTEM_COLUMNS: readonly ColumnDef[] = [
   c('ratePerKg', 'Rate / kg Used', K.MONEY),
   // what Uniware says about the sale order (2026-11-06, the Uniware sync; read-only here)
   c('uniwareStatus', 'Uniware Status'),
+  // Open PO Working step 7 (2026-12-07): the planner's current final action, read from opw_final_actions (read only here)
+  c('opwFinalAction', 'Open PO Working: Final Action'),
+  c('opwOverrideReason', 'Open PO Working: Override Reason'),
 ];
 
 /**

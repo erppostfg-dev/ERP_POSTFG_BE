@@ -1,0 +1,211 @@
+import { AppDataSource } from '../../config/data-source';
+import { OPW_MODES, OPW_OPEN, OPW_PACKAGES, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
+import { istToday } from '../intransit/input-store';
+import { uniwareSent, uniwareStates } from './opw-packages';
+
+/*
+ * Open PO Working step 3 (2026-12-07): the PO level list. READ ONLY from PO Overview (master / details purchase orders,
+ * filled by the pipeline and by our teams) + the step 1 masters (channel rules, rate cities, lanes) + the step 2 open
+ * sale order lines (opw_so_lines of the current stock load, when there is one). Nothing is written.
+ *   open      = not finished in Uniware (PO Uniware sync: dispatched / complete / cancelled), Active, no dispatch date, no team status saying cancelled / dispatched / delivered / lost, PO date within
+ *               OPW_OPEN.MAX_AGE_DAYS, group in OPW_OPEN.GROUPS
+ *   deadline  = Current Appointment Date -> First Appointment Date (COPT) -> PO Expiry Date (labelsLink, clean date
+ *               only) -> PO date + channel closing TAT (user 2026-12-07)
+ *   critical  = deadline - lane days (first mode of OPW_OPEN.MODES the lane has); the engine (step 4) refines the mode
+ * Fulfillable / recommendations / loss are NOT here: they come with the engine.
+ */
+
+export interface OpenPoRow {
+  uid: number; poNumber: string; poDate: string | null; ageDays: number | null;
+  channel: string; group: string; poType: string | null; priority: number | null;
+  location: string | null; city: string | null; pincode: string | null; rateCity: string | null;
+  warehouse: string | null; isMother: boolean; status: string; statusPlanning: string | null; statusWarehouse: string | null;
+  currentAppointment: string | null; firstAppointment: string | null; expiry: string | null;
+  deadline: string | null; deadlineSource: OpwDeadlineSource; closingTatDays: number | null;
+  laneMode: string | null; laneDays: number | null; criticalDispatch: string | null;
+  orderedQty: number; orderedValue: number; lines: number; saleOrderCode: string | null;
+  /** Step 4: PO Overview's Pick List No (team), every mode the lane has (cheapest first), the channel's fill rules. */
+  pickListNo: string | null; facilityId: number | null; lanes: { mode: string; days: number }[];
+  minFillPct: number | null; partialAllowed: boolean | null;
+  uniware: { lines: number; total: number; allocated: number; unallocated: number; inProcess: number; complete: number; cancelled: number } | null;
+}
+
+type Raw = Record<string, unknown>;
+const D = OPW_OPEN.DEADLINE;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const num = (v: unknown): number => Number(v ?? 0) || 0;
+const txt = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'bigint' ? String(v) : '');
+const str = (v: unknown): string | null => (txt(v).trim() === '' ? null : txt(v).trim());
+/** A DATE column (mysql2 gives 'yyyy-mm-dd' strings or Date) -> 'yyyy-mm-dd' | null. */
+const day = (v: unknown): string | null => {
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString().slice(0, 10);
+  const s = str(v);
+  return s && DATE_RE.test(s.slice(0, 10)) ? s.slice(0, 10) : null;
+};
+/** PO Expiry Date lives in labelsLink (PEPIMS's column): only a clean, real yyyy-mm-dd counts. */
+export const cleanExpiry = (v: unknown): string | null => {
+  const s = str(v);
+  if (!s || !DATE_RE.test(s)) return null;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s ? s : null;
+};
+export const daysBetween = (a: string, b: string): number => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+export const addDays = (d: string, n: number): string => {
+  const t = new Date(`${d}T00:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + n);
+  return t.toISOString().slice(0, 10);
+};
+
+/** The deadline in the agreed order. */
+export const deadlineOf = (p: { currentAppointment: string | null; firstAppointment: string | null; expiry: string | null; poDate: string | null; closingTatDays: number | null }): { deadline: string | null; source: OpwDeadlineSource } => {
+  if (p.currentAppointment) return { deadline: p.currentAppointment, source: D.APPOINTMENT };
+  if (p.firstAppointment) return { deadline: p.firstAppointment, source: D.FIRST_APPOINTMENT };
+  if (p.expiry) return { deadline: p.expiry, source: D.EXPIRY };
+  if (p.poDate && p.closingTatDays !== null) return { deadline: addDays(p.poDate, p.closingTatDays), source: D.CLOSING_TAT };
+  return { deadline: null, source: D.NONE };
+};
+
+/** Shown status: Hold / Not Confirmed from Planning win, else the warehouse status, else Planning's (Confirmed). */
+const statusOf = (planning: string | null, warehouse: string | null): string => {
+  if (planning && (OPW_OPEN.PLANNING_FIRST as readonly string[]).includes(planning)) return planning;
+  return warehouse ?? planning ?? 'Open';
+};
+
+const placeholders = (n: number) => Array.from({ length: n }, () => '?').join(',');
+
+/** Step 2's tables exist on this DB (migration OpwStock run)? Remembered once found (it never goes away). */
+let stockTables = false;
+const hasStockTables = async (): Promise<boolean> => {
+  if (stockTables) return true;
+  const [r] = await AppDataSource.query<{ n: number }[]>(
+    'SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (?, ?)', [TABLES.OPW_STOCK_LOADS, TABLES.OPW_SO_LINES]);
+  stockTables = num(r?.n) === 2;
+  return stockTables;
+};
+
+/** Open sale order lines of the current stock load per PO number x facility (empty = no load yet / step 2 tables missing). */
+const soLinesByPo = async (): Promise<{ dataDay: string | null; loadId: number | null; map: Map<string, NonNullable<OpenPoRow['uniware']>> }> => {
+  const map = new Map<string, NonNullable<OpenPoRow['uniware']>>();
+  if (!(await hasStockTables())) return { dataDay: null, loadId: null, map };
+  const [load] = await AppDataSource.query<{ id: number; data_day: unknown }[]>(
+    `SELECT id, data_day FROM ${TABLES.OPW_STOCK_LOADS} WHERE status = ? ORDER BY id DESC LIMIT 1`, [OPW_STOCK.STATUS.LOADED]);
+  if (!load) return { dataDay: null, loadId: null, map };
+  const rows = await AppDataSource.query<Raw[]>(
+    `SELECT po_number, facility_code, COUNT(*) n, SUM(total_qty) total, SUM(allocated_qty) allocated, SUM(unallocated_qty) unallocated,
+            SUM(in_process_qty) in_process, SUM(complete_qty) complete, SUM(cancelled_qty) cancelled
+       FROM ${TABLES.OPW_SO_LINES} WHERE load_id = ? GROUP BY po_number, facility_code`, [load.id]);
+  for (const r of rows) {
+    map.set(`${txt(r.po_number)}\u0001${txt(r.facility_code)}`, {
+      lines: num(r.n), total: num(r.total), allocated: num(r.allocated), unallocated: num(r.unallocated),
+      inProcess: num(r.in_process), complete: num(r.complete), cancelled: num(r.cancelled),
+    });
+  }
+  return { dataDay: day(load.data_day), loadId: load.id, map };
+};
+
+/** GET /po-working/open-pos: every open PO (the screen filters / sorts in the browser). */
+export const listOpenPos = async () => {
+  const today = istToday();
+  const since = addDays(today, -OPW_OPEN.MAX_AGE_DAYS);
+  const groups = OPW_OPEN.GROUPS as readonly string[];
+  const wh = OPW_OPEN.CLOSED_WAREHOUSE as readonly string[];
+  const lg = OPW_OPEN.CLOSED_LOGISTICS as readonly string[];
+  const cancelled = `${OPW_OPEN.CANCELLED_PREFIX}%`;
+
+  const pos = await AppDataSource.query<Raw[]>(
+    `SELECT p.uid, p.poNumber, p.poDate, p.channel, p.poGroup, p.location, p.facility, p.statusPlanning, p.statusWarehouse,
+            p.currentAppointmentDate, p.firstAppointmentDateCOPT, p.labelsLink, p.orderNo1, p.facilityId, p.pickListNo,
+            f.code facilityCode, (f.intransit_type = ? AND f.parent_facility_id IS NULL AND f.is_active = 1) isMother,
+            d.channel_location_code locCode, d.city, COALESCE(NULLIF(TRIM(d.consignee_pin_code), ''), TRIM(d.buyer_pin_code)) pin,
+            r.po_type poType, r.priority, r.closing_tat_days closingTat, r.min_fill_pct minFill, r.partial_allowed partialAllowed
+       FROM ${TABLES.MASTER_PURCHASE_ORDERS} p
+       LEFT JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = p.facilityId
+       LEFT JOIN ${TABLES.DETAILS_CHANNELS} d ON d.id = p.locationId
+       LEFT JOIN ${TABLES.MASTER_CHANNELS} c ON c.display_name = p.channel
+       LEFT JOIN ${TABLES.OPW_CHANNEL_RULES} r ON r.channel_id = c.id AND r.is_active = 1
+      WHERE p.statusActive = ? AND p.dispatchDate IS NULL AND p.poDate >= ?
+        AND p.poGroup IN (${placeholders(groups.length)})
+        AND COALESCE(p.statusPlanning, '') NOT LIKE ? AND COALESCE(p.statusWarehouse, '') NOT LIKE ? AND COALESCE(p.statusLogistics, '') NOT LIKE ?
+        AND COALESCE(p.statusWarehouse, '') NOT IN (${placeholders(wh.length)})
+        AND COALESCE(p.statusLogistics, '') NOT IN (${placeholders(lg.length)})
+      ORDER BY p.poDate, p.uid
+      LIMIT ?`,
+    [OPW_STOCK.MOTHER_TYPE, PO_ACTIVE_STATUS.ACTIVE, since, ...groups, cancelled, cancelled, cancelled, ...wh, ...lg, OPW_OPEN.MAX_ROWS + 1],
+  );
+  const truncated = pos.length > OPW_OPEN.MAX_ROWS;
+  if (truncated) pos.length = OPW_OPEN.MAX_ROWS;
+
+  // 2026-12-09 (user): a PO Uniware already finished (fully dispatched / complete / cancelled, per the PO Uniware sync) is
+  // no work left: left out of the list, the engine and every total, even while PO Overview's own columns still say open
+  const states = await uniwareStates(pos.map((p) => Number(p.uid)));
+  const finished = (uid: number) => { const st = states.get(uid); return uniwareSent(st) || st?.soStatus === OPW_PACKAGES.SO_CANCELLED; };
+  const doneInUniware = pos.filter((p) => finished(Number(p.uid))).length;
+  if (doneInUniware) pos.splice(0, pos.length, ...pos.filter((p) => !finished(Number(p.uid))));
+
+  // line totals (updated qty / value win, as PO Overview shows them), in chunks of uids
+  const lineTotals = new Map<number, { qty: number; value: number; lines: number }>();
+  for (let i = 0; i < pos.length; i += OPW_OPEN.IN_CHUNK) {
+    const ids = pos.slice(i, i + OPW_OPEN.IN_CHUNK).map((p) => Number(p.uid));
+    const rows = await AppDataSource.query<Raw[]>(
+      `SELECT shipmentOrderId id, COUNT(*) n, SUM(COALESCE(updatedQty, qty, 0)) qty, SUM(COALESCE(updatedPoValue, poValue, 0)) value
+         FROM ${TABLES.DETAILS_PURCHASE_ORDERS} WHERE shipmentOrderId IN (${placeholders(ids.length)}) GROUP BY shipmentOrderId`, ids);
+    for (const r of rows) lineTotals.set(Number(r.id), { qty: num(r.qty), value: num(r.value), lines: num(r.n) });
+  }
+
+  // rate city: the location's pincode first, else its city; lane = PO's warehouse x rate city
+  const [pins, cities, lanes] = await Promise.all([
+    AppDataSource.query<Raw[]>(`SELECT pincode, rate_city FROM ${TABLES.OPW_PINCODE_RATE_CITIES} WHERE is_active = 1`),
+    AppDataSource.query<Raw[]>(`SELECT city, rate_city FROM ${TABLES.OPW_CITY_RATE_CITIES} WHERE is_active = 1`),
+    AppDataSource.query<Raw[]>(`SELECT facility_id, rate_city, ${OPW_OPEN.MODES.map((m) => m.col).join(', ')} FROM ${TABLES.OPW_LANES} WHERE is_active = 1`),
+  ]);
+  const pinMap = new Map(pins.map((r) => [txt(r.pincode), txt(r.rate_city)]));
+  const cityMap = new Map(cities.map((r) => [txt(r.city).trim().toLowerCase(), txt(r.rate_city)]));
+  const laneMap = new Map(lanes.map((r) => [`${num(r.facility_id)}\u0001${txt(r.rate_city).toLowerCase()}`, r]));
+  const so = await soLinesByPo();
+
+  const rows: OpenPoRow[] = pos.map((p) => {
+    const poDate = day(p.poDate);
+    const pin = str(p.pin);
+    const city = str(p.city);
+    const rateCity = (pin && pinMap.get(pin)) || (city && cityMap.get(city.toLowerCase())) || null;
+    const lane = rateCity && p.facilityId !== null ? laneMap.get(`${num(p.facilityId)}\u0001${rateCity.toLowerCase()}`) : undefined;
+    const mode = lane ? OPW_OPEN.MODES.find((m) => lane[m.col] !== null && lane[m.col] !== undefined) : undefined;
+    const laneDays = mode && lane ? num(lane[mode.col]) : null;
+    // every mode the lane has, cheapest first (OPW_MODES order: PTL, FTL, Train, Air)
+    const lanes = lane ? OPW_MODES.map((label) => OPW_OPEN.MODES.find((m) => m.label === label)!)
+      .filter((m) => lane[m.col] !== null && lane[m.col] !== undefined).map((m) => ({ mode: m.label, days: num(lane[m.col]) })) : [];
+    const closingTatDays = p.closingTat === null || p.closingTat === undefined ? null : num(p.closingTat);
+    const currentAppointment = day(p.currentAppointmentDate);
+    const firstAppointment = day(p.firstAppointmentDateCOPT);
+    const expiry = cleanExpiry(p.labelsLink);
+    const { deadline, source } = deadlineOf({ currentAppointment, firstAppointment, expiry, poDate, closingTatDays });
+    const warehouse = str(p.facilityCode) ?? str(p.facility);
+    const t = lineTotals.get(Number(p.uid)) ?? { qty: 0, value: 0, lines: 0 };
+    const statusPlanning = str(p.statusPlanning);
+    const statusWarehouse = str(p.statusWarehouse);
+    return {
+      uid: Number(p.uid), poNumber: txt(p.poNumber), poDate, ageDays: poDate ? daysBetween(poDate, today) : null,
+      channel: txt(p.channel), group: txt(p.poGroup), poType: str(p.poType), priority: p.priority === null || p.priority === undefined ? null : num(p.priority),
+      location: str(p.locCode) ?? str(p.location), city, pincode: pin, rateCity,
+      warehouse, isMother: num(p.isMother) === 1, status: statusOf(statusPlanning, statusWarehouse), statusPlanning, statusWarehouse,
+      currentAppointment, firstAppointment, expiry, deadline, deadlineSource: source, closingTatDays,
+      laneMode: mode?.label ?? null, laneDays, criticalDispatch: deadline ? addDays(deadline, -(laneDays ?? 0)) : null,
+      orderedQty: t.qty, orderedValue: Math.round(t.value * 100) / 100, lines: t.lines, saleOrderCode: str(p.orderNo1),
+      uniware: so.map.get(`${txt(p.poNumber)}\u0001${warehouse ?? ''}`) ?? null,
+      pickListNo: str(p.pickListNo), facilityId: p.facilityId === null || p.facilityId === undefined ? null : num(p.facilityId), lanes,
+      minFillPct: p.minFill === null || p.minFill === undefined ? null : num(p.minFill),
+      partialAllowed: p.partialAllowed === null || p.partialAllowed === undefined ? null : num(p.partialAllowed) === 1,
+    };
+  });
+  rows.sort((a, b) => (a.criticalDispatch ?? '9999').localeCompare(b.criticalDispatch ?? '9999') || (a.poDate ?? '').localeCompare(b.poDate ?? '') || a.uid - b.uid);
+
+  const counts = new Map<string, { code: string; isMother: boolean; count: number }>();
+  for (const r of rows) {
+    const k = r.warehouse ?? '';
+    const c = counts.get(k) ?? { code: k, isMother: r.isMother, count: 0 };
+    c.count++;
+    counts.set(k, c);
+  }
+  const warehouses = [...counts.values()].sort((a, b) => Number(b.isMother) - Number(a.isMother) || b.count - a.count || a.code.localeCompare(b.code));
+  return { today, maxAgeDays: OPW_OPEN.MAX_AGE_DAYS, stock: so.loadId ? { loadId: so.loadId, dataDay: so.dataDay } : null, truncated, doneInUniware, warehouses, rows };
+};
