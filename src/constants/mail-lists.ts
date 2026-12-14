@@ -66,7 +66,7 @@ export const MAIL_LISTS: readonly MailListDef[] = [
   {
     key: MAIL_LIST.D2C_AUTO_UNIWARE,
     name: 'D2C automatic Uniware work',
-    description: 'The tool could not make a same-city inward PO by itself, could not put an invoice PDF on an inward PO after many tries, or needs someone to press Connect Uniware on D2C Transfers (the saved Uniware login expired).',
+    description: 'The tool could not make a same-city inward PO by itself, could not put an invoice PDF on an inward PO after many tries, needs someone to press Connect Uniware on D2C Transfers (the saved Uniware login expired; only while invoice PDFs are waiting), or Uniware has two live inward POs for one package (cancel one).',
     area: 'D2C Transfers',
   },
 ];
