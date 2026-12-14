@@ -65,6 +65,28 @@ describe('buildCreateRequest', () => {
     expect(r.request!.kind).toBe('address');
   });
 
+  it('2026-12-14 (MKT-2026-0224): with the address = ONE ITEM PER UNIT (Uniware ignored quantity); B2B keeps one line + quantity', () => {
+    const rows = [row({ 'Customer Code': '', 'Sale Order Item Code': 'DNDMERCH001', 'Item SKU Code': 'DNDMERCH001', Quantity: '3', 'Selling Price': '0.01', 'Channel Product Id': '' }),
+      row({ 'Customer Code': '', 'Sale Order Item Code': 'DNDMERCH003', 'Item SKU Code': 'DNDMERCH003', Quantity: '2', 'Selling Price': '0.01', 'Channel Product Id': '' })];
+    const r = buildCreateRequest(csv(rows), ADDRESS);
+    expect(r.missing).toEqual([]);
+    const items = r.request!.payload.saleOrder.saleOrderItems as Record<string, unknown>[];
+    expect(items.map((i) => [i.code, i.itemSku, i.quantity, i.totalPrice])).toEqual([
+      ['DNDMERCH001', 'DNDMERCH001', 1, 0.01], ['DNDMERCH001-2', 'DNDMERCH001', 1, 0.01], ['DNDMERCH001-3', 'DNDMERCH001', 1, 0.01],
+      ['DNDMERCH003', 'DNDMERCH003', 1, 0.01], ['DNDMERCH003-2', 'DNDMERCH003', 1, 0.01],
+    ]);
+    expect(r.request).toMatchObject({ items: 5, value: 0.05, kind: 'address' });
+    // the same lines as B2B (customer code, no address): one item per line with its quantity
+    const b2b = buildCreateRequest(csv(rows.map((x) => { const c = [...x]; c[UNIWARE_CSV.HEADERS.indexOf('Customer Code')] = 'MKT_X'; return c; })), null);
+    expect((b2b.request!.payload.saleOrder.saleOrderItems as Record<string, unknown>[]).map((i) => [i.code, i.quantity])).toEqual([['DNDMERCH001', 3], ['DNDMERCH003', 2]]);
+  });
+
+  it('2026-12-14: an address order above ADDRESS_MAX_UNITS is not sent (punch by CSV)', () => {
+    const r = buildCreateRequest(csv([row({ 'Customer Code': '', Quantity: '1001' })]), ADDRESS);
+    expect(r.request).toBeUndefined();
+    expect(r.missing.join(' ')).toMatch(/1001 units: more than 1000/);
+  });
+
   it('anything missing: no request, every gap named', () => {
     const r = buildCreateRequest(csv([row({ Quantity: '0' }), row({ 'Facility Code': 'GGN_WAREHOUSE' })]), { ...ADDRESS, city: ' ', state: null, pincode: '4213', phone: '' });
     expect(r.request).toBeUndefined();

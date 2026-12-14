@@ -6,7 +6,7 @@ import { parseCsv } from '../../utils/csv';
  * (the verified copy in S3, the same rows a person would upload). Pure: no database, no network. Anything the API needs
  * and the PO lacks is returned as `missing` (nothing is sent then).
  * 2026-12-02 (user: "everything B2B"; bulk: "the warehouse decides"): two kinds, items as one per CSV line with its
- * quantity + facility (as Ajay's D2C sale orders, proven live on prod):
+ * quantity + facility (as Ajay's D2C sale orders); 2026-12-14: address orders one item per unit (Uniware ignored quantity):
  *   - B2B (address null): customer code + channel, NO address: Uniware takes it from the customer. Channel POs and bulk
  *     orders from a MOTHER warehouse.
  *   - with the address (bulk orders from a CHILD warehouse): the order's delivery address + phone go in the request, the
@@ -100,26 +100,31 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     if (!Number.isFinite(price) || price < 0) missing.push(`line ${i + 1}: selling price "${l['Selling Price']}"`);
     if (!sku || !Number.isInteger(qty) || qty <= 0 || !Number.isFinite(price)) return;
     const itemCode = l['Sale Order Item Code'] || sku;
-    const nth = (codeUses.get(itemCode) ?? 0) + 1;
-    codeUses.set(itemCode, nth);
     // Uniware docs: sellingPrice = "Selling price of single item", totalPrice = "Total final price of single item":
     // BOTH per unit, also with quantity (user 2026-12-03, erp_ins_20261203074: price x qty showed as the unit price).
-    items.push({
-      code: UNIWARE_CREATE.ITEM_CODE(itemCode, nth),
-      itemSku: sku,
-      // the channel's own SKU (Nykaa / Zepto code) as the CSV's "Channel Product Id" (user + Aadya 2026-12-14: channels
-      // must see their SKU on Uniware invoices); NOT in Uniware's create docs (Get Sale Order returns it): proven by a
-      // TEST_FACILITY order first. itemSku stays our SKU (Uniware's item master). Empty = not sent.
-      ...(channelSku ? { channelProductId: channelSku } : {}),
-      quantity: qty,
-      shippingMethodCode: l['Shipping Method'] || UNIWARE_CSV.SHIPPING_METHOD,
-      sellingPrice: price,
-      totalPrice: price,
-      facilityCode: facility,
-    });
+    // address orders: one item per unit (Uniware ignores quantity there, 2026-12-14); B2B: one item per line + quantity
+    const perUnit = !!shipTo;
+    for (let u = 0; u < (perUnit ? qty : 1); u++) {
+      const nth = (codeUses.get(itemCode) ?? 0) + 1;
+      codeUses.set(itemCode, nth);
+      items.push({
+        code: UNIWARE_CREATE.ITEM_CODE(itemCode, nth),
+        itemSku: sku,
+        // the channel's own SKU (Nykaa / Zepto code) as the CSV's "Channel Product Id" (user + Aadya 2026-12-14: channels
+        // must see their SKU on Uniware invoices); NOT in Uniware's create docs (Get Sale Order returns it): proven by a
+        // TEST_FACILITY order first. itemSku stays our SKU (Uniware's item master). Empty = not sent.
+        ...(channelSku ? { channelProductId: channelSku } : {}),
+        quantity: perUnit ? 1 : qty,
+        shippingMethodCode: l['Shipping Method'] || UNIWARE_CSV.SHIPPING_METHOD,
+        sellingPrice: price,
+        totalPrice: price,
+        facilityCode: facility,
+      });
+    }
     value += round2(price * qty);
     units += qty;
   });
+  if (shipTo && units > UNIWARE_CREATE.ADDRESS_MAX_UNITS) missing.push(`${units} units: more than ${UNIWARE_CREATE.ADDRESS_MAX_UNITS} for one order with an address (punch it by CSV)`);
   if (missing.length) return { missing };
 
   const when = poDateTime(first['PO Date']);
