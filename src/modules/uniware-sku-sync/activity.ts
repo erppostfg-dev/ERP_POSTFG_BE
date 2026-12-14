@@ -3,7 +3,7 @@ import { COMMON_SKU_ACTIVITY, TABLES } from '../../constants';
 import type { SyncPlan } from './plan';
 
 /*
- * common_sku_activity (2026-12-14, owner: "see on which date the SKU was auto synced and on which date what changed"):
+ * history_details_skus (2026-12-14, owner: "see on which date the SKU was auto synced and on which date what changed"):
  * one row per event, written in the same transaction as the change. pep_erp on a linked schema; read by the Control
  * Tower's SKU history. Pre-FG's import writes its own events (source prefg_import) into the same table.
  */
@@ -53,7 +53,7 @@ export const writeActivity = async (m: EntityManager, rows: ActivityRow[], at: D
   for (let i = 0; i < rows.length; i += S.CHUNK) {
     const part = rows.slice(i, i + S.CHUNK);
     await m.query(
-      `INSERT INTO ${TABLES.COMMON_SKU_ACTIVITY} (${cols.join(', ')}) VALUES ${part.map(() => `(${cols.map(() => '?').join(', ')})`).join(', ')}`,
+      `INSERT INTO ${TABLES.HISTORY_DETAILS_SKUS} (${cols.join(', ')}) VALUES ${part.map(() => `(${cols.map(() => '?').join(', ')})`).join(', ')}`,
       part.flatMap((r) => [r.code, r.commonSkuId, at, r.source, r.runId, r.target, r.action, r.field ?? null, text(r.old), text(r.new)]),
     );
   }

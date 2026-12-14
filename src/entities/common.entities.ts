@@ -245,9 +245,9 @@ export class CommonSkuUniwareDetail {
   @Column({ name: 'fetched_at', type: 'datetime', precision: 6 }) fetchedAt: Date;
 }
 
-/** common_sku_activity: one row per SKU event, written by the Uniware SKU sync and Pre-FG's import (2026-12-14). */
-@Entity({ name: TABLES.COMMON_SKU_ACTIVITY, synchronize: false })
-export class CommonSkuActivity {
+/** history_details_skus: one row per SKU event, written by the Uniware SKU sync and Pre-FG's import (2026-12-14). */
+@Entity({ name: TABLES.HISTORY_DETAILS_SKUS, synchronize: false })
+export class HistoryDetailsSku {
   @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' }) id: string;
   @Column({ name: 'sku_code', type: 'varchar', length: 100 }) skuCode: string;
   @Column({ name: 'common_sku_id', type: 'bigint', nullable: true }) commonSkuId: string | null;
