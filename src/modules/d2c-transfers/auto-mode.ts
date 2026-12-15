@@ -37,3 +37,7 @@ export const liveModeOf = (f: LiveFacts): LiveMode => {
 export const currentLiveMode = (flagName: string, liveFlag: boolean, dryRunAsked = false): LiveMode => liveModeOf({
   flagName, liveFlag, dbName: env.db.name, laptopMode: env.laptopMode, allFacilities: env.d2c.allFacilities, testOnly: env.d2c.testOnly, dryRunAsked,
 });
+
+/** Is this receiving facility allowed ('*' = all)? The automatic inward PO and the supplier lists step (vendor-items.ts). */
+export const facilityAllowed = (code: string | null, allowed: string[]): boolean =>
+  !!code && (allowed.includes('*') || allowed.some((a) => a.toLowerCase() === code.toLowerCase()));
