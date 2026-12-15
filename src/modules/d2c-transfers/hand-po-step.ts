@@ -1,5 +1,7 @@
 import { AppDataSource } from '../../config/data-source';
-import { D2C_HAND_PO, D2C_PACKAGE_STATUS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_STAGE, D2C_SYNC, TABLES } from '../../constants';
+import {
+  D2C_HAND_PO, D2C_PACKAGE_STATUS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_STAGE, D2C_SYNC, pepimsDispatchedSql, pepimsReadyInvoiceSql, TABLES,
+} from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { log } from '../../utils/logger';
 import { sleep } from '../intransit/sources/http';
@@ -42,7 +44,7 @@ export const waitingTransfers = async (o: { ids?: string[]; scope: { sql: string
   const ids = o.ids?.length ? o.ids : null;
   const rows = await AppDataSource.query<Row[]>(
     `SELECT p.uid, p.poNumber, p.orderNo1, rf.code receiving, i.id, i.invoice_display_code, i.invoice_code, i.package_status, i.inward_po_state, i.inward_po_code,
-            (i.dispatched_at IS NOT NULL OR (${cityEq} AND i.package_status IN (?))) ready
+            (i.dispatched_at IS NOT NULL OR (${pepimsDispatchedSql('p')} AND ${pepimsReadyInvoiceSql('i')}) OR (${cityEq} AND i.package_status IN (?))) ready
        FROM ${TABLES.PO_INVOICES} i JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = i.po_uid
        LEFT JOIN ${TABLES.DETAILS_CHANNELS} d ON d.id = p.locationId
        LEFT JOIN ${TABLES.MASTER_FACILITIES} rf ON rf.id = d.transfer_facility_id
