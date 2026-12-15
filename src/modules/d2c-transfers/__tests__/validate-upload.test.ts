@@ -194,3 +194,12 @@ describe('upload: To a warehouse of its own channel (2026-12-15)', () => {
     expect(errorsOf([row({ location: 'Kolkata_MH' })], m).join(' ')).toContain('is a location of several channels (KOL_WAREHOUSE, KOL_2)');
   });
 });
+
+describe('checks before the inward PO (2026-12-15)', () => {
+  it('a warehouse with no city warns at upload: the inward PO would be blocked', () => {
+    const base = masters();
+    const m = masters({ facilities: base.facilities.map((f) => ({ ...f, city: f.code === 'mCaff_Kolkata3' ? null : 'Kolkata' })) });
+    expect(warningsOf([row()], m)).toContain('Warehouse mCaff_Kolkata3 has no city (Masters > Warehouses): the inward PO is blocked until it is filled');
+    expect(errorsOf([row()], m)).toEqual([]);
+  });
+});
