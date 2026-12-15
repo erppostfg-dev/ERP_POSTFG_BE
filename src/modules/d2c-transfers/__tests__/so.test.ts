@@ -85,7 +85,7 @@ describe('reserve checks (plan 5.4)', () => {
     expect(reserveBlock({ ...ok, route: null })).toMatch(/no route/);
     expect(reserveBlock({ ...ok, route: { id: 1, uniwareChannelCode: null, customerCode: 'C' } })).toMatch(/Uniware channel/);
     expect(reserveBlock({ ...ok, route: { id: 1, uniwareChannelCode: 'C', customerCode: null } })).toMatch(/customer/);
-    expect(reserveBlock({ ...ok, lines: [{ skuCode: 'A', qty: 2, mrp: null }, { skuCode: 'B', qty: 0, mrp: null }] })).toBe('no MRP for A (the SO price is 15% of MRP)');
+    expect(reserveBlock({ ...ok, lines: [{ skuCode: 'A', qty: 2, mrp: null }, { skuCode: 'B', qty: 0, mrp: null }] })).toBe('no MRP for A (the SO price is 15% of MRP, or the MRP itself below 1)');
     expect(reserveBlock({ ...ok, lines: [{ skuCode: 'A', qty: 0, mrp: 5 }] })).toMatch(/no line/);
   });
   it('line MRP = gmv / qty, frozen at save', () => {
@@ -253,6 +253,10 @@ describe('create payload', () => {
       },
     });
     expect(d2cSoUnitPrice(199)).toBe(29.85);
+    // below MRP 1 the MRP itself (2026-12-15), from 1 on 15% again
+    expect(d2cSoUnitPrice(0.01)).toBe(0.01);
+    expect(d2cSoUnitPrice(0.5)).toBe(0.5);
+    expect(d2cSoUnitPrice(1)).toBe(0.15);
   });
   it('logs: trimmed, no token / password', () => {
     expect(trim({ a: 'x'.repeat(50) }, 20)).toHaveLength(20);

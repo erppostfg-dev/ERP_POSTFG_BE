@@ -1,8 +1,8 @@
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
-  BRAND_NAMES, D2C_DEFAULT_PRIORITY, D2C_LIMITS, D2C_PRICE, D2C_PRIORITIES, D2C_SEPARATE_GROUP, D2C_SEPARATE_NO, D2C_SEPARATE_YES,
-  D2C_UNDISPATCHED_STAGES, D2C_UPLOAD_LABEL, NO_BRAND, round2, TABLES,
+  BRAND_NAMES, D2C_DEFAULT_PRIORITY, D2C_LIMITS, D2C_PRIORITIES, D2C_SEPARATE_GROUP, D2C_SEPARATE_NO, D2C_SEPARATE_YES,
+  D2C_UNDISPATCHED_STAGES, D2C_UPLOAD_LABEL, d2cSoMrpShare, NO_BRAND, round2, TABLES,
 } from '../../constants';
 import { addDays, parseDay, parseUploadDay } from './reference';
 import { D2cSettings } from './settings';
@@ -24,7 +24,8 @@ import { isTestFacility } from './test-mode';
  *     blocked until filled); SKU name differs (master name used); same SKU twice in a transfer (merged, qty summed);
  *     same lane + SKU in another transfer not dispatched yet.
  *   Defaults: priority P2, type Regular, expiry = PO date + settings.defaultExpiryDays.
- * Prices (user, 2026-11-03): GMV = MRP x qty; PO value = 15% of MRP x qty (MRP = master_skus.mrp, else intransit_mrp).
+ * Prices (user, 2026-11-03): GMV = MRP x qty; PO value = 15% of MRP x qty (MRP = master_skus.mrp, else intransit_mrp);
+ * an MRP below 1 counts in full: PO value = MRP x qty (2026-12-15).
  * Upload mode (validateRows(rows, m, { upload: true }), user 2026-12-10; the form and the Open Sale mail never set it):
  *   - one order = same To + From + Date + Priority + Remark (+ channel, route, type, expiry), Separate No / 0 / blank;
  *     a different value makes a different order (no error); each Separate Yes / 1 SKU is its own order (the same SKU
@@ -149,7 +150,7 @@ const brandOf = (b: string | null): string | null => {
 };
 
 /** GMV and PO value of a line (user, 2026-11-03). */
-export const pricesOf = (mrp: number, qty: number) => ({ gmv: round2(mrp * qty), poValue: round2(mrp * D2C_PRICE.SO_MRP_SHARE * qty) });
+export const pricesOf = (mrp: number, qty: number) => ({ gmv: round2(mrp * qty), poValue: round2(mrp * d2cSoMrpShare(mrp) * qty) });
 
 /** The MRP a transfer uses: master_skus.mrp, else intransit_mrp; null when neither is above 0. */
 export const mrpOf = (mrp: number | null, intransitMrp: number | null): number | null => {
