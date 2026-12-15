@@ -2,7 +2,7 @@ import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
   BRAND_NAMES, D2C_DEFAULT_PRIORITY, D2C_LIMITS, D2C_PRIORITIES, D2C_SEPARATE_GROUP, D2C_SEPARATE_NO, D2C_SEPARATE_YES,
-  D2C_UNDISPATCHED_STAGES, D2C_UPLOAD_LABEL, d2cSoMrpShare, NO_BRAND, round2, TABLES,
+  D2C_UNDISPATCHED_STAGES, D2C_UPLOAD_CHANNEL, D2C_UPLOAD_LABEL, d2cSoMrpShare, NO_BRAND, round2, TABLES,
 } from '../../constants';
 import { addDays, parseDay, parseUploadDay } from './reference';
 import { D2cSettings } from './settings';
@@ -248,6 +248,38 @@ const resolveLocation = (
   return found[0];
 };
 
+/** The locations of `channel` the To text names: by location name, else by the receiving facility's code / alias. */
+const locationsNamed = (text: string, channel: string, m: D2cMasters): LocationM[] => {
+  const ofChannel = m.locations.filter((l) => lower(l.channel) === lower(channel));
+  const byName = ofChannel.filter((l) => lower(l.code) === lower(text));
+  if (byName.length) return byName;
+  const f = findFacility(m.facilities, text).facility;
+  return f ? ofChannel.filter((l) => l.facilityId === f.id) : [];
+};
+
+/**
+ * Upload (2026-12-15): the CSV has no Channel column, every row is D2C_UPLOAD_CHANNEL. When To is not one of its
+ * locations, the other transfer channel that has it is used (the warehouse channels KOL_WAREHOUSE, MUM_WAREHOUSE2,
+ * GGN_WAREHOUSE carry the warehouse-to-warehouse locations). Matches in 2+ channels are narrowed to an active route from
+ * the sender; still 2+ = null with a message naming them; none = null (the usual "not a transfer location" error).
+ */
+const uploadChannelFor = (r: RawRow, sender: FacilityM | null, m: D2cMasters): { channel: string | null; error: string | null } => {
+  const text = r.location.trim();
+  if (!text || locationsNamed(text, D2C_UPLOAD_CHANNEL, m).length) return { channel: null, error: null };
+  const routed = (l: LocationM) => l.isActive && !!sender && m.routes.some((x) => x.senderId === sender.id && x.locationId === l.id && x.isActive);
+  // a channel written twice in the settings counts once
+  const others = [...new Map(m.settings.channels.map((c) => [lower(c), c] as const)).values()].filter((c) => lower(c) !== lower(D2C_UPLOAD_CHANNEL));
+  let hits = others
+    .map((c) => ({ channel: c, locations: locationsNamed(text, c, m) })).filter((h) => h.locations.length);
+  if (hits.length > 1) {
+    const withRoute = hits.filter((h) => h.locations.some(routed));
+    if (withRoute.length) hits = withRoute;
+  }
+  if (hits.length === 1) return { channel: hits[0].channel, error: null };
+  if (hits.length > 1) return { channel: null, error: `To ${text} is a location of several channels (${hits.map((h) => h.channel).join(', ')}): use the location name` };
+  return { channel: null, error: null };
+};
+
 const daysApart = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
 
 const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions = {}): Resolved => {
@@ -285,6 +317,16 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
   if (res.sender) {
     if (!res.sender.isActive) err('sender', `Dispatch facility ${res.sender.code} is inactive`);
     else if (!res.sender.allowTransfer) err('sender', `Dispatch facility ${res.sender.code} is not allowed for internal transfers (Masters > Warehouses)`);
+  }
+
+  // upload: To not a McaffeineB2C location -> the warehouse channel that has it (2026-12-15)
+  if (o.upload && res.channel && lower(res.channel) === lower(D2C_UPLOAD_CHANNEL)) {
+    const other = uploadChannelFor(r, res.sender, m);
+    if (other.channel) res.channel = other.channel;
+    else if (other.error) {
+      err('location', other.error);
+      res.channel = null;
+    }
   }
 
   // receiving location + route
