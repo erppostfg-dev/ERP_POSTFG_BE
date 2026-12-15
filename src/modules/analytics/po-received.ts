@@ -56,7 +56,7 @@ export interface PoReceivedAnswer {
 const MS = `(SELECT pep_code, MAX(product_name) AS name, MAX(NULLIF(NULLIF(TRIM(brand_name), ''), '0')) AS brand,
   MAX(COALESCE(is_active, 1)) AS active FROM ${TABLES.MASTER_SKUS} GROUP BY pep_code)`;
 export const BRAND_SQL = `COALESCE(NULLIF(TRIM(d.brandName), ''), ms.brand)`;
-export const STATUS_SQL = `(CASE WHEN ms.pep_code IS NULL THEN '${SKU_STATUS.NOT_IN_MASTER}' WHEN ms.active = 1 THEN '${SKU_STATUS.CONTINUED}' ELSE '${SKU_STATUS.DISCONTINUED}' END)`;
+const STATUS_SQL = `(CASE WHEN ms.pep_code IS NULL THEN '${SKU_STATUS.NOT_IN_MASTER}' WHEN ms.active = 1 THEN '${SKU_STATUS.CONTINUED}' ELSE '${SKU_STATUS.DISCONTINUED}' END)`;
 export const MEASURES_SQL = `COUNT(DISTINCT po.uid) AS pos, COALESCE(SUM(d.qty), 0) AS qty, COALESCE(SUM(d.poValue), 0) AS poValue, COALESCE(SUM(d.gmv), 0) AS gmv`;
 
 type Raw = Record<string, unknown>;

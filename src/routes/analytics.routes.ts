@@ -54,7 +54,7 @@ type Problem = { field: string; code: string; message: string };
 
 const istToday = (): string => new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
 
-export const parsePoReceived = (req: Request, today = istToday()): PoReceivedFilters => {
+const parsePoReceived = (req: Request, today = istToday()): PoReceivedFilters => {
   const problems: Problem[] = [];
   const add = (field: string, code: keyof typeof ERROR_CODES, ...args: (string | number)[]) =>
     problems.push({ field, code, message: errorMessage(ERROR_CODES[code], ...(args as [string])) });
