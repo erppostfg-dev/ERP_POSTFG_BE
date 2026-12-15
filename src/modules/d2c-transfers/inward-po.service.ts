@@ -4,7 +4,7 @@ import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
-  D2C_INWARD_PO, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STAGE, D2C_VARIANCE_REASON, d2cInwardPoCode, ERROR_CODES, SHIPMENT_LOG_ACTION,
+  D2C_INWARD_PO, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STAGE, D2C_VARIANCE_REASON, d2cInwardPoCode, ERROR_CODES, isPepimsDispatched, SHIPMENT_LOG_ACTION,
   SHIPMENT_LOG_SOURCE, TABLES,
 } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
@@ -128,6 +128,8 @@ export interface InwardReserveFacts {
   senderCity: string | null;
   receivingCity: string | null;
   route: { vendorCode?: string | null } | null;
+  /** The transfer's PEPIMS warehouse status (dispatched there counts too, 2026-12-15). */
+  pepimsStatus?: string | null;
   invoice: Pick<PoInvoice, 'dispatchedAt' | 'packageStatus' | 'inwardPoState' | 'inwardPoCode' | 'skuQty' | 'invoiceDisplayCode' | 'invoiceCode'>;
   /** The transfer's other invoices (re-pick check, 2026-12-09). */
   others?: Pick<PoInvoice, 'shippingPackageCode' | 'packageStatus' | 'inwardPoState' | 'inwardPoCode'>[];
@@ -136,6 +138,13 @@ export interface InwardReserveFacts {
 /** Picklist made (or further) on a same-city lane: the inward PO may be made before dispatch (user, 2026-12-09). */
 export const picklistReady = (f: Pick<InwardReserveFacts, 'senderCity' | 'receivingCity'> & { invoice: Pick<PoInvoice, 'packageStatus'> }): boolean =>
   isSameCity(f.senderCity, f.receivingCity) && D2C_PACKAGE_STATUS.PICKLIST.includes((f.invoice.packageStatus ?? '').toUpperCase());
+
+/**
+ * Dispatched in PEPIMS (user, 2026-12-15: dispatched anywhere goes to Create inward PO): the transfer's warehouse status
+ * says it left, and this package is invoiced and not cancelled (Uniware may still say READY_TO_SHIP).
+ */
+export const pepimsReady = (f: Pick<InwardReserveFacts, 'pepimsStatus'> & { invoice: Pick<PoInvoice, 'packageStatus' | 'invoiceCode' | 'invoiceDisplayCode'> }): boolean =>
+  isPepimsDispatched(f.pepimsStatus) && f.invoice.packageStatus !== D2C_PACKAGE_STATUS.CANCELLED && !!(f.invoice.invoiceCode || f.invoice.invoiceDisplayCode);
 
 /**
  * A cancelled package of the transfer that still has an inward PO (made, or being made): Uniware re-picked the goods
@@ -157,8 +166,8 @@ export const inwardReserveBlock = (f: InwardReserveFacts): string | null => {
   if (f.soState !== R.CREATED || !f.soCode) return 'its transfer has no sale order in Uniware';
   if (isSoCancelled(f.soUniwareStatus)) return SO_CANCELLED_BLOCK;
   if (i.packageStatus === D2C_PACKAGE_STATUS.CANCELLED) return 'the invoice is not dispatched';
-  // same city: from the picklist on (2026-12-09); else only once dispatched
-  if (!i.dispatchedAt && !picklistReady(f)) return isSameCity(f.senderCity, f.receivingCity) ? 'no picklist yet in Uniware' : 'the invoice is not dispatched';
+  // same city: from the picklist on (2026-12-09); else once dispatched in Uniware or in PEPIMS (2026-12-15)
+  if (!i.dispatchedAt && !pepimsReady(f) && !picklistReady(f)) return isSameCity(f.senderCity, f.receivingCity) ? 'no picklist yet in Uniware' : 'the invoice is not dispatched';
   if (i.inwardPoState === R.CREATED) return `it already has inward PO ${i.inwardPoCode ?? ''}`.trim();
   if (i.inwardPoState === R.REQUESTED || i.inwardPoState === R.UNKNOWN) {
     return `its inward PO request ${i.inwardPoCode ?? ''} is ${i.inwardPoState}: wait until it is resolved (the sync checks it)`;
@@ -438,7 +447,10 @@ const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: 
     }
     const [senderCity, receivingCity] = [await cityOf(m, po.facility), await cityOf(m, receiving)];
     const others = all.filter((x) => String(x.id) !== String(invoiceId));
-    const facts: InwardReserveFacts = { soState: po.soState, soCode: po.orderNo1, soUniwareStatus: po.uniwareStatus, reference: po.poNumber, sender: po.facility, receiving, senderCity, receivingCity, route, invoice: inv, others };
+    const facts: InwardReserveFacts = {
+      soState: po.soState, soCode: po.orderNo1, soUniwareStatus: po.uniwareStatus, reference: po.poNumber, sender: po.facility, receiving, senderCity, receivingCity, route,
+      pepimsStatus: po.statusWarehouse, invoice: inv, others,
+    };
     const block = inwardReserveBlock(facts);
     if (block) throw appError(ERROR_CODES.D2C_NOT_EDITABLE, `${po.transferCode as string} invoice ${no}`, block);
     // the PO is created at the receiving facility: the gate checks it (and, when not open, the sender too)
