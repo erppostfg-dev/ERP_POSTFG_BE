@@ -158,6 +158,7 @@ export const PAGE = {
   AMAZON_INBOUND: '/operations/amazon-inbound',
   D2C_TRANSFERS: '/operations/d2c-transfers',
   PO_WORKING: '/operations/po-working',
+  OPS_ANALYTICS: '/operations/analytics',
   PLANNING: '/planning',
   INVENTORY: '/planning/inventory',
   INTRANSIT_STOCK: '/planning/intransit-stock',

@@ -60,9 +60,13 @@ export const D2C_VARIANCE_REASON = { SHORT_RECEIVED: 'short_received', DAMAGED: 
 
 /**
  * Prices sent to Uniware (user, 2026-11-03: today's practice, COGS is not used): SO price = 15% of MRP (tax included),
- * inward PO unit price = 1. GMV = MRP x qty, PO value = SO price x qty.
+ * inward PO unit price = 1. GMV = MRP x qty, PO value = SO price x qty. An MRP below 1 (user, 2026-12-15: gift kits at
+ * MRP 0.01 went out at price 0) is the SO price as it is, not 15% of it.
  */
-export const D2C_PRICE = { SO_MRP_SHARE: 0.15, INWARD_PO_UNIT_PRICE: 1 } as const;
+export const D2C_PRICE = { SO_MRP_SHARE: 0.15, INWARD_PO_UNIT_PRICE: 1, FULL_MRP_BELOW: 1 } as const;
+
+/** The share of MRP the SO price is: all of it below MRP 1, else 15% (2026-12-15). */
+export const d2cSoMrpShare = (mrp: number): number => (mrp < D2C_PRICE.FULL_MRP_BELOW ? 1 : D2C_PRICE.SO_MRP_SHARE);
 
 /** app_state rows of the feature (seeded by migration D2cTransfers1793800000000). */
 export const D2C_STATE_KEY = {
@@ -611,8 +615,8 @@ export const pepimsDispatchedSql = (pAlias: string): string =>
 export const pepimsReadyInvoiceSql = (iAlias: string): string =>
   `(COALESCE(${iAlias}.package_status, '') <> '${D2C_PACKAGE_STATUS.CANCELLED}' AND (${iAlias}.invoice_code IS NOT NULL OR ${iAlias}.invoice_display_code IS NOT NULL))`;
 
-/** The SO line price (user, 2026-11-03): 15% of the line's MRP (tax included), rounded to paise. */
-export const d2cSoUnitPrice = (mrp: number): number => Math.round(mrp * D2C_PRICE.SO_MRP_SHARE * 100) / 100;
+/** The SO line price (user, 2026-11-03): 15% of the line's MRP (tax included), rounded to paise; an MRP below 1 as it is (2026-12-15). */
+export const d2cSoUnitPrice = (mrp: number): number => Math.round(mrp * d2cSoMrpShare(mrp) * 100) / 100;
 
 /**
  * Invoice PDF onto the inward PO in Uniware (user, 2026-12-09; plan open-sale-r2-plan-v2 s.5): the documents of a PO
