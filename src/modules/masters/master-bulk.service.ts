@@ -1,11 +1,11 @@
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
-import { ERROR_CODES, FK_ONLY_CHANNEL_IDS, MASTER_ADD, MASTER_BULK, MASTER_LOG_TYPE, MasterBulkColumn, MasterBulkMode, MasterLogType, TABLES } from '../../constants';
+import { COMMON_FIELD_OWNER, ERROR_CODES, FK_ONLY_CHANNEL_IDS, MASTER_ADD, MASTER_BULK, MASTER_LOG_TYPE, MasterBulkColumn, MasterBulkMode, MasterLogType, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { appError, AppError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { forgetPoIssues } from '../po-issues/po-issues.cache';
-import { Actor, addChannelIn, addChannelLocationIn, addChannelSkuIn, addPepSkuIn, recheckChannel } from './master-add.service';
+import { Actor, addChannelIn, addChannelLocationIn, addChannelSkuIn, recheckChannel } from './master-add.service';
 import { afterEdit, editRowIn, readFormRows, setActiveIn } from './master-edit.service';
 import { forgetMasters } from './masters.cache';
 
@@ -20,8 +20,11 @@ import { forgetMasters } from './masters.cache';
  *   - POST apply: the same, committed, ALL OR NOTHING (a file with any error row is refused).
  * Approvals stay as today: a new channel SKU / a margin or rate change is a margin request (Approvals page; the approver
  * approves them together with "Approve selected"); other fields are saved at once. History: every row, remark
- * "Bulk upload <file>" (+ the row's own remark). Masters: Channel SKUs, PEP SKUs, Channels, Channel locations (Add +
- * Update) and Warehouses (Update only: no Add form); Transfer Routes keep their own upload.
+ * "Bulk upload <file>" (+ the row's own remark). Masters: Channel SKUs, Channels, Channel locations (Add + Update), PEP
+ * SKUs and Warehouses (Update only); Transfer Routes keep their own upload.
+ * Release B (owner, 2026-12-07): PEP SKUs have no Add (they come from Uniware via the nightly Uniware sync); the columns
+ * Uniware owns (name, brand, MRP, GST, EAN, HSN) are read-only and a PEP SKU has no Active column (Enabled is Uniware's);
+ * a warehouse's entity, state and GSTINs are read-only (Pre-FG owns them).
  */
 
 type Row = Record<string, unknown>;
@@ -94,6 +97,9 @@ const ID_COL: MasterBulkColumn = { key: 'id', label: 'Row ID', type: 'int', requ
 const ACTIVE_COL: MasterBulkColumn = { key: 'active', label: 'Active', type: 'yesno', required: false, help: 'Yes / No (No = switched off, never deleted). Empty = keep.', example: 'Yes' };
 const REMARK_COL: MasterBulkColumn = { key: 'remark', label: 'Remark', type: 'text', max: MASTER_ADD.REMARK_MAX, required: false, help: 'Optional: why (kept in the row\'s History).', example: 'New listing' };
 const ro = (key: string, label: string, example: string): MasterBulkColumn => ({ key, label, type: 'text', required: false, readOnly: true, help: 'For your reference only (cannot be changed here: switch the row off and add a new one).', example });
+/** A column another system owns (Release B): shown for reference, a different value is a row problem. */
+const owned = (key: string, label: string, example: string, owner: string): MasterBulkColumn =>
+  ({ key, label, type: 'text', required: false, readOnly: true, help: `For your reference only: it comes from ${owner} and cannot be changed here.`, example });
 /** The Add columns as Update columns: optional, "Empty = keep". */
 const optional = (cols: MasterBulkColumn[]): MasterBulkColumn[] => cols.map((c) => ({ ...c, required: false, help: `${c.help} Empty = keep.` }));
 const yes = (v: unknown) => str(v).toLowerCase() === 'yes';
@@ -123,31 +129,19 @@ const CHANNEL_SKU_UPDATE: MasterBulkColumn[] = [
   ACTIVE_COL, REMARK_COL,
 ];
 
-// PEP SKUs
-const PEP_FIELDS: MasterBulkColumn[] = [
-  { key: 'productName', label: 'Product name', type: 'text', max: T_MAX, required: true, help: 'Product name.', example: 'Coffee Body Scrub 100g' },
-  { key: 'brand', label: 'Brand', type: 'text', max: T_MAX, required: true, help: 'Brand.', example: 'mCaffeine' },
-  { key: 'productType', label: 'Product type', type: 'text', max: T_MAX, required: true, help: 'Product type, spelled as on the PEP SKUs page.', example: 'Single' },
-  { key: 'mrp', label: 'MRP', type: 'decimal', min: 0.01, required: true, help: 'Rupees, up to 2 decimals.', example: '499' },
-  { key: 'gstTaxType', label: 'GST %', type: 'list', list: 'gstRates', required: true, help: 'GST rate (from the list).', example: '18' },
-  { key: 'eanCode', label: 'EAN code', type: 'text', pattern: MASTER_ADD.EAN.rule, required: true, help: `EAN: ${MASTER_ADD.EAN.rule}.`, example: '8906129570016' },
-  { key: 'hsnCode', label: 'HSN code', type: 'text', pattern: MASTER_ADD.HSN.rule, required: true, help: `HSN: ${MASTER_ADD.HSN.rule}.`, example: '33049990' },
-  { key: 'lengthMm', label: 'Length (mm)', type: 'decimal', min: 0.01, required: true, help: 'Millimetres, above 0.', example: '60' },
-  { key: 'widthMm', label: 'Width (mm)', type: 'decimal', min: 0.01, required: true, help: 'Millimetres, above 0.', example: '60' },
-  { key: 'heightMm', label: 'Height (mm)', type: 'decimal', min: 0.01, required: true, help: 'Millimetres, above 0.', example: '120' },
-  { key: 'weightG', label: 'Weight (g)', type: 'decimal', min: 0.01, required: true, help: 'Grams, above 0.', example: '110' },
-  { key: 'shelfLife', label: 'Shelf life (days)', type: 'int', min: 1, max: 3650, required: true, help: 'Whole days, 1-3650.', example: '730' },
-];
-const PEP_ADD: MasterBulkColumn[] = [
-  { key: 'pepCode', label: 'PEP code', type: 'text', max: T_MAX, required: true, help: 'Our SKU code. Must not exist yet.', example: 'MCaf999' },
-  ...PEP_FIELDS,
-  { ...ACTIVE_COL, required: true, help: 'Yes / No: active from the start?' },
-  REMARK_COL,
-];
+// PEP SKUs (Update only since Release B: new SKUs come from Uniware)
+const UNIWARE = COMMON_FIELD_OWNER.UNIWARE;
 const PEP_UPDATE: MasterBulkColumn[] = [
-  ID_COL, ro('pepCode', 'PEP code', 'MCaf383_WB'), ...optional(PEP_FIELDS),
+  ID_COL, ro('pepCode', 'PEP code', 'MCaf383_WB'),
+  owned('productName', 'Product name', 'Coffee Body Scrub 100g', UNIWARE), owned('brand', 'Brand', 'mCaffeine', UNIWARE),
+  { key: 'productType', label: 'Product type', type: 'text', max: T_MAX, required: false, help: 'Product type, spelled as on the PEP SKUs page. Empty = keep.', example: 'Single' },
+  owned('mrp', 'MRP', '499', UNIWARE), owned('gstTaxType', 'GST %', '18', UNIWARE), owned('eanCode', 'EAN code', '8906129570016', UNIWARE),
+  owned('hsnCode', 'HSN code', '33049990', UNIWARE),
+  // 2026-12-09 (owner): Uniware also owns the item details; the nightly sync copies them
+  owned('lengthMm', 'Length (mm)', '60', UNIWARE), owned('widthMm', 'Width (mm)', '60', UNIWARE), owned('heightMm', 'Height (mm)', '120', UNIWARE),
+  owned('weightG', 'Weight (g)', '110', UNIWARE), owned('shelfLife', 'Shelf life (days)', '730', UNIWARE),
   { key: 'bulkOrderable', label: 'Bulk orders', type: 'yesno', required: false, help: 'Yes / No: shown in the Bulk Orders portal. Empty = keep.', example: 'No' },
-  ACTIVE_COL, REMARK_COL,
+  REMARK_COL,
 ];
 
 // Channels
@@ -200,12 +194,11 @@ const LOCATION_UPDATE: MasterBulkColumn[] = [
 const FACILITY_UPDATE: MasterBulkColumn[] = [
   ID_COL, ro('code', 'Warehouse code', 'MUM_WAREHOUSE2'),
   { key: 'name', label: 'Name', type: 'text', max: T_MAX, required: false, help: 'Empty = keep.', example: 'Mumbai Warehouse 2' },
-  { key: 'entity', label: 'Entity', type: 'text', max: T_MAX, required: false, help: 'Empty = keep.', example: 'PEP Technologies' },
+  owned('entity', 'Entity', 'PEP Technologies', COMMON_FIELD_OWNER.PREFG),
   { key: 'pickupLocation', label: 'Pickup location', type: 'text', max: T_MAX, required: false, help: 'Empty = keep.', example: 'Bhiwandi' },
-  { key: 'state', label: 'State', type: 'text', max: T_MAX, required: false, help: 'Empty = keep.', example: 'Maharashtra' },
+  owned('state', 'State', 'Maharashtra', COMMON_FIELD_OWNER.PREFG),
   { key: 'facilityType', label: 'Warehouse type', type: 'text', max: T_MAX, required: false, help: 'Empty = keep.', example: 'Warehouse' },
-  { key: 'billToGstin', label: 'Bill-to GSTIN', type: 'text', pattern: MASTER_ADD.GSTIN.rule, required: false, help: `GSTIN: ${MASTER_ADD.GSTIN.rule}. Empty = keep.`, example: '27AAACI1234A1Z5' },
-  { key: 'shipToGstin', label: 'Ship-to GSTIN', type: 'text', pattern: MASTER_ADD.GSTIN.rule, required: false, help: `GSTIN: ${MASTER_ADD.GSTIN.rule}. Empty = keep.`, example: '27AAACI1234A1Z5' },
+  owned('billToGstin', 'Bill-to GSTIN', '27AAACI1234A1Z5', COMMON_FIELD_OWNER.PREFG), owned('shipToGstin', 'Ship-to GSTIN', '27AAACI1234A1Z5', COMMON_FIELD_OWNER.PREFG),
   { key: 'remarks', label: 'Notes', type: 'text', max: MASTER_ADD.REMARK_MAX, required: false, help: 'The warehouse\'s own notes. Empty = keep.', example: 'Main warehouse' },
   ACTIVE_COL, REMARK_COL,
 ];
@@ -256,15 +249,9 @@ const SPECS: Partial<Record<string, BulkSpec>> = {
       },
     },
   },
+  // Update only (Release B): a PEP SKU is created in Uniware and added by the nightly Uniware sync
   [MASTER_LOG_TYPE.PEP_SKU]: {
     label: 'PEP SKUs', update: PEP_UPDATE, keys: { pepCode: 'pep_code' }, keyOf: (r) => str(r.pepCode),
-    add: {
-      columns: PEP_ADD, keyOf: (r) => str(r.pepCode),
-      run: async (m, row, ctx) => {
-        const r = await addPepSkuIn(m, { ...bodyOf(row, PEP_ADD, ctx), isActive: str(row.active) ? yes(row.active) : undefined }, ctx.by);
-        return { key: str(r.pepCode), needsApproval: false, filled: [], recheck: null };
-      },
-    },
   },
   [MASTER_LOG_TYPE.CHANNEL]: {
     label: 'Channels', update: CHANNEL_UPDATE, keys: { displayName: 'display_name', slug: 'slug' }, keyOf: (r) => str(r.displayName),
@@ -307,7 +294,7 @@ const specOf = (type: unknown): { type: string; spec: BulkSpec } => {
 
 const modeOf = (v: unknown, spec: BulkSpec): MasterBulkMode => {
   if ((v === 'add' && spec.add) || v === 'update') return v;
-  const allowed = spec.add ? 'add or update' : 'update (this master has no Add)';
+  const allowed = spec.add ? 'add or update' : 'update (this master has no Add here)';
   throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'mode', code: ERROR_CODES.FIELD_NOT_ONE_OF, message: `mode: ${allowed}` }]);
 };
 

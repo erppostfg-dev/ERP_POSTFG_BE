@@ -180,12 +180,12 @@ const withRollingWindow = (payload: UniwareExport['payload'], days: number | nul
   return copy;
 };
 
-/** Uniware requires 'frequency'; each run asks for a single, unscheduled export. */
-const createJob = async (api: UniwareApi, payload: UniwareExport['payload'], facility: string): Promise<string> =>
+/** Uniware requires 'frequency'; each run asks for a single, unscheduled export. Also used by the Uniware SKU sync (2026-12-02). */
+export const createJob = async (api: UniwareApi, payload: UniwareExport['payload'], facility: string): Promise<string> =>
   (await api.post<{ jobCode: string }>(CREATE_PATH, { frequency: 'ONETIME', ...payload }, facility)).jobCode;
 
 /** Poll until the export is ready; returns its download path. */
-const waitForJob = async (api: UniwareApi, jobCode: string, facility: string): Promise<string> => {
+export const waitForJob = async (api: UniwareApi, jobCode: string, facility: string): Promise<string> => {
   const deadline = Date.now() + JOB_TIMEOUT_MS;
   await sleep(FIRST_POLL_MS);
   for (;;) {
@@ -306,17 +306,23 @@ export interface UniwareItem extends UniwareItemType {
   shelfLife: number | null;
 }
 
-/** The full item of `sku`, or null when Uniware does not know the SKU. Other errors (login, network) are thrown. */
-export const getItem = async (api: UniwareApi, sku: string): Promise<UniwareItem | null> => {
-  type Dto = Record<string, unknown> & { componentItemTypes?: { itemTypeDTO?: { skuCode?: string }; quantity?: number }[] };
-  let body: { itemTypeDTO?: Dto };
+export type UniwareItemDto = Record<string, unknown> & { componentItemTypes?: { itemTypeDTO?: { skuCode?: string }; quantity?: number }[] };
+
+/** Uniware's raw itemTypeDTO of `sku`, or null when Uniware does not know it. Other errors (login, network) are thrown. */
+export const getItemDto = async (api: UniwareApi, sku: string): Promise<UniwareItemDto | null> => {
+  let body: { itemTypeDTO?: UniwareItemDto };
   try {
     body = await api.post(ITEM_TYPE_PATH, { skuCode: sku });
   } catch (err) {
     if (err instanceof Error && err.message.startsWith(`${ITEM_TYPE_PATH} refused`)) return null;
     throw err;
   }
-  const d = body.itemTypeDTO;
+  return body.itemTypeDTO ?? null;
+};
+
+/** The full item of `sku`, or null when Uniware does not know the SKU. Other errors (login, network) are thrown. */
+export const getItem = async (api: UniwareApi, sku: string): Promise<UniwareItem | null> => {
+  const d = await getItemDto(api, sku);
   if (!d) return null;
   const str = (v: unknown): string | null => (v === null || v === undefined || String(v).trim() === '' ? null : String(v).trim());
   const num = (v: unknown): number | null => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));

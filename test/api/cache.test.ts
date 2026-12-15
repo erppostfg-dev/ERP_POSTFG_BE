@@ -362,17 +362,15 @@ describe('APIs on the cache', () => {
     expect((await api().get('/api/v1/health').expect(200)).body.data.cache).toBe('memory');
   });
 
-  it('Masters lists: a direct DB change is not seen (cached); an add through the API is seen at once', async () => {
+  it('Masters lists: a direct DB change is not seen (cached); a save through the API drops the list at once', async () => {
     const m = await seedMasters();
     const list = async () => (await api().get('/api/v1/masters/pep-skus').set('Cookie', admin.cookie).expect(200)).body.data as { pepCode: string }[];
     const before = (await list()).length;
     await insert('master_skus', { pep_code: 'DIRECT_SQL_1', product_name: 'direct', mrp: 10 });
     expect((await list()).length).toBe(before);
-    await api().post('/api/v1/masters/pep-skus').set('Cookie', admin.cookie).send({
-      pepCode: 'MCAFF_CACHE_NEW', productName: 'New test SKU', brand: 'mCaffeine', productType: 'SIMPLE', mrp: 299, gstTaxType: '18',
-      eanCode: '8906000000031', hsnCode: '33049990', lengthMm: 10, widthMm: 10, heightMm: 10, weightG: 50, shelfLife: 365, isActive: true,
-    }).expect(201);
-    expect((await list()).map((s) => s.pepCode)).toEqual(expect.arrayContaining(['DIRECT_SQL_1', 'MCAFF_CACHE_NEW', m.pepCode]));
+    // a PEP SKU is no longer added on the page (Release B: Uniware sync); an edit drops the cached list the same way
+    await api().patch(`/api/v1/masters/edit/pep_sku/${m.pepSkuId}`).set('Cookie', admin.cookie).send({ changes: { productType: 'Combo' } }).expect(200);
+    expect((await list()).map((s) => s.pepCode)).toEqual(expect.arrayContaining(['DIRECT_SQL_1', m.pepCode]));
   });
 
   it('Approvals badge: cached for everyone; a review change (bumpReview) shows at once', async () => {

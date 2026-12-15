@@ -174,9 +174,11 @@ describe('bulk orders: SKU search', () => {
     // ... but an order always takes the MRP from the DB
     const o = (await create(inst, order({ type: 'institutional', lines: [{ pepCode: 'SKU_A', qty: 1, discountPct: 0 }] })).expect(201)).body.data;
     expect(o.lines[0]).toMatchObject({ mrp: 120, unitPrice: 120 });
-    // a Masters page save drops the cached list at once
+    // a Masters page save drops the cached list at once (MRP is Uniware's since Release B: the sync writes it, a page
+    // save of another field drops the list the same way)
     const admin = await loginAs('admin');
-    await api().patch(`/api/v1/masters/edit/pep_sku/${skuA}`).set('Cookie', admin.cookie).send({ changes: { mrp: 150 } }).expect(200);
+    await rows('UPDATE master_skus SET mrp = 150 WHERE id = ?', [skuA]);
+    await api().patch(`/api/v1/masters/edit/pep_sku/${skuA}`).set('Cookie', admin.cookie).send({ changes: { productType: 'Combo' } }).expect(200);
     expect(await mrpOf()).toBe(150);
   });
 });
@@ -1753,7 +1755,7 @@ describe('bulk orders: only SKUs on the Bulk Orders list', () => {
     expect(await skus('coffee', 'mCaffeine')).toEqual(['SKU_A', 'SKU_B', 'SKU_HIDDEN']);
   });
 
-  it('loader (npm run bulk:skus): the file is the list (others OFF), empty brands filled, a different brand kept; dry run writes nothing', async () => {
+  it('loader (npm run bulk:skus): the file is the list (others OFF); brands only reported (Uniware owns them, Release B); dry run writes nothing', async () => {
     await insert('master_skus', { pep_code: 'SKU_ZERO', brand_name: '0', product_name: 'Coffee Zero Brand', mrp: 99, is_active: 1, created_at: now(), updated_at: now() });
     const file = [
       { pepCode: 'SKU_A', brand: 'mCaffeine' }, { pepCode: 'SKU_HIDDEN', brand: 'mCaffeine' }, { pepCode: 'SKU_ZERO', brand: 'mCaffeine' },
@@ -1762,16 +1764,17 @@ describe('bulk orders: only SKUs on the Bulk Orders list', () => {
     const dry = await loadBulkSkus(file, false, { id: null });
     expect(dry).toMatchObject({ listed: 4, on: ['SKU_HIDDEN', 'HYP_HIDDEN', 'SKU_ZERO'], notInMaster: ['NOT_THERE'], duplicates: ['sku_a'] });
     expect(dry.off).toEqual(expect.arrayContaining(['SKU_B', 'SKU_OFF', 'SKU_NOMRP']));
-    expect(dry.brandFill).toEqual([{ pepCode: 'SKU_ZERO', brand: 'mCaffeine' }]);
+    expect(dry.brandMissing).toEqual([{ pepCode: 'SKU_ZERO', brand: 'mCaffeine' }]);
     expect(dry.brandDiffers).toEqual([{ pepCode: 'HYP_HIDDEN', master: 'HYPHEN', file: 'mCaffeine' }]);
     expect(await rows("SELECT bulk_orderable b FROM master_skus WHERE pep_code IN ('SKU_HIDDEN', 'SKU_B') ORDER BY pep_code")).toEqual([{ b: 1 }, { b: 0 }]); // dry run: untouched (SKU_B on, SKU_HIDDEN off)
     await loadBulkSkus(file, true, { id: admin.userId });
     expect(await rows('SELECT pep_code p, bulk_orderable b, brand_name br FROM master_skus ORDER BY pep_code')).toEqual([
       { p: 'HYP_HIDDEN', b: 1, br: 'HYPHEN' }, { p: 'SKU_A', b: 1, br: 'mCaffeine' }, { p: 'SKU_B', b: 0, br: 'mCaffeine' },
       { p: 'SKU_HIDDEN', b: 1, br: 'mCaffeine' }, { p: 'SKU_NOMRP', b: 0, br: 'mCaffeine' }, { p: 'SKU_OFF', b: 0, br: 'mCaffeine' },
-      { p: 'SKU_ZERO', b: 1, br: 'mCaffeine' },
+      { p: 'SKU_ZERO', b: 1, br: '0' },
     ]);
-    expect(await skus('coffee', 'mCaffeine')).toEqual(['SKU_A', 'SKU_HIDDEN', 'SKU_ZERO']);
+    expect(await rows("SELECT field_name f FROM master_change_logs WHERE field_name = 'brand'")).toEqual([]);
+    expect(await skus('coffee', 'mCaffeine')).toEqual(['SKU_A', 'SKU_HIDDEN']);
     expect((await loadBulkSkus(file, true, { id: admin.userId })).on).toEqual([]); // a re-run changes nothing
   });
 });

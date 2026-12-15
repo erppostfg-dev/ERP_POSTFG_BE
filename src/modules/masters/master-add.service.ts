@@ -8,7 +8,7 @@ import {
   STOCK_BUCKETS, STOCK_FEEDS, STOCK_FORMULAS, STOCK_NOT_COUNTED, TABLES,
 } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
-import { ActivityLog, DetailsChannel, MasterChannel, MasterChannelSku, MasterSku } from '../../entities';
+import { ActivityLog, DetailsChannel, MasterChannel, MasterChannelSku } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { runJob } from '../../utils/log-call';
 import { log } from '../../utils/logger';
@@ -19,7 +19,8 @@ import { forgetPoIssues } from '../po-issues/po-issues.cache';
 import { forgetMasters } from './masters.cache';
 
 /*
- * The Add forms of the Masters pages (user, 2026-10-27): PEP SKU, channel SKU, channel, channel location.
+ * The Add forms of the Masters pages (user, 2026-10-27): channel SKU, channel, channel location (a PEP SKU is no longer
+ * added here since Release B, 2026-12-07: it comes from Uniware through the nightly Uniware sync).
  *   - admin / developer only (the route checks the role);
  *   - EVERY field of the form is required and checked (format, range, the row not already there, what it points to
  *     exists); every problem is returned at once as VALIDATION_FAILED details { field, code, message }, nothing saved;
@@ -157,32 +158,12 @@ export const formOptions = async () => {
 
 // ---- PEP SKU (master_skus) -----------------------------------------------------------------------------------------
 
-export const addPepSku = async (body: unknown, by: Actor) => AppDataSource.transaction((m) => addPepSkuIn(m, body, by));
-
-/** The same add inside the caller's transaction (Masters bulk upload, 2026-11-27). */
-export const addPepSkuIn = async (m: EntityManager, body: unknown, by: Actor) => {
-  const c = checker(body);
-  const v = {
-    pepCode: c.text('pepCode'), productName: c.text('productName'), brand: c.text('brand'), productType: c.text('productType'),
-    mrp: c.number('mrp'), gstTaxType: c.oneOf('gstTaxType', MASTER_ADD.GST_RATES), eanCode: c.format('eanCode', MASTER_ADD.EAN),
-    hsnCode: c.format('hsnCode', MASTER_ADD.HSN), lengthMm: c.number('lengthMm'), widthMm: c.number('widthMm'), heightMm: c.number('heightMm'),
-    weightG: c.number('weightG'), shelfLife: c.number('shelfLife', { min: 1, max: 3650, int: true }), isActive: c.bool('isActive'),
-  };
-  const remark = c.remark();
-  {
-    if (v.pepCode && (await one(m, `SELECT id FROM ${TABLES.MASTER_SKUS} WHERE LOWER(pep_code) = LOWER(?) LIMIT 1`, [v.pepCode]))) c.bad('pepCode', 'FIELD_ALREADY_EXISTS', 'pepCode', v.pepCode);
-    c.done();
-    const now = new Date();
-    const r = await m.getRepository(MasterSku).insert({
-      pepCode: v.pepCode!, productName: v.productName, brandName: v.brand, productType: v.productType, mrp: v.mrp, gstTaxType: v.gstTaxType,
-      eanCode: v.eanCode, hsnCode: v.hsnCode, lengthMm: v.lengthMm, widthMm: v.widthMm, heightMm: v.heightMm,
-      weightG: v.weightG, shelfLife: v.shelfLife, isActive: v.isActive, createdAt: now, updatedAt: now,
-    });
-    await audit(m, by, `masters: added PEP SKU ${v.pepCode}`);
-    await logCreated(m, by, MASTER_LOG_TYPE.PEP_SKU, r.identifiers[0]?.id, v.pepCode!, v, remark);
-    log.info(LOG_SOURCE.APP, `[masters] ${by.email} added PEP SKU ${v.pepCode}`);
-    return { id: String(r.identifiers[0]?.id ?? ''), pepCode: v.pepCode };
-  }
+/**
+ * POST /masters/pep-skus: refused since Release B (owner, 2026-12-07): a PEP SKU is created in Uniware and the nightly
+ * Uniware sync adds it here (modules/uniware-sku-sync), so both ERPs and the registry get the same code and values.
+ */
+export const addPepSku = async (): Promise<never> => {
+  throw appError(ERROR_CODES.PEP_SKU_ADD_MOVED);
 };
 
 // ---- Channel SKU (master_channel_skus) -----------------------------------------------------------------------------

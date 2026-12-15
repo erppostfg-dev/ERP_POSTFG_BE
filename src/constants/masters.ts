@@ -104,7 +104,7 @@ export const MASTER_ADD = {
     'consigneeState', 'consigneePinCode', 'shippingAddress', 'billingAddress', 'buyerType', 'buyerGstNumber', 'buyerState', 'buyerPinCode',
     'tallyLedgerName', 'appointmentChannel'],
   /** GST rates offered (stored as text like most rows: "18"). */
-  GST_RATES: ['0', '3', '5', '12', '18', '28'],
+  GST_RATES: ['0', '2.5', '3', '5', '12', '18', '28'],
   /** "Appointment via" = details_channels.appointment_channel as stored today. */
   APPOINTMENT: ['Yes', 'No'],
   /** details_channels.buyer_type (empty on every row so far): the B2B / B2C split the locations already use (user OK). */
@@ -157,7 +157,8 @@ export const CSV_LIST_SEPARATOR = '|';
 export const MASTER_CSV_COLUMNS: Record<MasterLoadType, { required: readonly string[]; optional: readonly string[] }> = {
   [MASTER_LOAD_TYPE.FACILITY]: {
     required: ['facility'],
-    optional: ['parentFacility', 'pickupLocation', 'aliases', 'name', 'entity', 'state', 'facilityType', 'billToGstin', 'shipToGstin', 'remarks'],
+    // entity / state / billToGstin / shipToGstin: Pre-FG's since Release B (2026-12-07), a file with them is refused
+    optional: ['parentFacility', 'pickupLocation', 'aliases', 'name', 'facilityType', 'remarks'],
   },
   [MASTER_LOAD_TYPE.COURIER_PARTNER]: {
     required: ['courierPartnerMode'],

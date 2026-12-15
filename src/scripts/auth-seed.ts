@@ -10,6 +10,7 @@ import { AppDataSource } from '../config/data-source';
 import { DEFAULT_ROLE_GRANTS, ERROR_CODES, ROLE_KEYS, ROLES, RoleKey, USER_STATUS } from '../constants';
 import { PagePermission, User, UserRole } from '../entities';
 import { appError } from '../utils/AppError';
+import { registerAppUser } from '../modules/common/registry';
 
 const arg = (name: string): string | undefined => {
   const i = process.argv.indexOf(`--${name}`);
@@ -43,6 +44,8 @@ const main = async (): Promise<void> => {
           console.log(`  + users: ${w.email} ("${nameFromEmail(w.email)}", active)`);
           if (APPLY) user = await users.save(users.create({ email: w.email, name: nameFromEmail(w.email), status: USER_STATUS.ACTIVE }));
         } else console.log(`  = users: ${w.email} exists (id ${user.id}, ${user.status ?? 'active'})`);
+        // shared registry (2026-12-02, Release A): the person + the link to this users row (unchanged when already linked)
+        if (APPLY && user) await registerAppUser(m, user.id, user.email, user.name);
         const has = user ? await roles.findOneBy({ userId: user.id, role: w.role }) : null;
         if (has) console.log(`  = user_roles: ${w.email} already ${w.role}`);
         else {

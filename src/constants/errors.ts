@@ -43,7 +43,10 @@ export const ERRORS = {
   FIELD_OUT_OF_RANGE: define(400, (field: string, min: number, max: number) => `${field} must be from ${min} to ${max}`),
   FIELD_ALREADY_EXISTS: define(400, (field: string, value: string) => `${value} already exists (${field})`),
   FIELD_NOT_FOUND: define(400, (field: string, value: string) => `${value} was not found (${field})`),
-  FIELD_LOCKED: define(400, (field: string) => `${field} is a key and cannot be edited: switch the row off and add a new one`),
+  // owner (Release B, 2026-12-07): a field another system owns (Uniware / Pre-FG) is locked too, saying who owns it
+  FIELD_LOCKED: define(400, (field: string, owner?: string) => (owner
+    ? `${field} comes from ${owner}: it cannot be edited here`
+    : `${field} is a key and cannot be edited: switch the row off and add a new one`)),
   FIELD_NOT_EDITABLE: define(400, (field: string) => `${field} cannot be edited here`),
 
   // --- Configuration (.env) ---------------------------------------------------------------------------------------
@@ -132,6 +135,24 @@ export const ERRORS = {
   BULK_LOCATION_LABEL_TAKEN: define(409, (label: string) => `A saved location is already called "${label}": pick it, or use another name`),
   DATA_SYNC_RUNNING: define(409, (job: string) => `${job} is running now: wait for it to finish (Admin > Data sync shows it)`),
   DATA_SYNC_NOT_HERE: define(409, (db: string, target: string) => `Data sync writes only into ${target}; this server's database is ${db}, so nothing was run (open it on prod)`),
+  // --- Uniware Item Master -> SKU sync (2026-12-02, constants/uniware-sku-sync.ts) ---
+  UNIWARE_SKU_SYNC_RUNNING: define(409, (id: number) => `The Uniware SKU sync is running now (run #${id}): wait for it to finish (Admin > Data sync shows it)`),
+  UNIWARE_SKU_SYNC_APPLY_NOT_HERE: define(409, (why: string) => `The Uniware SKU sync can only report here, not write: ${why}`),
+  UNIWARE_SKU_SYNC_NO_LOGIN: define(409, (keys: string) => `The Uniware SKU sync needs the Uniware login in .env (${keys})`),
+  UNIWARE_SKU_SYNC_RUN_NOT_FOUND: define(404, (id: string) => `Uniware SKU sync run ${id} not found`),
+  UNIWARE_SKU_SYNC_BAD_FILE: define(500, (why: string) => `The Uniware Item Master export cannot be used: ${why}`),
+  // --- Shared master registry (2026-12-02, constants/common-registry.ts) ---
+  COMMON_USER_MAP_CONFLICT: define(409, (appUserId: number, email: string, linked: number, wanted: number) =>
+    `Registry conflict: POST_FG user ${appUserId} (${email}) is linked to registry user ${linked}, not ${wanted}; fix common_user_app_map by hand (erp-common-db)`),
+  // Release B (2026-12-07, owner): Uniware owns the shared SKU fields and is the only source of new SKUs; Pre-FG owns a
+  // facility's entities (state, bill-to / ship-to GSTIN)
+  PEP_SKU_ADD_MOVED: define(410, () => 'PEP SKUs are created in Uniware; the nightly Uniware sync adds them (Admin > Data sync shows its runs)'),
+  PEP_SKU_ACTIVE_FROM_UNIWARE: define(409, () => 'A PEP SKU is switched on / off in Uniware (Enabled in the Item Master); the nightly Uniware sync brings it here'),
+  SKU_NOT_IN_MASTER_YET: define(422, (codes: string) => `Not saved: ${codes} not in master_skus yet: they arrive with the next Uniware sync (Admin > Data sync)`),
+  INTRANSIT_MASTERS_APPLY_REFUSED: define(409, () => 'npm run intransit:masters can only do its dry run now: new SKUs come from the Uniware sync, the other masters are changed on the In-transit Masters tab'),
+  MASTERS_REPLACE_NEW_SKUS: define(409, (n: number, codes: string) => `${n} new SKU(s) in the new-SKUs file (${codes}): SKUs are created in Uniware and arrive with the Uniware sync; take them out of the file`),
+  COMMON_FACILITY_FIELDS_PREFG: define(400, (cols: string) => `Column(s) ${cols} belong to Pre-FG (the facility's entities in the registry): take them out of the file`),
+  COMMON_CODE_RENAME_REFUSED: define(400, (from: string, to: string, fix: string) => `Code ${from} -> ${to} not changed: codes are permanent; ${fix}`),
   UNIWARE_SYNC_TOO_SOON: define(409, (ago: number, by: string, left: number) => `Sync from Uniware was run ${ago} min ago by ${by}: available again in ${left} min (the server also syncs every 30 min by itself)`),
   UNIWARE_SYNC_OFF: define(409, () => 'Uniware sync is switched off (an admin turns it on in PO Overview)'),
   UNIWARE_SYNC_SWITCH_FORBIDDEN: define(403, (roles: string) => `Only ${roles} can switch the Uniware sync on or off`),

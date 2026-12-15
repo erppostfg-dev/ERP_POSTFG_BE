@@ -1,6 +1,6 @@
 /*
  * Loads the Bulk Orders SKU list (2026-11-24; modules/bulk-orders/bulk-skus-load.ts): the file's SKUs are shown in the
- * Bulk Orders portal, every other SKU hidden; empty brands filled from the file. DRY RUN by default.
+ * Bulk Orders portal, every other SKU hidden; brands only reported (Uniware owns them, Release B). DRY RUN by default.
  *
  *   npm run bulk:skus -- --file "<xlsx or csv>" [--sheet "final to consider"] [--apply] [--by <email>]
  * The sheet / CSV needs the columns pep_code and brand_name in row 1.
@@ -39,8 +39,8 @@ const main = async () => {
   console.log(`${APPLY ? 'APPLIED' : 'DRY RUN'} on ${String(AppDataSource.options.database)}: ${rows.length} file rows, ${p.listed} SKUs listed`);
   console.log(`  switched ON  ${few(p.on)}`);
   console.log(`  switched OFF ${few(p.off)}`);
-  console.log(`  brand filled ${few(p.brandFill)}`);
-  console.log(`  brand differs (master kept) ${few(p.brandDiffers)}`);
+  console.log(`  no brand in the master (not written: Uniware owns the brand) ${few(p.brandMissing)}`);
+  console.log(`  brand differs (master kept: Uniware owns the brand) ${few(p.brandDiffers)}`);
   console.log(`  listed but inactive (hidden until active) ${few(p.inactiveListed)}`);
   console.log(`  not in the master (skipped) ${few(p.notInMaster)}`);
   console.log(`  duplicates in the file ${few(p.duplicates)}`);

@@ -148,28 +148,35 @@ describe('the other masters (same engine)', () => {
   const currentOf = async (type: string) => (await api().get(`${B}/${type}/current`).set('Cookie', admin.cookie).expect(200)).body.data.rows as Record<string, string>[];
   const logs = (type: string) => rows<{ action: string; remark: string | null }>(`SELECT action, remark FROM master_change_logs WHERE master_type = '${type}' ORDER BY id`);
 
-  it('PEP SKUs: Add checks every field like the form (duplicate code, GST from the list); apply adds them with History', async () => {
-    const pep = (over: Record<string, string> = {}) => ({
-      pepCode: 'MCAFF_NEW_1', productName: 'New scrub', brand: 'mCaffeine', productType: 'SIMPLE', mrp: '299', gstTaxType: '18', eanCode: '8906000000024',
-      hsnCode: '33049990', lengthMm: '60', widthMm: '60', heightMm: '120', weightG: '110', shelfLife: '730', active: 'Yes', ...over,
-    });
-    const plan = (await post('pep_sku', 'check', { mode: 'add', rows: [pep(), pep({ pepCode: m.pepCode }), pep({ pepCode: 'MCAFF_NEW_2', gstTaxType: '7', shelfLife: '1.5' })] }).expect(200)).body.data;
-    expect(plan.rows.map((r: { action: string }) => r.action)).toEqual(['new', 'error', 'error']);
-    expect(plan.rows[1].errors.join(' ')).toMatch(/PEP code/);
-    expect(plan.rows[2].errors).toEqual(expect.arrayContaining(['GST %: "7" is not in the list', 'Shelf life (days): "1.5" is not a whole number']));
+  it('PEP SKUs (Release B): Update only, no Add (new SKUs come from Uniware); no Active column', async () => {
+    const f = (await api().get(`${B}/pep_sku/format`).set('Cookie', admin.cookie).expect(200)).body.data;
+    expect(f.modes).toEqual(['update']);
+    expect(f.columns.add).toBeUndefined();
+    expect(f.columns.update.map((c: { key: string }) => c.key)).not.toContain('active');
+    const ro = f.columns.update.filter((c: { readOnly?: boolean }) => c.readOnly).map((c: { key: string }) => c.key);
+    expect(ro).toEqual(['pepCode', 'productName', 'brand', 'mrp', 'gstTaxType', 'eanCode', 'hsnCode', 'lengthMm', 'widthMm', 'heightMm', 'weightG', 'shelfLife']);
+    expect(f.columns.update.find((c: { key: string }) => c.key === 'mrp').help).toMatch(/comes from Uniware/);
+    expect((await post('pep_sku', 'check', { mode: 'add', rows: [{ pepCode: 'MCAFF_NEW_1' }] }).expect(400)).body.error.code).toBe('VALIDATION_FAILED');
     expect(await count('master_skus')).toBe(1);
-    await post('pep_sku', 'apply', { mode: 'add', fileName: 'skus.xlsx', rows: [pep()] }).expect(200);
-    expect(await count('master_skus', "pep_code = 'MCAFF_NEW_1' AND is_active = 1")).toBe(1);
-    expect((await logs('pep_sku')).map((h) => [h.action, h.remark])).toEqual([['created', 'Bulk upload skus.xlsx']]);
   });
 
-  it('PEP SKUs: Update = current data in form units, a changed MRP saved at once, Bulk orders Yes / No', async () => {
+  it('PEP SKUs: Update = current data in form units; product type + Bulk orders saved at once; a Uniware field (MRP, shelf life) or Active changed = a row problem', async () => {
     const [cur] = await currentOf('pep_sku');
-    expect(cur).toMatchObject({ id: String(m.pepSkuId), pepCode: m.pepCode, mrp: '499', gstTaxType: '18', shelfLife: '730', bulkOrderable: 'No', active: 'Yes' });
-    const done = (await post('pep_sku', 'apply', { mode: 'update', fileName: 'skus.xlsx', rows: [{ ...cur, mrp: '549', bulkOrderable: 'Yes' }] }).expect(200)).body.data;
+    expect(cur).toMatchObject({ id: String(m.pepSkuId), pepCode: m.pepCode, mrp: '499', gstTaxType: '18', shelfLife: '730', bulkOrderable: 'No' });
+    expect(cur.active).toBeUndefined();
+    const mrp = (await post('pep_sku', 'check', { mode: 'update', rows: [{ ...cur, mrp: '549' }] }).expect(200)).body.data.rows[0];
+    expect(mrp).toMatchObject({ action: 'error', errors: ['MRP: cannot be changed here (is "499")'] });
+    const off = (await post('pep_sku', 'check', { mode: 'update', rows: [{ ...cur, active: 'No' }] }).expect(200)).body.data.rows[0];
+    expect(off.action).toBe('error');
+    expect(off.errors.join(' ')).toMatch(/switched on \/ off in Uniware/);
+    // 2026-12-09: Uniware owns shelf life / dimensions too
+    const life = (await post('pep_sku', 'check', { mode: 'update', rows: [{ ...cur, shelfLife: '365' }] }).expect(200)).body.data.rows[0];
+    expect(life.action).toBe('error');
+    expect(life.errors.join(' ')).toMatch(/Shelf life/);
+    const done = (await post('pep_sku', 'apply', { mode: 'update', fileName: 'skus.xlsx', rows: [{ ...cur, productType: 'Combo', bulkOrderable: 'Yes' }] }).expect(200)).body.data;
     expect(done.counts).toMatchObject({ update: 1, needsApproval: 0 });
-    const [sku] = await rows<{ mrp: string; bulk_orderable: number }>('SELECT mrp, bulk_orderable FROM master_skus');
-    expect([Number(sku.mrp), Number(sku.bulk_orderable)]).toEqual([549, 1]);
+    const [sku] = await rows<{ mrp: string; shelf_life: number; product_type: string; bulk_orderable: number }>('SELECT mrp, shelf_life, product_type, bulk_orderable FROM master_skus');
+    expect([Number(sku.mrp), sku.shelf_life, sku.product_type, Number(sku.bulk_orderable)]).toEqual([499, 730, 'Combo', 1]);
   });
 
   it('Channels: Add (slug rule, alias of another channel refused); Update type / expiry days (min above max refused)', async () => {
@@ -215,6 +222,9 @@ describe('the other masters (same engine)', () => {
     const [cur] = await currentOf('facility');
     expect(cur).toMatchObject({ id: String(m.facilityId), code: m.facilityCode, name: 'Test warehouse', active: 'Yes' });
     expect((await post('facility', 'check', { mode: 'update', rows: [{ ...cur, code: 'OTHER' }] }).expect(200)).body.data.rows[0].errors[0]).toMatch(/Warehouse code: cannot be changed here/);
+    // Release B: entity, state and the GSTINs are Pre-FG's (read-only here)
+    expect(f.columns.update.filter((c: { readOnly?: boolean }) => c.readOnly).map((c: { key: string }) => c.key)).toEqual(['code', 'entity', 'state', 'billToGstin', 'shipToGstin']);
+    expect((await post('facility', 'check', { mode: 'update', rows: [{ ...cur, billToGstin: '27AAACI1234A1Z5' }] }).expect(200)).body.data.rows[0].errors[0]).toMatch(/Bill-to GSTIN: cannot be changed here/);
     await post('facility', 'apply', { mode: 'update', fileName: 'wh.xlsx', rows: [{ ...cur, name: 'Bhiwandi WH', active: 'No' }] }).expect(200);
     const [wh] = await rows<{ name: string; is_active: number }>('SELECT name, is_active FROM master_facilities');
     expect(wh).toMatchObject({ name: 'Bhiwandi WH', is_active: 0 });

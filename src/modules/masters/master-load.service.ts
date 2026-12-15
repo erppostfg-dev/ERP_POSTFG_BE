@@ -1,10 +1,13 @@
 import { DataSource, EntityManager, EntityTarget, ObjectLiteral } from 'typeorm';
 import {
+  COMMON_CODE_FIX,
   CSV_LIST_SEPARATOR,
+  ERROR_CODES,
   MASTER_CSV_COLUMNS,
   MASTER_LOAD_TYPE,
   MasterLoadType,
   MasterSource,
+  PREFG_OWNED_FACILITY_FIELDS,
   REMARK_LIST,
   RemarkList,
   STATUS_STAGE,
@@ -21,6 +24,8 @@ import {
   MasterShipmentStatus,
 } from '../../entities';
 import { codeIndex, EXACT_MATCH, matchKey } from './master-match';
+import { appError } from '../../utils/AppError';
+import { ensureCommonFacility } from '../common/registry';
 
 /*
  * masters:load: plans what one CSV changes in one master table, then (with --apply) writes it in one transaction.
@@ -31,6 +36,9 @@ import { codeIndex, EXACT_MATCH, matchKey } from './master-match';
  *   - A spelling of a code that differs from the DB (other than case) is kept as an alias; --set-code makes the file's
  *     spelling the code instead (the old code becomes an alias): for the real Uniware facility codes.
  *   - channel: fills PEPIMS's channel-location fields of existing details_channels rows (never adds a location).
+ *   - facility (Release B, owner 2026-12-07): entity, state, billToGstin and shipToGstin are Pre-FG's (the registry's
+ *     common_facility_entities); a file that has any of these columns is refused (COMMON_FACILITY_FIELDS_PREFG), the
+ *     PEPIMS source no longer reads them (MASTER_CSV_COLUMNS).
  */
 
 export interface LoadChange {
@@ -147,6 +155,8 @@ const codeAndAliases = (existing: { code: string; aliases: string[] | null } | n
 };
 
 const planFacilities = async (db: DataSource, header: string[], recs: Rec[], o: LoadOptions): Promise<LoadPlan> => {
+  const prefg = header.filter((c) => PREFG_OWNED_FACILITY_FIELDS.includes(c));
+  if (prefg.length) throw appError(ERROR_CODES.COMMON_FACILITY_FIELDS_PREFG, prefg.join(', '));
   const rows = await db.getRepository(MasterFacility).find();
   const idx = codeIndex(rows, EXACT_MATCH);
   const p = new Planner(true);
@@ -157,6 +167,8 @@ const planFacilities = async (db: DataSource, header: string[], recs: Rec[], o: 
     if (!p.first(code)) continue;
     const existing = idx.find(code) ?? list(r.aliases).map((a) => idx.find(a)).find(Boolean) ?? null;
     if (existing) used.add(existing.id);
+    // shared registry (2026-12-02, owner): a facility code is never renamed here (both ERPs and pep_erp hold it)
+    if (o.setCode && existing && existing.code !== code) throw appError(ERROR_CODES.COMMON_CODE_RENAME_REFUSED, existing.code, code, COMMON_CODE_FIX);
     const ca = codeAndAliases(existing, code, list(r.aliases), !!o.setCode, true);
     // parentFacility = the main warehouse of a child (exact code). Set after all adds, so a parent added by the same
     // file is found; a parent that does not exist rolls the whole load back.
@@ -179,17 +191,21 @@ const planFacilities = async (db: DataSource, header: string[], recs: Rec[], o: 
       ...pick<MasterFacility>(header, [
         ['pickupLocation', 'pickupLocation', txt(r.pickupLocation)],
         ['name', 'name', txt(r.name)],
-        ['entity', 'entity', txt(r.entity)],
-        ['state', 'state', txt(r.state)],
         ['facilityType', 'facilityType', txt(r.facilityType)],
-        ['billToGstin', 'billToGstin', txt(r.billToGstin)],
-        ['shipToGstin', 'shipToGstin', txt(r.shipToGstin)],
         ['remarks', 'remarks', txt(r.remarks)],
       ]),
       isActive: true,
       source: o.source,
     };
     p.upsert(MasterFacility, code, existing, next, ca.note);
+    // shared registry (2026-12-02, Release A): an added row, or one not registered yet, gets its common_facilities id
+    // (after the adds, in the same transaction)
+    if (!existing?.commonFacilityId) {
+      p.lastOps.push(async (m) => {
+        const id = await ensureCommonFacility(m, ca.code, { name: next.name ?? existing?.name ?? null });
+        await m.getRepository(MasterFacility).update({ code: ca.code }, { commonFacilityId: id });
+      });
+    }
   }
   return p.plan(MASTER_LOAD_TYPE.FACILITY, rows.filter((f) => f.isActive && !used.has(f.id)).map((f) => `${f.code} (${f.source})`));
 };

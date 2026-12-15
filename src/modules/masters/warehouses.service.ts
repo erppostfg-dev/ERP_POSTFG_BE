@@ -1,4 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
+import { TABLES } from '../../constants';
 import { DetailsChannel, MasterFacility } from '../../entities';
 
 /*
@@ -11,7 +12,18 @@ import { DetailsChannel, MasterFacility } from '../../entities';
  *                                     child warehouse). A code used by locations but missing from master_facilities
  *                                     is listed too (inMaster false). City has no column.
  * Locations send city, drop location, in-transit location, appointment and status too (2026-10-28: the data was there).
+ * Release B (owner, 2026-12-07): a facility's entities (state, bill-to / ship-to GSTIN per entity) are Pre-FG's, read
+ * from the registry (common_facility_entities through master_facilities.common_facility_id) in ONE query as entities[];
+ * the old flat state / billToGstin / shipToGstin are the first entity's (master_facilities' own when it has none).
  */
+
+/** One entity of a facility in the registry (Pre-FG owns it). */
+export interface FacilityEntityItem {
+  entityId: number;
+  state: string | null;
+  billToGstin: string | null;
+  shipToGstin: string | null;
+}
 
 export interface ChannelWarehouseItem {
   id: string;
@@ -62,12 +74,18 @@ export interface PepWarehouseItem {
   /** false: a code used by locations that master_facilities does not have. */
   inMaster: boolean;
   name: string | null;
+  /** master_facilities.entity (a name; the registry rows have only an entity id). */
   entity: string | null;
   pickupLocation: string | null;
+  /** @deprecated Release B: read entities[] (this is entities[0].state, or master_facilities.state when it has none). */
   state: string | null;
   facilityType: string | null;
+  /** @deprecated Release B: read entities[] (entities[0].billToGstin, or master_facilities' own when it has none). */
   billToGstin: string | null;
+  /** @deprecated Release B: read entities[] (entities[0].shipToGstin, or master_facilities' own when it has none). */
   shipToGstin: string | null;
+  /** Its entities from the registry (Pre-FG), by entity id; [] = none there. */
+  entities: FacilityEntityItem[];
   remarks: string | null;
   isActive: boolean;
   /** pepims / uniware / manual. */
@@ -127,8 +145,21 @@ export async function listChannelWarehouses(): Promise<ChannelWarehouseItem[]> {
   }));
 }
 
+/** Every facility's registry entities (one query), by master_facilities.id, sorted by entity id. */
+const facilityEntities = async (): Promise<Map<number, FacilityEntityItem[]>> => {
+  const rows = await AppDataSource.query<{ id: number; entity_id: number | string; state: string | null; bill_to_gstin: string | null; ship_to_gstin: string | null }[]>(
+    `SELECT f.id, e.entity_id, e.state, e.bill_to_gstin, e.ship_to_gstin FROM ${TABLES.MASTER_FACILITIES} f
+      JOIN ${TABLES.COMMON_FACILITY_ENTITIES} e ON e.facility_id = f.common_facility_id ORDER BY f.id, e.entity_id`);
+  const out = new Map<number, FacilityEntityItem[]>();
+  for (const r of rows) {
+    const id = Number(r.id);
+    out.set(id, [...(out.get(id) ?? []), { entityId: Number(r.entity_id), state: r.state, billToGstin: r.bill_to_gstin, shipToGstin: r.ship_to_gstin }]);
+  }
+  return out;
+};
+
 export async function listPepWarehouses(): Promise<PepWarehouseItem[]> {
-  const [facilities, locations] = await Promise.all([
+  const [facilities, locations, entities] = await Promise.all([
     AppDataSource.getRepository(MasterFacility).find({
       select: {
         id: true, code: true, name: true, entity: true, pickupLocation: true, state: true, facilityType: true, billToGstin: true,
@@ -139,6 +170,7 @@ export async function listPepWarehouses(): Promise<PepWarehouseItem[]> {
       order: { code: 'ASC' },
     }),
     AppDataSource.getRepository(DetailsChannel).find({ select: { channelName: true, facilityCode: true } }),
+    facilityEntities(),
   ]);
   const used = new Map<string, { channels: Set<string>; count: number }>();
   for (const l of locations) {
@@ -151,26 +183,32 @@ export async function listPepWarehouses(): Promise<PepWarehouseItem[]> {
   }
   const codeById = new Map(facilities.map((f) => [f.id, f.code]));
   const spellingsOf = (code: string) => [...used.entries()].filter(([c]) => c.toUpperCase() === code.toUpperCase()).sort((a, b) => b[1].count - a[1].count).map(([c]) => c);
-  const items: PepWarehouseItem[] = facilities.map((f) => ({
-    id: f.id,
-    facilityCode: f.code,
-    spellings: spellingsOf(f.code),
-    locationCount: used.get(f.code)?.count ?? 0,
-    channels: [...(used.get(f.code)?.channels ?? [])].sort(),
-    inMaster: true,
-    name: f.name, entity: f.entity, pickupLocation: f.pickupLocation, state: f.state, facilityType: f.facilityType,
-    billToGstin: f.billToGstin, shipToGstin: f.shipToGstin, remarks: f.remarks, isActive: f.isActive, source: f.source ?? null,
-    mainFacilityCode: f.parentFacilityId !== null ? codeById.get(f.parentFacilityId) ?? null : null,
-    intransitGroup: f.intransitGroup, intransitType: f.intransitType, intransitFeed: f.intransitFeed, stockFormula: f.stockFormula, uniwareExport: f.uniwareExport,
-    allowInternalTransfer: f.allowInternalTransfer,
-  }));
+  const items: PepWarehouseItem[] = facilities.map((f) => {
+    const ents = entities.get(f.id) ?? [];
+    // the old flat fields (deprecated): the first registry entity's, else the facility's own columns
+    const first = ents.length ? ents[0] : null;
+    return {
+      id: f.id,
+      facilityCode: f.code,
+      spellings: spellingsOf(f.code),
+      locationCount: used.get(f.code)?.count ?? 0,
+      channels: [...(used.get(f.code)?.channels ?? [])].sort(),
+      inMaster: true,
+      name: f.name, entity: f.entity, pickupLocation: f.pickupLocation, state: first ? first.state : f.state, facilityType: f.facilityType,
+      billToGstin: first ? first.billToGstin : f.billToGstin, shipToGstin: first ? first.shipToGstin : f.shipToGstin, entities: ents,
+      remarks: f.remarks, isActive: f.isActive, source: f.source ?? null,
+      mainFacilityCode: f.parentFacilityId !== null ? codeById.get(f.parentFacilityId) ?? null : null,
+      intransitGroup: f.intransitGroup, intransitType: f.intransitType, intransitFeed: f.intransitFeed, stockFormula: f.stockFormula, uniwareExport: f.uniwareExport,
+      allowInternalTransfer: f.allowInternalTransfer,
+    };
+  });
   // codes the locations use that master_facilities lacks (a data problem: shown, flagged)
   const known = new Set(facilities.map((f) => f.code));
   for (const [code, u] of used) {
     if (known.has(code)) continue;
     items.push({
       id: null, facilityCode: code, spellings: [code], locationCount: u.count, channels: [...u.channels].sort(), inMaster: false,
-      name: null, entity: null, pickupLocation: null, state: null, facilityType: null, billToGstin: null, shipToGstin: null, remarks: null,
+      name: null, entity: null, pickupLocation: null, state: null, facilityType: null, billToGstin: null, shipToGstin: null, entities: [], remarks: null,
       isActive: false, source: null, mainFacilityCode: null, intransitGroup: null, intransitType: null, intransitFeed: null, stockFormula: null, uniwareExport: false,
       allowInternalTransfer: false,
     });
