@@ -601,6 +601,28 @@ export const D2C_PACKAGE_STATUS = {
   PICKLIST: ['PICKING', 'PICKED', 'PACKED', 'READY_TO_SHIP', 'MANIFESTED', 'DISPATCHED', 'SHIPPED', 'DELIVERED', 'RETURN_EXPECTED', 'RETURNED'] as readonly string[],
 } as const;
 
+/**
+ * Dispatched in PEPIMS (user, 2026-12-15: "dispatched anywhere" goes to Create inward PO): the transfer's warehouse
+ * status. An invoiced, not cancelled package of such a transfer is ready for its inward PO even while Uniware still
+ * says READY_TO_SHIP (the warehouse marked PEPIMS but has not dispatched the package in Uniware yet).
+ */
+export const D2C_PEPIMS_DISPATCHED: readonly string[] = ['Dispatched', 'Inward Done'];
+
+/** Where a package was seen dispatched (the Create inward PO tab says it). */
+export type D2cDispatchedIn = 'uniware' | 'pepims' | 'both';
+
+/** True when the transfer's PEPIMS warehouse status says it left (case and spaces ignored). */
+export const isPepimsDispatched = (statusWarehouse: string | null | undefined): boolean =>
+  D2C_PEPIMS_DISPATCHED.some((s) => s.toLowerCase() === (statusWarehouse ?? '').trim().toLowerCase());
+
+/** SQL: the transfer (alias) is dispatched in PEPIMS. */
+export const pepimsDispatchedSql = (pAlias: string): string =>
+  `LOWER(TRIM(COALESCE(${pAlias}.statusWarehouse, ''))) IN (${D2C_PEPIMS_DISPATCHED.map((s) => `'${s.toLowerCase()}'`).join(', ')})`;
+
+/** SQL: a package (invoice alias) that may go on PEPIMS's word: invoiced and not cancelled. */
+export const pepimsReadyInvoiceSql = (iAlias: string): string =>
+  `(COALESCE(${iAlias}.package_status, '') <> '${D2C_PACKAGE_STATUS.CANCELLED}' AND (${iAlias}.invoice_code IS NOT NULL OR ${iAlias}.invoice_display_code IS NOT NULL))`;
+
 /** The SO line price (user, 2026-11-03): 15% of the line's MRP (tax included), rounded to paise. */
 export const d2cSoUnitPrice = (mrp: number): number => Math.round(mrp * D2C_PRICE.SO_MRP_SHARE * 100) / 100;
 

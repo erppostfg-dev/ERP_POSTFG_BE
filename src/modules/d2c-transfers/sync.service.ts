@@ -3,7 +3,8 @@ import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
-  D2C_DEFAULT_SETTINGS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_STATE_KEY, D2C_SYNC, D2C_SYNC_STAGES, ERROR_CODES, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
+  D2C_DEFAULT_SETTINGS, D2C_PO_STATUS, D2C_REQUEST_STATE, D2C_STATE_KEY, D2C_SYNC, D2C_SYNC_STAGES, ERROR_CODES, pepimsDispatchedSql, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE,
+  TABLES,
 } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { DetailsPurchaseOrder, MasterPurchaseOrder, PoInvoice } from '../../entities';
@@ -157,7 +158,8 @@ const inwardReconcileCandidates = async (o: SyncRunOptions, scope: Scope): Promi
 const grnCandidates = async (o: SyncRunOptions, syncMinutes: number, scope: Scope): Promise<string[]> => {
   const ids = o.ids?.length ? o.ids : null;
   const args: unknown[] = [R.CREATED];
-  let where = 'p.transferCode IS NOT NULL AND i.inward_po_state = ? AND i.grn_completed_at IS NULL AND i.dispatched_at IS NOT NULL AND i.inward_po_code IS NOT NULL';
+  // dispatched in Uniware, or in PEPIMS (its inward PO may be made on PEPIMS's word, 2026-12-15)
+  let where = `p.transferCode IS NOT NULL AND i.inward_po_state = ? AND i.grn_completed_at IS NULL AND (i.dispatched_at IS NOT NULL OR ${pepimsDispatchedSql('p')}) AND i.inward_po_code IS NOT NULL`;
   if (!o.manual && !ids) {
     where += ' AND (p.lastSyncedAt IS NULL OR p.lastSyncedAt < ?)';
     args.push(new Date(Date.now() - Math.max(0, syncMinutes * 60_000 - D2C_SYNC.FRESH_SLACK_MS)));
