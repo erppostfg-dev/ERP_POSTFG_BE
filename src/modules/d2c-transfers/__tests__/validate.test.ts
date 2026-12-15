@@ -74,9 +74,13 @@ describe('validateRows: a clean transfer', () => {
     ]);
   });
 
-  it('GMV = MRP x qty, PO value = 15% of MRP x qty', () => {
+  it('GMV = MRP x qty, PO value = 15% of MRP x qty (MRP below 1: in full)', () => {
     expect(pricesOf(499, 10)).toEqual({ gmv: 4990, poValue: 748.5 });
     expect(pricesOf(333, 7)).toEqual({ gmv: 2331, poValue: 349.65 });
+    // an MRP below 1 counts in full (2026-12-15: CBDT_Kitbox at MRP 0.01 went out at price 0)
+    expect(pricesOf(0.01, 1000)).toEqual({ gmv: 10, poValue: 10 });
+    expect(pricesOf(0.99, 3)).toEqual({ gmv: 2.97, poValue: 2.97 });
+    expect(pricesOf(1, 10)).toEqual({ gmv: 10, poValue: 1.5 });
   });
 
   it('accepts DD-MM-YYYY, lower-case priority / type / channel, and an explicit expiry', () => {
