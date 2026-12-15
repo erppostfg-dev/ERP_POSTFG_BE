@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ERROR_CODES, type QcPortal } from '../../../constants';
+import { ERROR_CODES, QC_NYKAA_LOGIN_TEXT, type QcPortal } from '../../../constants';
 import { appError } from '../../../utils/AppError';
 import { FetchDeps, fetchPortals, Ledger, OnPortalAsk } from '../qc/portals/fetch';
 import { LedgerEntry, ledgerKey, LoginDay, loginDayKey, loginRefusal } from '../qc/portals/ledger';
@@ -65,7 +65,11 @@ const clicking = (outcome: (job: PortalJob, report: string) => Partial<PortalJob
   return res;
 };
 
-const setup = (o: { job?: JobFn; ledger?: ReturnType<typeof memLedger>; refused?: string | null; intakeOk?: boolean; creds?: boolean; now?: number } = {}) => {
+const setup = (o: {
+  job?: JobFn; ledger?: ReturnType<typeof memLedger>; refused?: string | null; intakeOk?: boolean; creds?: boolean; now?: number;
+  /** Why Nykaa's person login may not be used (default: it is connected and working). */
+  personLogin?: string | null;
+} = {}) => {
   const events: string[] = [];
   const ledger = o.ledger ?? memLedger();
   const job = o.job ?? clicking(() => ({}));
@@ -82,6 +86,7 @@ const setup = (o: { job?: JobFn; ledger?: ReturnType<typeof memLedger>; refused?
     ledger,
     intake: async (rep) => (o.intakeOk === false ? { ok: false, problem: 'no header row' } : { ok: true, rows: rep.report === 'grn' ? 12 : 30 }),
     creds: () => (o.creds === false ? { missing: 'ZEPTO_USER / ZEPTO_PASSWORD' } : { creds: { user: 'u', password: 'p', pan: 'x' } }),
+    personLogin: async () => o.personLogin ?? null,
   };
   return { deps, events, ledger };
 };
@@ -168,22 +173,36 @@ describe('fetchPortals (the B2B build\'s portal step, 2026-12-03)', () => {
     expect(res.map((r) => r.status)).toEqual(['skipped', 'skipped', 'failed', 'failed', 'failed', 'failed', 'failed']);
   });
 
-  it('Nykaa: one login with a code a day - the second ask is refused, with why', async () => {
+  it('Nykaa never logs in from the server: a login ask is refused and never counted (2026-12-14)', async () => {
     const answers: string[] = [];
     const job: JobFn = async (j, onAsk) => {
       if (j.portal === 'nykaa') {
-        for (let i = 0; i < 2; i++) {
-          const a = await onAsk({ type: 'ask', id: 9, op: 'login' });
-          answers.push(a.ok ? 'ok' : `no: ${a.reason}`);
-        }
+        const a = await onAsk({ type: 'ask', id: 9, op: 'login' });
+        answers.push(a.ok ? 'ok' : `no: ${a.reason}`);
       }
       return clicking(() => ({}))(j, onAsk);
     };
     const { deps, ledger } = setup({ job });
     await fetchPortals(deps);
-    expect(answers[0]).toBe('ok');
-    expect(answers[1]).toMatch(/^no: the 1 login\(s\) allowed today were used/);
-    expect(ledger.logins.get(loginDayKey('nykaa', DAY))?.count).toBe(1);
+    expect(answers).toEqual(['no: nykaa never logs in from the server']);
+    expect(ledger.logins.get(loginDayKey('nykaa', DAY))).toBeUndefined();
+  });
+
+  it.each([
+    ['not connected', QC_NYKAA_LOGIN_TEXT.MISSING],
+    ['stopped working', QC_NYKAA_LOGIN_TEXT.STOPPED],
+  ])('Nykaa %s: no job, no browser - login needed with the plain reason', async (_c, why) => {
+    const { deps, events } = setup({ personLogin: why });
+    const res = await fetchPortals(deps);
+    expect(events.some((e) => e.startsWith('job nykaa'))).toBe(false);
+    expect(res.filter((r) => r.portal === 'nykaa').map((r) => [r.status, r.message])).toEqual([['login_needed', why], ['login_needed', why]]);
+    expect(events.filter((e) => e.startsWith('job ')).length).toBeGreaterThan(0); // the other portals still run
+  });
+
+  it('Nykaa with no working login: what was downloaded earlier today stays done', async () => {
+    const ledger = memLedger([{ portal: 'nykaa', report: 'soh', day: DAY, runId: '40', claimedAt: 'x', clickedAt: 'y', downloadedAt: new Date(NOON).toISOString(), rows: 5 }]);
+    const res = await fetchPortals(setup({ ledger, personLogin: QC_NYKAA_LOGIN_TEXT.STOPPED }).deps);
+    expect(res.filter((r) => r.portal === 'nykaa').map((r) => r.status)).toEqual(['already', 'login_needed']);
   });
 
   it('other portals have no daily login cap', async () => {

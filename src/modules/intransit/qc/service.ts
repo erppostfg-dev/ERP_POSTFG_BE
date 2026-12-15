@@ -8,7 +8,8 @@ import { readQcFile, tableCsv } from './files';
 import { storageOn } from '../s3/scope';
 import type { PortalReportStatus } from './portals/fetch';
 import { robotsAllowed } from './portals/guard';
-import { LedgerEntry, readDay } from './portals/ledger';
+import { LedgerEntry, readDay, readLoginDay } from './portals/ledger';
+import { PersonLoginView, personLoginView, readPersonLogin } from './portals/person-login';
 import { grnHistoryOf, mergeIntoHistory, resolveQcInputs, saveQcInput } from './store';
 
 /*
@@ -46,12 +47,18 @@ export interface QcPortalsDay {
     /** How the latest build of the day ended for it. */
     status: string | null; message: string | null;
   }[];
+  /** A person's login for a robot (Connect Nykaa, 2026-12-14): who connected it, when it worked / stopped; never the token. */
+  logins: { nykaa: PersonLoginView };
 }
 
 const portalsDay = async (day: string, latest: RunView | null): Promise<QcPortalsDay> => {
   const allowed = robotsAllowed({ storage: storageOn(), db: AppDataSource.isInitialized });
   const ledger: LedgerEntry[] = AppDataSource.isInitialized ? await readDay(day).catch(() => []) : [];
   const built = (((latest?.result ?? {}) as { portals?: PortalReportStatus[] | null }).portals ?? []);
+  const nykaa = personLoginView(
+    await readPersonLogin('nykaa').catch(() => null),
+    AppDataSource.isInitialized ? await readLoginDay('nykaa', day).catch(() => null) : null,
+  );
   return {
     robots: { enabled: allowed.ok, reason: allowed.reason, lookOnly: env.intransit.qcRobots.lookOnly },
     reports: QC_PORTAL_REPORTS.map((r) => {
@@ -63,6 +70,7 @@ const portalsDay = async (day: string, latest: RunView | null): Promise<QcPortal
         status: b?.status ?? null, message: b?.message ?? e?.message ?? null,
       };
     }),
+    logins: { nykaa },
   };
 };
 

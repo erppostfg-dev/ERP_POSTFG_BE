@@ -9,7 +9,7 @@ import { NykaaRow, nykaaTopId, parseNykaaRow, pickNykaaRow } from './rows';
  *   SOH: Planning > Catalogue & Inventory > Download Report > "Inventory Details" > Download Report
  *   GRN: GRN listing > Download > "Download Reports" dialog (its own default dates) > Download (the GRN Report)
  * Both only START a report: the file is downloaded from Report History (/download-history) when Complete. The robot
- * cannot log in again later (one login a day), so its job looks longer (QC_NYKAA_LOOK_MIN).
+ * reuses a person's login (Connect Nykaa, 2026-12-14) and is visited once a build, so its job looks longer (QC_NYKAA_LOOK_MIN).
  */
 
 const ROWS = `[...document.querySelectorAll('tbody tr')].map((tr) => tr.innerText || '')`;

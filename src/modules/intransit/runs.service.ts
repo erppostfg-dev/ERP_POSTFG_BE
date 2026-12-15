@@ -701,7 +701,7 @@ export const runSellerHubJob = async <T>(
     return (await withWorkerSlot(onLog, work, more.signal, robotGapMs())) as T;
   } finally {
     if (loaded) {
-      await cachesOut(dir, loaded).catch((err: unknown) => onLog(`(the saved login was not stored back: ${err instanceof Error ? err.message : String(err)})`));
+      await cachesOut(dir, loaded, onLog).catch((err: unknown) => onLog(`(the saved login was not stored back: ${err instanceof Error ? err.message : String(err)})`));
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
@@ -1107,7 +1107,7 @@ const execute = async (id: string): Promise<void> => {
       if (stored) {
         await setStep(INTRANSIT_STEP.SAVING);
         const published = await storeOrKeep('the build', async () => {
-          if (loaded) await cachesOut(caches, loaded);
+          if (loaded) await cachesOut(caches, loaded, onLog);
           return publishBuild(run, dir);
         });
         reportPath = published.report ? `s3:${published.report}` : null;
@@ -1157,7 +1157,7 @@ const execute = async (id: string): Promise<void> => {
       commit();
       if (stored) {
         const keys = await storeOrKeep('the fetch', async () => {
-          if (loaded) await cachesOut(caches, loaded);
+          if (loaded) await cachesOut(caches, loaded, onLog);
           return storeConnectorFiles(run, exportTo, result, day);
         });
         (result as ConnectorResult & { files?: Record<string, string> }).files = keys;

@@ -70,7 +70,7 @@ import { createGunzip, createGzip } from 'zlib';
  *                                          -> 202 the queued fetch; its good files become the inputs of that day. A past
  *                                          day fetches only what can be fetched for any day (400 when nothing is left).
  *                                          409 while one runs for that source
- *   POST   /intransit/robots/:source/login myntra; { cookies, localStorage? } from a person's browser (the ERP Robot Login
+ *   POST   /intransit/robots/:source/login myntra | nykaa; { cookies, localStorage?, sessionStorage? } from a person's browser (the ERP Robot Login
  *                                          extension, 2026-11-02): kept as the robot's saved login, then a GRN fetch is
  *                                          started with it: { data: { portal, cookies, check (the run) | null, checkError } }.
  *                                          422 when the browser is not logged in to the portal (robot-login.ts)
@@ -465,7 +465,7 @@ router.post(INTRANSIT_ROUTES.CONNECTOR, ...editor, async (req, res, next) => {
 
 router.post(INTRANSIT_ROUTES.ROBOT_LOGIN, ...editor, async (req, res, next) => {
   try {
-    res.json({ data: await saveRobotLogin(req.params.source, (req.body ?? {}) as { cookies?: unknown; localStorage?: unknown }, who(req)) });
+    res.json({ data: await saveRobotLogin(req.params.source, (req.body ?? {}) as { cookies?: unknown; localStorage?: unknown; sessionStorage?: unknown }, who(req)) });
   } catch (err) {
     next(err);
   }

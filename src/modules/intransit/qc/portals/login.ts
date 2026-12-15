@@ -1,8 +1,10 @@
+import fs from 'fs/promises';
 import type { BrowserContext, Page } from 'playwright';
-import { QC_PORTAL_URLS, QcPortal } from '../../../../constants';
+import { QC_NYKAA_LOGIN_TEXT, QC_PORTAL_URLS, QcPortal } from '../../../../constants';
 import { getGmail } from '../../../email-intake/gmail.client';
 import { waitForPortalOtp } from '../../../email-intake/otp-mail';
-import { bodyText, Log, pageState, savePortalSession, sessionSavedAt } from './browser';
+import { bodyText, Log, markLoginDead, pageState, savePortalSession, sessionSavedAt } from './browser';
+import { personLoginOf, personLoginRefusal } from './person-login';
 import { findOtpBoxes, OtpBoxes, typeOtp } from './otp-input';
 import { instamartLoggedIn } from './rows';
 import type { PortalCreds } from './types';
@@ -31,9 +33,11 @@ export interface LoginGate {
  * (Blinkit, lab 2026-12-01: "rate limited / banned temporarily") and an image CAPTCHA (Nykaa after ~5 logins a day,
  * lab 2026-11-19). Returns what it is, or null.
  */
-export const blockedPage = (text: string, hasCaptchaInput = false): string | null => {
+export const blockedPage = (text: string, hasCaptchaInput = false, hasCaptchaFrame = false): string | null => {
   const cloudflare = /sorry, you have been blocked|you are being rate limited|rate limited|banned (you )?temporarily|attention required!?\s*\|?\s*cloudflare|checking your browser before|verify you are human|performing security verification/i;
   if (cloudflare.test(text)) return "the site's bot check (Cloudflare) refused the robot";
+  // a picture check in a frame (Google reCAPTCHA / hCaptcha) has no captcha word on the page itself (Nykaa, 2026-12-14)
+  if (hasCaptchaFrame) return 'a CAPTCHA (picture check) was shown';
   if (hasCaptchaInput || /\bcaptcha\b|(enter|type) the (characters|text) (you see|shown)|i'm not a robot/i.test(text)) return 'a CAPTCHA was shown';
   return null;
 };
@@ -41,9 +45,49 @@ export const blockedPage = (text: string, hasCaptchaInput = false): string | nul
 // visible ones only: many sites carry an invisible reCAPTCHA badge that blocks nothing
 const CAPTCHA_INPUT = 'input[name*="captcha" i]:visible, input[id*="captcha" i]:visible, input[placeholder*="captcha" i]:visible, img[alt*="captcha" i]:visible, img[src*="captcha" i]:visible';
 
+/** The picture check's challenge frames (the invisible badge is another frame and is not matched). */
+const CAPTCHA_FRAME = 'iframe[src*="recaptcha/api2/bframe"], iframe[src*="recaptcha/enterprise/bframe"], iframe[title*="recaptcha challenge" i], iframe[src*="hcaptcha.com"][src*="challenge"]';
+
+export interface FrameLook {
+  visible: boolean;
+  opacity: number;
+  box: { x: number; y: number; width: number; height: number } | null;
+}
+
+/**
+ * A challenge frame a person would see: visible, not faded out, a real size, inside the window. An idle frame is kept
+ * hidden or off-screen by the page; a wrong "shown" would keep the robot off that portal for the day.
+ */
+export const frameShown = (f: FrameLook, vp: { width: number; height: number }): boolean => {
+  if (!f.visible || !(f.opacity > 0) || !f.box) return false;
+  const { x, y, width, height } = f.box;
+  return width > 50 && height > 50 && x + width > 0 && y + height > 0 && x < vp.width && y < vp.height;
+};
+
+// runs in the page (string-free so the server's tsconfig needs no DOM types): the lowest opacity up the tree
+const minOpacity = (el: unknown): number => {
+  const g = globalThis as unknown as { getComputedStyle(n: unknown): { opacity: string } };
+  let o = 1;
+  for (let n = el as { parentElement: unknown } | null; n; n = n.parentElement as { parentElement: unknown } | null) o = Math.min(o, Number(g.getComputedStyle(n).opacity));
+  return o;
+};
+
+const captchaFrameShown = async (page: Page): Promise<boolean> => {
+  const vp = page.viewportSize() ?? { width: 1500, height: 900 };
+  for (const frame of await page.locator(CAPTCHA_FRAME).all().catch(() => [])) {
+    const look: FrameLook = {
+      visible: await frame.isVisible().catch(() => false),
+      opacity: await frame.evaluate(minOpacity).catch(() => 0),
+      box: await frame.boundingBox().catch(() => null),
+    };
+    if (frameShown(look, vp)) return true;
+  }
+  return false;
+};
+
 /** What blocks the robot on this page now, or null. */
 const pageBlock = async (page: Page): Promise<string | null> =>
-  blockedPage(await bodyText(page), (await page.locator(CAPTCHA_INPUT).count().catch(() => 0)) > 0);
+  blockedPage(await bodyText(page), (await page.locator(CAPTCHA_INPUT).count().catch(() => 0)) > 0, await captchaFrameShown(page));
 
 interface PortalLogin {
   /** Opened first with a saved login; a logged-out browser must land on the login page or show it. */
@@ -51,7 +95,9 @@ interface PortalLogin {
   loginUrl: string;
   loggedIn(page: Page): Promise<boolean>;
   /** Fill the first screen(s) and press the button that makes the portal mail the code. */
-  requestOtp(page: Page, c: PortalCreds): Promise<void>;
+  requestOtp?(page: Page, c: PortalCreds): Promise<void>;
+  /** Only a person's login is used (Connect Nykaa): never the login form, never a code (2026-12-14). */
+  personLogin?: true;
   enterOtp?(page: Page, boxes: OtpBoxes, code: string): Promise<void>;
   /** After the login, on to the page the work starts from (Instamart: the Supply Portal). */
   afterLogin?(page: Page): Promise<void>;
@@ -155,16 +201,12 @@ const LOGINS: Record<QcPortal, PortalLogin> = {
     afterLogin: toSupply,
     maxSessionAgeMs: 60 * 60_000,
   },
-  // seller.nykaa.com/login: email > "Login to Nykaa" > /auth/verify, 6 boxes > Verify; no password (lab 2026-11-19).
-  // Robot-only login (user 2026-12-01); at most QC_NYKAA_MAX_LOGINS_PER_DAY logins with a code (its CAPTCHA came after ~5).
+  // seller.nykaa.com: from 2026-12-14 the robot only reuses a person's login (Connect Nykaa on the B2B page): Nykaa's
+  // reCAPTCHA picture check stops every login from the server, so its login form is never opened and no code is asked for.
   nykaa: {
     homeUrl: QC_PORTAL_URLS.nykaa.history,
     loginUrl: QC_PORTAL_URLS.nykaa.login,
-    async requestOtp(page, c) {
-      await page.locator('input[name="email"]').fill(c.user);
-      await page.getByRole('button', { name: /Login to Nykaa/i }).click();
-      await page.waitForURL(/\/auth\/verify/, { timeout: 30_000 });
-    },
+    personLogin: true,
     loggedIn: notOnLogin(/\/(login|auth)\b/i),
   },
   // partnersbiz.com (Blinkit): email > "Request OTP" > 6 boxes > "Submit OTP"; no password (lab 2026-11-25). The login
@@ -204,6 +246,48 @@ const stopIfBlocked = async (portal: QcPortal, page: Page, gate: LoginGate | und
   throw new LoginNeeded(`${portal}: ${why} - not tried again today; upload the file by hand`);
 };
 
+/** A visit stopped by an error: a CAPTCHA on the page is said as such (blocked today), anything else as it came. */
+const stoppedBy = async (portal: QcPortal, page: Page, gate: LoginGate | undefined, log: Log, err: unknown): Promise<LoginNeeded> => {
+  if (err instanceof LoginNeeded) return err;
+  try {
+    await stopIfBlocked(portal, page, gate, log);
+  } catch (blocked) {
+    if (blocked instanceof LoginNeeded) return blocked;
+  }
+  return new LoginNeeded(`${portal}: ${firstLine(err)}`);
+};
+
+/**
+ * A person's login only (Nykaa, 2026-12-14): opens the portal with it; on the login page = it stopped working (marked
+ * in the saved file, which keeps who connected it). Never the login form, never a code; an error is not "stopped".
+ */
+const personLoginPortal = async (
+  portal: QcPortal, robot: PortalLogin, page: Page, context: BrowserContext, sessionFile: string, log: Log, gate?: LoginGate,
+): Promise<{ codeUsedAt: null }> => {
+  const p = personLoginOf(await fs.readFile(sessionFile, 'utf8').catch(() => null));
+  const refusal = personLoginRefusal(p);
+  if (refusal) throw new LoginNeeded(`${portal}: ${refusal}`);
+  const at = (iso: string | null | undefined): string => (iso ? istHhmm(Date.parse(iso)) : '?');
+  const who = `connected at ${at(p?.connectedAt)} by ${p?.connectedBy ?? '?'}`;
+  try {
+    await page.goto(robot.homeUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(4_000);
+    await stopIfBlocked(portal, page, gate, log);
+    await tryAfterLogin(robot, page, log, portal);
+    if (await robot.loggedIn(page)) {
+      log(`${portal}: logged in (saved login ${who})`);
+      await savePortalSession(context, sessionFile);
+      return { codeUsedAt: null };
+    }
+  } catch (err) {
+    log(`${portal}: page when the visit stopped: ${await pageState(page)}`);
+    throw await stoppedBy(portal, page, gate, log, err);
+  }
+  log(`${portal}: the saved login stopped working (${who}; ${p?.workedAt ? `last worked at ${at(p.workedAt)}` : 'never worked for the robot'}); page: ${await pageState(page)}`);
+  await markLoginDead(sessionFile);
+  throw new LoginNeeded(`${portal}: ${QC_NYKAA_LOGIN_TEXT.STOPPED}`);
+};
+
 /**
  * Logs in (saved login, else the mailed code) and leaves the page logged in; the login is saved in `sessionFile`.
  * Returns the IST time a code was used (null = the saved login worked). Throws LoginNeeded when it cannot.
@@ -212,6 +296,7 @@ export const loginPortal = async (
   portal: QcPortal, page: Page, context: BrowserContext, c: PortalCreds, sessionFile: string, log: Log, gate?: LoginGate,
 ): Promise<{ codeUsedAt: string | null }> => {
   const robot = LOGINS[portal];
+  if (robot.personLogin) return personLoginPortal(portal, robot, page, context, sessionFile, log, gate);
   const savedAt = await sessionSavedAt(sessionFile);
   const fresh = savedAt !== null && (!robot.maxSessionAgeMs || (savedAt > 0 && Date.now() - savedAt < robot.maxSessionAgeMs));
   const loggedInNow = async (how: string): Promise<{ codeUsedAt: null }> => {
@@ -241,6 +326,8 @@ export const loginPortal = async (
         await page.waitForTimeout(3_000);
       }
     }
+    // never by itself for a person's-login portal (belt: personLoginPortal returned above)
+    if (robot.personLogin || !robot.requestOtp) throw new LoginNeeded(`${portal}: the robot never logs in to ${portal} by itself`);
     const refused = gate ? await gate.mayLogin() : null;
     if (refused) throw new LoginNeeded(`${portal}: no new login - ${refused}`);
     log(`${portal}: logging in (a code will be mailed to the login)`);
@@ -274,7 +361,7 @@ export const loginPortal = async (
     return { codeUsedAt: istHhmm(usedAt) };
   } catch (err) {
     log(`${portal}: page when the login stopped: ${await pageState(page)}`);
-    if (err instanceof LoginNeeded) throw err;
-    throw new LoginNeeded(`${portal}: ${firstLine(err)}`);
+    // a login form behind a picture check times out: say CAPTCHA (blocked today), not "Timeout 30000ms"
+    throw await stoppedBy(portal, page, gate, log, err);
   }
 };

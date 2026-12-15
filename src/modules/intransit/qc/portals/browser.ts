@@ -13,10 +13,23 @@ export type Log = (line: string) => void;
 
 const STEP_TIMEOUT_MS = 60_000;
 
-interface SavedSession {
+export interface SavedSession {
   savedAt?: string;
   sessionStorage?: Record<string, Record<string, string>>;
+  /** A person's login (Connect Nykaa, 2026-12-14): who connected it and when, when it last worked, when it stopped. */
+  connectedAt?: string;
+  connectedBy?: string;
+  workedAt?: string;
+  deadAt?: string;
 }
+
+const readSaved = async (file: string): Promise<SavedSession> => {
+  try {
+    return JSON.parse(await fs.readFile(file, 'utf8')) as SavedSession;
+  } catch {
+    return {};
+  }
+};
 
 /** When the saved login was written (ms), or null when there is none. */
 export const sessionSavedAt = async (file: string): Promise<number | null> => {
@@ -71,15 +84,27 @@ export const openPortalBrowser = async (
 
 const SESSION_STORAGE = `({ origin: location.origin, items: Object.fromEntries(Object.entries(sessionStorage)) })`;
 
-/** Saves the login: cookies, localStorage, IndexedDB, the open pages' sessionStorage, and when. */
+/** Saves the login: cookies, localStorage, IndexedDB, the open pages' sessionStorage, and when. A person's login keeps who connected it, and it worked now. */
 export const savePortalSession = async (context: BrowserContext, file: string): Promise<void> => {
+  const before = await readSaved(file);
+  const now = new Date().toISOString();
+  const person = before.connectedAt ? { connectedAt: before.connectedAt, connectedBy: before.connectedBy, workedAt: now } : {};
   const state = await context.storageState({ indexedDB: true });
   const keptStorage: Record<string, Record<string, string>> = {};
   for (const page of context.pages()) {
     const got = await page.evaluate<{ origin: string; items: Record<string, string> }>(SESSION_STORAGE).catch(() => null);
     if (got && got.origin.startsWith('http') && Object.keys(got.items).length) keptStorage[got.origin] = { ...keptStorage[got.origin], ...got.items };
   }
-  await fs.writeFile(file, JSON.stringify({ ...state, sessionStorage: keptStorage, savedAt: new Date().toISOString() }), 'utf8');
+  await fs.writeFile(file, JSON.stringify({ ...state, sessionStorage: keptStorage, savedAt: now, ...person }), 'utf8');
+};
+
+/** A person's login that no longer works: the token is dropped, who connected it and when it stopped are kept. */
+export const markLoginDead = async (file: string, nowIso = new Date().toISOString()): Promise<void> => {
+  const before = await readSaved(file);
+  const dead: SavedSession & { cookies: []; origins: [] } = {
+    cookies: [], origins: [], connectedAt: before.connectedAt, connectedBy: before.connectedBy, ...(before.workedAt ? { workedAt: before.workedAt } : {}), deadAt: nowIso,
+  };
+  await fs.writeFile(file, JSON.stringify(dead), 'utf8');
 };
 
 /** Where the browser was and what it showed (nobody sees a headless window). Never includes typed values. */

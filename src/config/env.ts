@@ -275,12 +275,10 @@ export const env = {
       zepto: { user: (process.env.ZEPTO_USER ?? '').trim(), password: process.env.ZEPTO_PASSWORD ?? '' },
       purplle: { pan: (process.env.PURPLLE_PAN ?? '').trim(), user: (process.env.PURPLLE_USER ?? '').trim() },
       instamart: { user: (process.env.INSTAMART_USER ?? '').trim() },
-      // R3 (2026-12-08): Nykaa (robot-only login, user 2026-12-01) and Blinkit PartnersBiz
+      // R3 (2026-12-08): Nykaa and Blinkit PartnersBiz; Nykaa from 2026-12-14 only with a person's login (Connect Nykaa)
       nykaa: { user: (process.env.NYKAA_USER ?? '').trim() },
       blinkit: { user: (process.env.BLINKIT_USER ?? '').trim() },
-      /** Nykaa shows an image CAPTCHA after ~5 logins a day: at most this many logins with a mailed code per IST day. */
-      nykaaMaxLogins: num('QC_NYKAA_MAX_LOGINS_PER_DAY', 1),
-      /** Nykaa cannot log in again to collect later, so its job looks this long for its reports (minutes). */
+      /** Nykaa is visited once a build, so its job looks this long for its reports (minutes). */
       nykaaLookMin: num('QC_NYKAA_LOOK_MIN', 10),
       /** The portals the robots open (comma list; blank = all). E.g. drop blinkit while Cloudflare blocks the server. */
       portals: (process.env.QC_ROBOTS_PORTALS ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),

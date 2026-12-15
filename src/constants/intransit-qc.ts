@@ -217,6 +217,18 @@ export const QC_PORTAL_SESSION_FILE: Readonly<Record<QcPortal, string>> = {
  */
 export const QC_PORTAL_NEEDS_NEW_HEADLESS: readonly QcPortal[] = ['nykaa'];
 
+/**
+ * Portals the robot only visits with a person's login (Connect Nykaa on the B2B page, 2026-12-14): Nykaa's reCAPTCHA
+ * picture check stops every login from the server, so the server never opens its login form or asks for a code.
+ */
+export const QC_PERSON_LOGIN_PORTALS: readonly QcPortal[] = ['nykaa'];
+
+/** What the B2B build and page say about the Nykaa login (user 2026-12-14). */
+export const QC_NYKAA_LOGIN_TEXT = {
+  MISSING: 'Nykaa is not connected - press Connect Nykaa on the B2B report page (log in to seller.nykaa.com in your Chrome first), or upload the Nykaa files by hand.',
+  STOPPED: 'The Nykaa login stopped working (someone may have logged out or logged in again) - connect it again and rerun, or upload the files by hand.',
+} as const;
+
 /** How a report of a build ended. */
 export const QC_PORTAL_STATUS = {
   /** downloaded now */

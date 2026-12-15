@@ -53,8 +53,8 @@ export const APP_STATE_KEY = {
   QC_REQUESTS: 'qc:req',
   /**
    * B2B portal robots (2026-12-08): one row per portal per IST day, qc:login:<portal>:<day> = {count, lastAt, blocked} -
-   * the logins with a mailed code (Nykaa: at most QC_NYKAA_MAX_LOGINS_PER_DAY), and a CAPTCHA / Cloudflare block that
-   * stops the portal for the rest of the day.
+   * the logins with a mailed code, and a CAPTCHA / Cloudflare block that stops the portal for the rest of the day (a
+   * fresh Connect Nykaa lifts it once: reopenedAt, 2026-12-14).
    */
   QC_LOGINS: 'qc:login',
   /**

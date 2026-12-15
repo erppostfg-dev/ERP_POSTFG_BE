@@ -134,6 +134,8 @@ export interface LoginDay {
   lastAt?: string | null;
   blocked?: string | null;
   blockedAt?: string | null;
+  /** A person connected a fresh login after the block (Connect Nykaa): the block was lifted once that day (2026-12-14). */
+  reopenedAt?: string | null;
 }
 
 export const loginDayKey = (portal: QcPortal, day: string): string => `${APP_STATE_KEY.QC_LOGINS}:${portal}:${day}`;
@@ -172,6 +174,25 @@ export const claimLogin = async (portal: QcPortal, day: string, max: number | nu
   )) as { affectedRows?: number };
   if (res.affectedRows === 1) return { ok: true };
   return { ok: false, reason: loginRefusal(await readLoginDay(portal, day), max) ?? 'not allowed now' };
+};
+
+/**
+ * A fresh person's login lifts the day's block ONCE (user 2026-12-14): one UPDATE that clears `blocked` only when the
+ * day is blocked and was not reopened before. 'lifted' = the next build tries again; 'still-blocked' = it was lifted
+ * once already and a CAPTCHA came again (till tomorrow); null = the day was not blocked.
+ */
+export const reopenLoginDay = async (portal: QcPortal, day: string, nowMs = Date.now()): Promise<'lifted' | 'still-blocked' | null> => {
+  const at = new Date(nowMs);
+  const res = (await AppDataSource.query(
+    `UPDATE ${TABLES.APP_STATE}
+        SET value = JSON_SET(value, '$.blocked', CAST('null' AS JSON), '$.reopenedAt', ?), updated_at = ?
+      WHERE state_key = ?
+        AND JSON_TYPE(JSON_EXTRACT(value, '$.blocked')) = 'STRING'
+        AND (JSON_EXTRACT(value, '$.reopenedAt') IS NULL OR JSON_TYPE(JSON_EXTRACT(value, '$.reopenedAt')) = 'NULL')`,
+    [at.toISOString(), at, loginDayKey(portal, day)],
+  )) as { affectedRows?: number };
+  if (res.affectedRows === 1) return 'lifted';
+  return (await readLoginDay(portal, day))?.blocked ? 'still-blocked' : null;
 };
 
 /** Marks the portal blocked for the rest of the day (CAPTCHA / Cloudflare). */
