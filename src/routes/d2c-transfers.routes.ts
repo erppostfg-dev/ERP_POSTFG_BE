@@ -22,6 +22,7 @@ import { connectSession as connectUniwareSession } from '../modules/d2c-transfer
 import { uniwareSessionView } from '../modules/d2c-transfers/uniware-docs/keep-alive';
 import { d2cAlerts } from '../modules/d2c-transfers/setup-check';
 import { startSync, syncStatus } from '../modules/d2c-transfers/sync.service';
+import { startVendorItemsRun } from '../modules/d2c-transfers/vendor-items';
 import { changeExpiry, checkId, createFromForm, editDraft } from '../modules/d2c-transfers/transfers.service';
 import { importUpload, previewUpload, templateCsv, UploadFile } from '../modules/d2c-transfers/upload.service';
 import { changesSince, lastLogId, onShipmentChange, ShipmentChange, startLive } from '../modules/po-overview/po-overview.live';
@@ -72,6 +73,10 @@ import { logError } from '../utils/classify-error';
  *   GET   /d2c-transfers/auto-report?days=30 (viewer) inward POs with / without their invoice PDF (and why); same-city
  *                                            packages: inward PO made by the tool / by hand / missed / blocked by setup (and why)
  *   GET   /d2c-transfers/alerts              (viewer) packages with two live inward POs in Uniware + the setup check (what to fix in Masters)
+ *                                            + the supplier lists step's record (vendorItems)
+ *   POST  /d2c-transfers/vendor-items/run    (editor) { vendor, facility, dryRun? } Fix now: products missing from that vendor's list at
+ *                                            that warehouse added (live only) + its refused inward POs retried -> 202 { state: started };
+ *                                            400 when no failed inward PO waits on that list, 409 INTRANSIT_BUSY while a run goes on
  * phase 7 (inward POs at the receiving facility, one per dispatched invoice; GRN read by the sync):
  *   GET   /d2c-transfers/invoices?tab=create_inward_po|inward_pos&<list filters>&page=&pageSize=   (viewer) invoice rows
  *   POST  /d2c-transfers/create-inward-po        { invoiceIds } -> 202 job (GET /jobs/:jobId reads it too); gate = the receiving facility
@@ -279,6 +284,8 @@ router.get(D2C_ROUTES.AUTO_REPORT, ...viewer, send((req) => autoReport(req.query
 
 // two live inward POs for one package + the setup check (2026-12-14)
 router.get(D2C_ROUTES.ALERTS, ...viewer, send(() => d2cAlerts()));
+// Fix now (2026-12-15): products missing from a vendor's list at a warehouse added + its refused inward POs retried (background)
+router.post(D2C_ROUTES.VENDOR_ITEMS_RUN, ...editor, send((req) => startVendorItemsRun(req.body, actor(req)), 202));
 
 router.get(D2C_ROUTES.ONE_EVENTS, ...viewer, send((req) => transferEvents(checkId(req.params.id))));
 router.get(D2C_ROUTES.ONE, ...viewer, send((req) => getTransfer(checkId(req.params.id))));

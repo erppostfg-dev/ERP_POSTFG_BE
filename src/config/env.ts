@@ -32,6 +32,7 @@ export const LAPTOP_MODE_OFF = {
   D2C_OPEN_SALE_MAIL_LIVE: 'false',
   D2C_AUTO_INWARD_LIVE: 'false',
   D2C_INVOICE_ATTACH_LIVE: 'false',
+  D2C_VENDOR_ITEMS_LIVE: 'false',
 } as const;
 
 /**
@@ -383,6 +384,11 @@ export const env = {
       facilities: (process.env.D2C_AUTO_INWARD_FACILITIES ?? '').split(',').map((x) => x.trim()).filter(Boolean),
       since: (process.env.D2C_AUTO_INWARD_SINCE ?? '').trim() || null,
     },
+    /**
+     * Supplier lists auto-fix (2026-12-15, vendor-items.ts): LIVE flag (prod only) to add missing products to a vendor's
+     * list in Uniware and retry the refused inward POs; warehouses = the auto inward list (autoInward.facilities).
+     */
+    vendorItems: { liveFlag: flag('D2C_VENDOR_ITEMS_LIVE') },
     /**
      * Invoice PDF onto the inward PO in Uniware (2026-12-09, uniware-docs/): LIVE flag (prod only); the key that encrypts
      * the saved Uniware web login (base64, 32 bytes); without it Connect Uniware is refused.

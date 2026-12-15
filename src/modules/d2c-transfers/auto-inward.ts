@@ -4,7 +4,7 @@ import { D2C_INWARD_PO, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STAGE, D2C_SY
 import { LOG_SOURCE } from '../../constants/logging';
 import { log } from '../../utils/logger';
 import { sleep } from '../intransit/sources/http';
-import { currentLiveMode, LiveMode } from './auto-mode';
+import { currentLiveMode, facilityAllowed, LiveMode } from './auto-mode';
 import { HandPoLookup } from './hand-po';
 import { createInwardFor } from './inward-po.service';
 import { addDays, todayIst } from './reference';
@@ -46,9 +46,8 @@ export interface AutoInwardCounts {
   notes: string[];
 }
 
-/** Is this receiving facility allowed ('*' = all)? */
-export const facilityAllowed = (code: string | null, allowed: string[]): boolean =>
-  !!code && (allowed.includes('*') || allowed.some((a) => a.toLowerCase() === code.toLowerCase()));
+/** Is this receiving facility allowed ('*' = all)? Kept in auto-mode.ts since 2026-12-15 (the supplier lists step uses it too). */
+export { facilityAllowed };
 
 /** The mode of the automatic step: the shared guard, then the Uniware write switches, SINCE and the allow-list. */
 export const autoInwardModeOf = (

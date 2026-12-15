@@ -84,6 +84,8 @@ export const D2C_STATE_KEY = {
   HAND_PO_PREFIX: 'd2c:hand-po:',
   /** Packages with two live inward POs in Uniware (the tool's + one made by hand): open / resolved cases (2026-12-14, po-duplicates.ts). */
   PO_DUPLICATES: 'd2c:po-duplicates',
+  /** Supplier lists auto-fix: pairs, today's add count, tried invoices, vendor lists (2026-12-15, vendor-items.ts). */
+  VENDOR_ITEMS: 'd2c:vendor-items',
   /** What the migration inserted (channels, permission rows), for its down(). */
   MIGRATION: 'd2c:migration',
 } as const;
@@ -403,6 +405,8 @@ export const D2C_ROUTES = {
   /** Two live inward POs for one package + the setup check (2026-12-14). */
   ALERTS: '/alerts',
   OPEN_SALE_MAIL_RUN: '/open-sale-mail/run',
+  /** Fix now (2026-12-15): { vendor, facility, dryRun? } -> 202: missing products onto a supplier's list + retry. */
+  VENDOR_ITEMS_RUN: '/vendor-items/run',
   /** Phase 7: inward POs (one per dispatched invoice) + GRN + variance reason. */
   INVOICES: '/invoices',
   CREATE_INWARD_PO: '/create-inward-po',
@@ -474,6 +478,13 @@ export const D2C_UNIWARE = {
    */
   PO_FIELD_REFERENCE_NO: 'ReferenceNo',
   PO_FIELD_REFERENCE: 'ReferenceOrder',
+  /*
+   * Supplier lists (2026-12-15, vendor-items.ts; one test write on TEST_FACILITY the same day): add one product to a
+   * vendor's list at the Facility header's warehouse (an upsert: only ever sent for products absent from a fresh
+   * export); the vendors of a warehouse (dateRange FILTERS by date: always the wide range).
+   */
+  VENDOR_ITEM_UPSERT: '/services/rest/v1/purchase/vendorItemType/createOrEdit',
+  GET_VENDORS: '/services/rest/v1/purchase/vendor/getVendors',
 } as const;
 
 /**
@@ -538,7 +549,57 @@ export const D2C_HAND_PO = {
 } as const;
 
 /** The setup check of D2C Transfers (2026-12-14, setup-check.ts): rows read, lines per list, memo of the answer. */
-export const D2C_SETUP = { MAX_ROWS: 2000, LIST_MAX: 50, CACHE_MS: 60_000 } as const;
+export const D2C_SETUP = { MAX_ROWS: 2000, LIST_MAX: 50, CACHE_MS: 60_000, SKUS_MAX: 20 } as const;
+
+/**
+ * Supplier lists auto-fix (user, 2026-12-15; vendor-items.ts): an inward PO refused with "Item not configured to purchase
+ * from vendor sku:X" -> the products COMPLETELY ABSENT from that vendor's list at that warehouse (fresh Vendor Item
+ * Master export) are added at price 1, then the failed inward POs are retried. Never a vendor create / edit.
+ */
+export const D2C_VENDOR_ITEMS = {
+  LOCK: 'd2c-vendor-items',
+  /** Product additions (Uniware calls, refused ones too) per IST day. */
+  DAILY_CAP: 50,
+  MAX_PAIRS_PER_RUN: 3,
+  MAX_RETRIES_PER_RUN: 20,
+  /** A pair is read again after this long without new failures (a dry run at most this often). */
+  RECHECK_MS: 6 * 60 * 60_000,
+  /** A warehouse whose list could not be read waits this long. */
+  EXPORT_BACKOFF_MS: 60 * 60_000,
+  /** A warehouse's vendor list (the "did you mean" hint) is read again after this long. */
+  VENDORS_TTL_MS: 6 * 60 * 60_000,
+  /** Vendor lists read per run. */
+  VENDORS_PER_RUN: 3,
+  /** getVendors dateRange start (the end is tomorrow). */
+  VENDORS_FROM: '2010-01-01T00:00:00.000Z',
+  /** Record limits: SKUs per list, pairs, tried invoices, vendors per warehouse, errors per pair, error text. */
+  LIST_MAX: 50,
+  PAIRS_MAX: 100,
+  TRIED_MAX: 500,
+  VENDORS_MAX: 500,
+  ERRORS_MAX: 10,
+  TEXT_MAX: 200,
+  /** Pairs with no failed invoice left are dropped after this long. */
+  IDLE_DROP_MS: 7 * 24 * 60 * 60_000,
+  /** Failed invoices read per run. */
+  CANDIDATES_MAX: 500,
+  EXPORT: {
+    JOB: 'Vendor Item Master',
+    COLUMNS: ['vendorCode', 'vendorSkuCode', 'itemTypeSku', 'enabled'],
+    /** Asked for when the full columns fail. */
+    BASE_COLUMNS: ['vendorCode', 'itemTypeSku'],
+  },
+  /** File headers (lower case). The SKU is the Product Code, never the Vendor SkuCode (they can differ). */
+  HEADERS: {
+    VENDOR: ['vendor code', 'vendorcode'],
+    SKU: ['product code', 'item type sku', 'itemtypesku', 'item sku code', 'sku code'],
+    ENABLED: ['enabled'],
+  },
+} as const;
+
+/** Remark of a retried inward PO's request log row. */
+export const d2cVendorItemsRemark = (vendor: string, facility: string, skus: string[]): string =>
+  (skus.length ? `auto: SKUs added to ${vendor}'s list at ${facility}: ${skus.join(', ')}` : `auto: retried, ${vendor}'s list at ${facility} has every SKU`).slice(0, 500);
 
 /** Sale order item statuses after which the item can no longer be cancelled from the tool (shipped, or already gone). */
 export const D2C_SO_ITEM_DONE: readonly string[] = [

@@ -22,6 +22,7 @@ import { PoDuplicateCounts, runPoDuplicateStep } from './po-duplicates';
 import { invoiceReceivingOf, reconcileInwardPo } from './inward-po.service';
 import { reconcileSo } from './so.service';
 import { receivingOfLocation, testScopeSql } from './test-mode';
+import { runVendorItemsStep, VendorItemCounts } from './vendor-items';
 import {
   grnsToRead, isThrottled, nextDelayOf, planAdoption, planGrn, planSync, runGentle, RunErrors, soDetailOf, typedInwardCodes,
 } from './sync-plan';
@@ -71,6 +72,8 @@ export interface SyncCounts {
   handPo?: HandPoCounts;
   /** Packages with two live inward POs in Uniware (2026-12-14, po-duplicates.ts; full runs only). */
   poDuplicates?: PoDuplicateCounts;
+  /** Supplier lists: products added to vendors' lists, refused inward POs retried (2026-12-15, vendor-items.ts). */
+  vendorItems?: VendorItemCounts;
 }
 export interface SyncRecord {
   lastStartedAt: string | null; lastEndedAt: string | null; lastOkAt: string | null; lastError: string | null;
@@ -431,7 +434,19 @@ export const runSyncPass = async (o: SyncRunOptions = {}): Promise<{ counts: Syn
       // same-city transfers: inward PO at picklist (2026-12-09), live only on prod with its flags (else counted)
       const auto = await runAutoInward(settings, { ids: o.ids, scope, api, held: handHeld });
       counts.autoInward = auto.counts;
-      const inward = auto.throttled ? { throttled: true, notStarted: 0, errors: [] as unknown[] } : await runGentle(await inwardReconcileCandidates(o, scope), { ...gentle, concurrency: 1 }, async (id) => {
+      // supplier lists (2026-12-15): products missing from a vendor's list added + the refused inward POs retried; not on
+      // Sync now of some rows; its own errors never fail the run, a 429 stops the reads below as above
+      let vendorThrottled = false;
+      if (!auto.throttled && !o.ids?.length) {
+        try {
+          const v = await runVendorItemsStep(settings, { scope, api });
+          counts.vendorItems = v.counts;
+          vendorThrottled = v.throttled;
+        } catch (err) {
+          logError(LOG_SOURCE.APP, `${LOG} supplier lists step failed`, err);
+        }
+      }
+      const inward = auto.throttled || vendorThrottled ? { throttled: true, notStarted: 0, errors: [] as unknown[] } : await runGentle(await inwardReconcileCandidates(o, scope), { ...gentle, concurrency: 1 }, async (id) => {
         const r = await reconcileInwardPo(id, { api });
         if (r.checked) counts.reconciledInward = (counts.reconciledInward ?? 0) + 1;
       });
