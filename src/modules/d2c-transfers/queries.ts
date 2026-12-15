@@ -2,7 +2,7 @@ import { AppDataSource } from '../../config/data-source';
 import {
   D2C_DEFAULT_PRIORITY, D2C_EXPORT_LEVEL, D2C_FINAL_STAGES, D2C_LIMITS, D2C_PRICE, D2C_PRIORITIES, D2C_REQUEST_STATE, D2C_SOURCE, D2C_STAGE, D2C_TAB, D2cTab,
   d2cPriorityOrderSql,
-  D2C_PACKAGE_STATUS, ERROR_CODES, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
+  D2C_PACKAGE_STATUS, D2cDispatchedIn, ERROR_CODES, isPepimsDispatched, pepimsDispatchedSql, pepimsReadyInvoiceSql, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
 } from '../../constants';
 import { DetailsPurchaseOrder, MasterPurchaseOrder } from '../../entities';
 import { appError } from '../../utils/AppError';
@@ -57,14 +57,16 @@ export const sameCitySql = (pAlias: string): string => cityEq(
   `(SELECT rcf.pickup_location FROM ${TABLES.DETAILS_CHANNELS} rcd JOIN ${TABLES.MASTER_FACILITIES} rcf ON rcf.id = rcd.transfer_facility_id WHERE rcd.id = ${pAlias}.locationId)`,
 );
 /**
- * An invoice row ready for its inward PO (alias i, transfer alias p): dispatched, or - same city - its picklist is made
+ * An invoice row ready for its inward PO (alias i): dispatched in Uniware, or dispatched in PEPIMS (`pepims`: the
+ * transfer's condition; the package invoiced and not cancelled - user, 2026-12-15), or - same city - its picklist is made
  * (user, 2026-12-09). The invoice tabs have sf / rf joined; elsewhere the cities are read by subquery.
  */
-const readySql = (iAlias: string, city: string) => `(${iAlias}.dispatched_at IS NOT NULL OR (${iAlias}.package_status IN ${PICKLIST_IN} AND ${city}))`;
+const readySql = (iAlias: string, city: string, pepims: string) =>
+  `(${iAlias}.dispatched_at IS NOT NULL OR (${pepims} AND ${pepimsReadyInvoiceSql(iAlias)}) OR (${iAlias}.package_status IN ${PICKLIST_IN} AND ${city}))`;
 const TAB_SQL: Record<D2cTab, string> = {
   [D2C_TAB.DRAFT]: `p.transferStage = '${D2C_STAGE.DRAFT}'`,
   [D2C_TAB.SALE_ORDERS]: `p.soState = '${R.CREATED}' AND p.transferStage <> '${D2C_STAGE.CANCELLED}' AND ${BALANCE} > 0`,
-  [D2C_TAB.CREATE_INWARD_PO]: `EXISTS (SELECT 1 FROM ${I} ti WHERE ti.po_uid = p.uid AND ${readySql('ti', sameCitySql('p'))} AND (ti.inward_po_state IS NULL OR ti.inward_po_state = '${R.FAILED}'))`,
+  [D2C_TAB.CREATE_INWARD_PO]: `EXISTS (SELECT 1 FROM ${I} ti WHERE ti.po_uid = p.uid AND ${readySql('ti', sameCitySql('p'), pepimsDispatchedSql('p'))} AND (ti.inward_po_state IS NULL OR ti.inward_po_state = '${R.FAILED}'))`,
   [D2C_TAB.INWARD_POS]: `p.transferStage <> '${D2C_STAGE.CLOSED}' AND EXISTS (SELECT 1 FROM ${I} ti WHERE ti.po_uid = p.uid AND ti.inward_po_state IN ('${R.REQUESTED}', '${R.CREATED}', '${R.UNKNOWN}'))`,
   [D2C_TAB.OVERVIEW]: '1 = 1',
 };
@@ -170,7 +172,7 @@ const enrich = async (heads: HeadRow[]): Promise<D2cListItem[]> => {
     ),
     AppDataSource.query<Record<string, unknown>[]>(
       `SELECT po_uid uid, COUNT(*) invoices, SUM(dispatched_at IS NOT NULL) dispatched,
-              SUM(${readySql(I, `EXISTS (SELECT 1 FROM ${P} ap WHERE ap.uid = ${I}.po_uid AND ${sameCitySql('ap')})`)} AND (inward_po_state IS NULL OR inward_po_state = ?)) awaiting,
+              SUM(${readySql(I, `EXISTS (SELECT 1 FROM ${P} ap WHERE ap.uid = ${I}.po_uid AND ${sameCitySql('ap')})`, `EXISTS (SELECT 1 FROM ${P} dp WHERE dp.uid = ${I}.po_uid AND ${pepimsDispatchedSql('dp')})`)} AND (inward_po_state IS NULL OR inward_po_state = ?)) awaiting,
               SUM(inward_po_state IN (?, ?, ?)) inward_pos,
               SUM(grn_completed_at IS NOT NULL AND received_units <> units AND variance_reason IS NULL) variance_open
          FROM ${I} WHERE po_uid IN (?) GROUP BY po_uid`,
@@ -539,7 +541,7 @@ export const nextReference = async (query: Record<string, unknown>) => {
 
 /** Invoice rows of the two invoice tabs (plan 1.3): the transfer filters apply, plus the invoice's own condition. */
 const INVOICE_TAB_SQL: Partial<Record<D2cTab, string>> = {
-  [D2C_TAB.CREATE_INWARD_PO]: `${readySql('i', cityEq('sf.pickup_location', 'rf.pickup_location'))} AND (i.inward_po_state IS NULL OR i.inward_po_state = '${R.FAILED}')`,
+  [D2C_TAB.CREATE_INWARD_PO]: `${readySql('i', cityEq('sf.pickup_location', 'rf.pickup_location'), pepimsDispatchedSql('p'))} AND (i.inward_po_state IS NULL OR i.inward_po_state = '${R.FAILED}')`,
   [D2C_TAB.INWARD_POS]: `p.transferStage <> '${D2C_STAGE.CLOSED}' AND i.inward_po_state IN ('${R.REQUESTED}', '${R.CREATED}', '${R.UNKNOWN}')`,
 };
 const INVOICE_TABS = Object.keys(INVOICE_TAB_SQL) as D2cTab[];
@@ -557,6 +559,8 @@ export interface D2cInvoiceItem {
   id: string; uid: string; transferCode: string; reference: string | null; soCode: string | null; stage: string | null; priority: string | null;
   sender: string | null; receiving: string | null; vendorCode: string | null; vendorMissing: boolean;
   invoiceNo: string | null; shippingPackageCode: string; invoiceDate: string | null; dispatchedAt: string | null; units: number;
+  /** Where the package was seen dispatched (2026-12-15): Uniware, PEPIMS (warehouse status), both; null = neither. */
+  dispatchedIn: D2cDispatchedIn | null; pepimsStatus: string | null;
   inwardPoCode: string | null; inwardPoState: string | null; inwardPoError: string | null; inwardPoStatus: string | null; inwardPoRequestedAt: string | null;
   grnCodes: unknown; receivedUnits: number; grnCompletedAt: string | null; variance: number; varianceOpen: boolean;
   varianceReason: string | null; varianceNote: string | null;
@@ -587,7 +591,7 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
   const [[{ total }], rows, settings] = await Promise.all([
     AppDataSource.query<{ total: string | number }[]>(`SELECT COUNT(*) total ${from} WHERE ${sql}`, w.params),
     AppDataSource.query<Record<string, unknown>[]>(
-      `SELECT i.*, p.uid, p.transferCode, p.poNumber, p.orderNo1, p.transferStage, p.transferPriority, p.facility, p.soState, p.uniwareStatus so_uniware_status, rf.code rcode, rf.pickup_location rcity, sf.pickup_location scity, ${ROUTE_VENDOR} vendor,
+      `SELECT i.*, p.uid, p.transferCode, p.poNumber, p.orderNo1, p.transferStage, p.transferPriority, p.facility, p.soState, p.uniwareStatus so_uniware_status, p.statusWarehouse pepims_wh, rf.code rcode, rf.pickup_location rcity, sf.pickup_location scity, ${ROUTE_VENDOR} vendor,
               (SELECT CONCAT(o.shipping_package_code, ' ', COALESCE(o.inward_po_code, '-')) FROM ${I} o WHERE o.po_uid = i.po_uid AND o.id <> i.id
                   AND o.package_status = '${D2C_PACKAGE_STATUS.CANCELLED}' AND o.inward_po_state IN ('${R.CREATED}', '${R.REQUESTED}', '${R.UNKNOWN}') LIMIT 1) held,
               EXISTS (SELECT 1 FROM ${LOGS} al WHERE al.shipment_uid = i.po_uid AND al.action = '${SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED}' AND al.new_value = i.inward_po_code
@@ -604,9 +608,13 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
     const vendor = (r.vendor as string | null) ?? null;
     const receiving = (r.rcode as string | null) ?? null;
     const state = (r.inward_po_state as string | null) ?? null;
-    const dispatched = !!r.dispatched_at;
-    const created = state === R.CREATED || state === R.REQUESTED || state === R.UNKNOWN;
     const packageStatus = (r.package_status as string | null) ?? null;
+    const inUniware = !!r.dispatched_at;
+    const pepimsStatus = (r.pepims_wh as string | null) ?? null;
+    const inPepims = isPepimsDispatched(pepimsStatus) && packageStatus !== D2C_PACKAGE_STATUS.CANCELLED && !!(r.invoice_code ?? r.invoice_display_code);
+    const dispatchedIn: D2cDispatchedIn | null = inUniware && inPepims ? 'both' : inUniware ? 'uniware' : inPepims ? 'pepims' : null;
+    const dispatched = dispatchedIn !== null;
+    const created = state === R.CREATED || state === R.REQUESTED || state === R.UNKNOWN;
     const sameCity = isSameCity((r.scity as string | null) ?? null, (r.rcity as string | null) ?? null);
     const ready = dispatched || picklistReady({ senderCity: (r.scity as string | null) ?? null, receivingCity: (r.rcity as string | null) ?? null, invoice: { packageStatus } });
     const held = (r.held as string | null) ?? null;
@@ -642,7 +650,7 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
       stage: (r.transferStage as string | null) ?? null, priority: (r.transferPriority as string | null) ?? null, sender: (r.facility as string | null) ?? null,
       receiving, vendorCode: vendor, vendorMissing: !vendor,
       invoiceNo: ((r.invoice_display_code ?? r.invoice_code) as string | null) ?? null, shippingPackageCode: String(r.shipping_package_code),
-      invoiceDate: iso(r.invoice_date as Date | null), dispatchedAt: iso(r.dispatched_at as Date | null), units,
+      invoiceDate: iso(r.invoice_date as Date | null), dispatchedAt: iso(r.dispatched_at as Date | null), units, dispatchedIn, pepimsStatus,
       inwardPoCode: (r.inward_po_code as string | null) ?? null, inwardPoState: state, inwardPoError: (r.inward_po_error as string | null) ?? null,
       inwardPoStatus: (r.inward_po_status as string | null) ?? null, inwardPoRequestedAt: iso(r.inward_po_requested_at as Date | null),
       grnCodes: r.grn_codes ?? null, receivedUnits: received, grnCompletedAt: iso(r.grn_completed_at as Date | null), variance: received - units,
