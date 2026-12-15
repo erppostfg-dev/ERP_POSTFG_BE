@@ -69,7 +69,11 @@ export interface ValidateOptions { upload?: boolean }
 export interface Issue { field: string; message: string }
 export interface RowResult { row: number; errors: Issue[]; warnings: Issue[] }
 
-export interface FacilityM { id: number; code: string; name: string | null; isActive: boolean; allowTransfer: boolean; aliases: string[] }
+export interface FacilityM {
+  id: number; code: string; name: string | null; isActive: boolean; allowTransfer: boolean; aliases: string[];
+  /** Masters > Warehouses city (pickup_location): the inward PO needs both (2026-12-15); undefined = not loaded. */
+  city?: string | null;
+}
 export interface LocationM {
   id: string; channel: string; code: string | null; facilityId: number | null; prefix: string | null; isActive: boolean; channelCategory: string | null;
 }
@@ -358,6 +362,10 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
     if (pick.error) err(pick.field, pick.error);
     else if (res.route) {
       if (!res.route.vendorCode?.trim()) warn('location', `Route ${lane} has no vendor code: the inward PO is blocked until it is filled`);
+      // 2026-12-15: the inward PO needs both warehouses' cities (same city or not decides its reference number)
+      for (const [f, field] of [[res.sender, 'sender'], [res.receiving, 'location']] as const) {
+        if (f && f.city !== undefined && !f.city?.trim()) warn(field, `Warehouse ${f.code} has no city (Masters > Warehouses): the inward PO is blocked until it is filled`);
+      }
       if (!res.route.customerCode?.trim()) warn('location', `Route ${lane} has no customer code: the sale order is blocked until it is filled`);
       if (!res.route.uniwareChannelCode?.trim()) warn('location', `Route ${lane} has no Uniware channel code: the sale order is blocked until it is filled`);
     }
@@ -632,8 +640,8 @@ export const loadMasters = async (
   const codes = [...new Set(skuCodes.map((c) => c.trim()).filter(Boolean))];
   const pos = [...new Set(poNumbers.map((p) => p.trim()).filter(Boolean))];
   const [facilities, locations, routes, skus, open, used] = await Promise.all([
-    q.query<{ id: number; code: string; name: string | null; is_active: unknown; allow_internal_transfer: unknown; aliases: unknown }[]>(
-      `SELECT id, code, name, is_active, allow_internal_transfer, aliases FROM ${TABLES.MASTER_FACILITIES}`,
+    q.query<{ id: number; code: string; name: string | null; is_active: unknown; allow_internal_transfer: unknown; aliases: unknown; pickup_location: string | null }[]>(
+      `SELECT id, code, name, is_active, allow_internal_transfer, aliases, pickup_location FROM ${TABLES.MASTER_FACILITIES}`,
     ),
     q.query<{ id: string | number; channel_name: string; channel_location_code: string | null; transfer_facility_id: number | null; transfer_po_prefix: string | null; is_active: unknown; channel_category: string | null }[]>(
       `SELECT id, channel_name, channel_location_code, transfer_facility_id, transfer_po_prefix, is_active, channel_category
@@ -692,7 +700,7 @@ export const loadMasters = async (
   return {
     settings,
     today,
-    facilities: facilities.map((f) => ({ id: Number(f.id), code: f.code, name: f.name, isActive: bool(f.is_active), allowTransfer: bool(f.allow_internal_transfer), aliases: aliasesOf(f.aliases) })),
+    facilities: facilities.map((f) => ({ id: Number(f.id), code: f.code, name: f.name, isActive: bool(f.is_active), allowTransfer: bool(f.allow_internal_transfer), aliases: aliasesOf(f.aliases), city: f.pickup_location ?? null })),
     locations: locations.map((l) => ({
       id: String(l.id), channel: l.channel_name, code: l.channel_location_code, facilityId: l.transfer_facility_id === null ? null : Number(l.transfer_facility_id),
       prefix: l.transfer_po_prefix, isActive: bool(l.is_active), channelCategory: l.channel_category,
