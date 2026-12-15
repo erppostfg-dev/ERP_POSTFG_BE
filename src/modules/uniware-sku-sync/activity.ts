@@ -34,7 +34,8 @@ export const syncActivity = (plan: SyncPlan, runId: number, ids: Map<string, num
   const base = { source: S.SOURCE.UNIWARE_SYNC, runId };
   const rows: ActivityRow[] = [];
   for (const r of plan.registryInserts) rows.push({ ...base, code: r.code, commonSkuId: id(r.code), target: S.TARGET.SHARED, action: S.ACTION.ADDED });
-  for (const c of plan.report.registryChanged.items) {
+  // all of them: report.registryChanged keeps only REPORT_LIST_MAX (2026-12-15: the first prod run had 7,802)
+  for (const c of plan.registryChanges) {
     rows.push({ ...base, code: c.code, commonSkuId: id(c.code), target: S.TARGET.SHARED, action: S.ACTION.CHANGED, field: c.field, old: c.old, new: c.new });
   }
   for (const s of plan.skuInserts) rows.push({ ...base, code: s.code, commonSkuId: id(s.code), target: S.TARGET.POSTFG, action: S.ACTION.ADDED });
