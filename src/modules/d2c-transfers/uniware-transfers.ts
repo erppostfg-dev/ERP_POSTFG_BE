@@ -1,5 +1,5 @@
 import { env } from '../../config/env';
-import { D2C_PRICE, D2C_SO_ITEM_CANCELLED, D2C_SO_ITEM_DONE, D2C_UNIWARE, d2cSoUnitPrice } from '../../constants';
+import { D2C_PRICE, D2C_SO_ITEM_CANCELLED, D2C_SO_ITEM_DONE, D2C_UNIWARE, D2C_VENDOR_ITEMS, d2cSoUnitPrice } from '../../constants';
 import { HttpError } from '../intransit/sources/http';
 import { UniwareApi, uniwareCatalog } from '../intransit/sources/uniware';
 
@@ -391,4 +391,34 @@ export const getGrn = async (api: UniwarePoster, code: string, facility: string)
   const body = await api.post<{ inflowReceipt?: Record<string, unknown> }>(D2C_UNIWARE.GRN_GET, { inflowReceiptCode: code }, facility);
   if (!body.inflowReceipt) throw new Error(`${D2C_UNIWARE.GRN_GET}: no inflowReceipt in the answer for ${code}`);
   return grnDetailOf(body.inflowReceipt);
+};
+
+// ---- supplier lists (2026-12-15, vendor-items.ts) ------------------------------------------------------------------
+/*
+ *   upsertVendorItem  POST purchase/vendorItemType/createOrEdit + Facility = the receiving warehouse: one product onto a
+ *                     vendor's list there (test write on TEST_FACILITY 2026-12-15: successful, the row was in the next
+ *                     export). An UPSERT: sent only for products absent from a fresh export, so a row kept by hand is
+ *                     never changed. Never inventory / priority. Vendors themselves are never created or edited.
+ *   vendorsAt         POST purchase/vendor/getVendors { dateRange } + Facility -> vendorList [{ code, enabled, ... }]
+ *                     (contacts come back masked). dateRange filters by date: always 2010 .. tomorrow.
+ */
+
+export interface VendorItemInput { facility: string; vendor: string; sku: string }
+
+/** The body, exactly: price = the inward PO's unit price (user, 2026-12-15), vendor SKU = our SKU, enabled. */
+export const buildVendorItemPayload = (o: VendorItemInput) => ({
+  vendorItemType: { vendorCode: o.vendor, itemTypeSkuCode: o.sku, vendorSkuCode: o.sku, unitPrice: D2C_PRICE.INWARD_PO_UNIT_PRICE, enabled: true },
+});
+
+export const upsertVendorItem = async (api: UniwarePoster, o: VendorItemInput): Promise<{ request: unknown; response: Record<string, unknown> }> => {
+  const request = buildVendorItemPayload(o);
+  const response = await api.post<Record<string, unknown>>(D2C_UNIWARE.VENDOR_ITEM_UPSERT, request, o.facility);
+  return { request, response };
+};
+
+/** The vendors Uniware has at a warehouse (read only). */
+export const vendorsAt = async (api: UniwarePoster, facility: string, now = new Date()): Promise<{ code: string; enabled: boolean }[]> => {
+  const end = new Date(now.getTime() + 24 * 60 * 60_000).toISOString();
+  const body = await api.post<{ vendorList?: Record<string, unknown>[] }>(D2C_UNIWARE.GET_VENDORS, { dateRange: { start: D2C_VENDOR_ITEMS.VENDORS_FROM, end } }, facility);
+  return (body.vendorList ?? []).map((v) => ({ code: str(v.code).trim(), enabled: v.enabled !== false })).filter((v) => v.code);
 };
