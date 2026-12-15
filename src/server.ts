@@ -23,6 +23,7 @@ import { startOpwStockCheck } from './modules/po-working/opw-stock';
 import { startUniwareCreate } from './modules/uniware-create/create.service';
 import { startDataSyncTimer } from './modules/pepims-sync/sync-runner';
 import { startUniwareSkuSyncTimer } from './modules/uniware-sku-sync/runner';
+import { startAnalyticsNightTimer } from './modules/analytics/night';
 import { resumeManualQueue } from './modules/manual-upload/manual-upload.service';
 import { recheckInReview } from './modules/po-review/recheck.service';
 import { holdForIntake, kickRelease } from './modules/po-intake-control/intake-release.service';
@@ -146,6 +147,8 @@ const start = async (): Promise<void> => {
   // Uniware Item Master -> SKU sync (2026-12-02): every day ~07:30 IST, only with UNIWARE_SKU_SYNC_ENABLED=true and only
   // on the server whose database is the data sync target (prod), never on a laptop.
   if (AppDataSource.isInitialized && !env.laptopMode) startUniwareSkuSyncTimer();
+  // Operations Analytics night insights (2026-12-15): ~05:30 IST, reads POs, writes one app_state row; never on a laptop.
+  if (AppDataSource.isInitialized && !env.laptopMode) startAnalyticsNightTimer();
 
   // PO jobs worker (2026-10-26): with QUEUE_MODE=sqs + WORKER_IN_SERVER=true this process also takes the queued jobs;
   // otherwise the separate `npm run worker` does (EC2: its own pm2 process).

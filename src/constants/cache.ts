@@ -64,6 +64,8 @@ export const CACHE_NS = {
   PO_REVIEW_LISTS: 'po-review-lists',
   /** processed.json of a PO for the panels (review, approval, verify): dropped when that S3 file is written. */
   PO_FILES: 'po-files',
+  /** Operations Analytics answers per filter set (GET /analytics/po-received): kept ANALYTICS_LIMITS.CACHE_SECONDS. */
+  ANALYTICS: 'analytics',
 } as const;
 export type CacheNs = (typeof CACHE_NS)[keyof typeof CACHE_NS];
 
