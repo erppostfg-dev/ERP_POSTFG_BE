@@ -30,6 +30,7 @@ export const ERRORS = {
   FIELD_NOT_INT_RANGE: define(400, (field: string, min: number, max: number) => `${field} must be a whole number from ${min} to ${max}`),
   FIELD_NOT_DATE: define(400, (field: string) => `${field} must be a date (yyyy-mm-dd or dd-mm-yyyy)`),
   FIELD_RANGE_REVERSED: define(400, (from: string, to: string) => `${from} must not be after ${to}`),
+  FIELD_RANGE_TOO_LONG: define(400, (from: string, to: string, max: number) => `${from} to ${to} must be at most ${max} days`),
   FIELD_REQUIRED: define(400, (field: string) => `${field} is required`),
   FIELD_TOO_LONG: define(400, (field: string, max: number) => `${field} must be at most ${max} characters`),
   FIELD_NOT_TEXT: define(400, (field: string) => `${field} must be text`),

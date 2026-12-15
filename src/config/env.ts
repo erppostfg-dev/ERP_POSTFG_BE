@@ -424,6 +424,8 @@ export const env = {
   // IST) and writing at all, default OFF; mode: what the nightly run and Sync now do, report (default: report only,
   // nothing written) or apply. Writes only where the app's database is DATA_SYNC_TARGET_DB (prod); elsewhere (dev) only
   // report runs. prefgDb: Pre-FG's database, READ for the "missing in Pre-FG" list (empty = no Pre-FG list).
+  // Night insights for Operations Analytics (2026-12-15): ON unless ANALYTICS_NIGHT_ENABLED=false; never on a laptop.
+  analyticsNight: { enabled: (process.env.ANALYTICS_NIGHT_ENABLED ?? '').trim().toLowerCase() !== 'false' },
   uniwareSkuSync: {
     enabled: flag('UNIWARE_SKU_SYNC_ENABLED'),
     mode: ((process.env.UNIWARE_SKU_SYNC_MODE ?? '').trim().toLowerCase() === UNIWARE_SKU_SYNC_MODE.APPLY ? UNIWARE_SKU_SYNC_MODE.APPLY : UNIWARE_SKU_SYNC_MODE.REPORT),
