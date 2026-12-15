@@ -159,7 +159,7 @@ export const reserveBlock = (f: ReserveFacts): string | null => {
   const active = f.lines.filter((l) => l.qty > 0);
   if (!active.length) return 'it has no line with a quantity';
   const noMrp = active.filter((l) => l.mrp === null).map((l) => l.skuCode ?? '?');
-  if (noMrp.length) return `no MRP for ${noMrp.join(', ')} (the SO price is 15% of MRP)`;
+  if (noMrp.length) return `no MRP for ${noMrp.join(', ')} (the SO price is 15% of MRP, or the MRP itself below 1)`;
   return null;
 };
 

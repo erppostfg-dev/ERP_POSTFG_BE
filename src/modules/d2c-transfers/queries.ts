@@ -1,7 +1,7 @@
 import { AppDataSource } from '../../config/data-source';
 import {
-  D2C_DEFAULT_PRIORITY, D2C_EXPORT_LEVEL, D2C_FINAL_STAGES, D2C_LIMITS, D2C_PRICE, D2C_PRIORITIES, D2C_REQUEST_STATE, D2C_SOURCE, D2C_STAGE, D2C_TAB, D2cTab,
-  d2cPriorityOrderSql,
+  D2C_DEFAULT_PRIORITY, D2C_EXPORT_LEVEL, D2C_FINAL_STAGES, D2C_LIMITS, D2C_PRIORITIES, D2C_REQUEST_STATE, D2C_SOURCE, D2C_STAGE, D2C_TAB, D2cTab,
+  d2cPriorityOrderSql, d2cSoUnitPrice,
   D2C_PACKAGE_STATUS, D2cDispatchedIn, ERROR_CODES, isPepimsDispatched, pepimsDispatchedSql, pepimsReadyInvoiceSql, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
 } from '../../constants';
 import { DetailsPurchaseOrder, MasterPurchaseOrder } from '../../entities';
@@ -460,7 +460,7 @@ export const transferOptions = async () => {
 /** One SKU as the form's picker shows it (MRP = master MRP, else in-transit MRP; SO unit price = 15% of it). */
 const pickerSku = (r: Record<string, unknown>) => {
   const mrp = mrpOf(r.mrp === null ? null : Number(r.mrp), r.intransit_mrp === null ? null : Number(r.intransit_mrp));
-  return { code: String(r.pep_code), name: r.product_name as string | null, brand: r.brand_name as string | null, mrp, soUnitPrice: mrp === null ? null : Math.round(mrp * D2C_PRICE.SO_MRP_SHARE * 100) / 100 };
+  return { code: String(r.pep_code), name: r.product_name as string | null, brand: r.brand_name as string | null, mrp, soUnitPrice: mrp === null ? null : d2cSoUnitPrice(mrp) };
 };
 
 export const skuPicker = async (q: string) => {
