@@ -353,7 +353,11 @@ export const env = {
   // UNIWARE_TENANT is empty (the laptop .env names it so); in-transit / D2C clients are unchanged.
   poUniwareSync: { enabled: flag('PO_UNIWARE_SYNC_ENABLED', 'true'), tenantFallback: (process.env.UNIWARE_BASE_URL ?? '').trim() },
   // A request with no answer after this many ms gets 503 REQUEST_TIMEOUT (2026-12-01, A17); 0 = off.
-  http: { requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS ?? 180_000) },
+  http: {
+    requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS ?? 180_000),
+    // gzip of API answers (2026-12-09: ~80% of the data sent was uncompressed JSON lists); COMPRESSION_ENABLED=false = off
+    compression: process.env.COMPRESSION_ENABLED !== 'false',
+  },
   // POs punched in Uniware outside POST_FG (2026-11-25, constants/uniware-outside.ts): the timed read-only search; off on
   // a laptop or with UNIWARE_OUTSIDE_ENABLED=false (Check now works either way).
   uniwareOutside: { enabled: flag('UNIWARE_OUTSIDE_ENABLED', 'true') },

@@ -33,6 +33,12 @@ export const UNIWARE_CREATE = {
   ITEM_CODE: (sku: string, nth: number) => (nth > 1 ? `${sku}-${nth}` : sku),
   /** The one address of an address order (bulk from a child warehouse): billing = shipping. */
   ADDRESS_ID: '1',
+  /**
+   * Address orders (bulk from a child warehouse) go as ONE ITEM PER UNIT (user 2026-12-14, MKT-2026-0224: 3 lines x 25
+   * sent with quantity became 3 units in Uniware; Uniware ignores quantity on address orders, B2B orders with a customer
+   * code take it). An order with more units than this is not sent (punch it by CSV).
+   */
+  ADDRESS_MAX_UNITS: 1000,
   /** Address limits of the API. */
   MAX: { NAME: 100, LINE1: 500, CITY: 100, STATE: 45, PHONE: 100 },
   COUNTRY: 'IN',

@@ -79,6 +79,43 @@ describe('PO Review lists and one PO', () => {
     expect(refused.body.error.details.map((d: { field: string }) => d.field).sort()).toEqual(['from', 'status']);
   });
 
+  it('changedSince (2026-12-09): only what changed since meta.cursor; a PO that left the list comes back in removed; bad cursor refused', async () => {
+    const bad = await reviewPo();
+    const first = (await api().get(`${V}/po-review`).set('Cookie', reviewer.cookie).expect(200)).body;
+    expect(first.meta.cursor).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    // nothing changed: empty answer, a new cursor (the overlap may bring the same PO again: never a missed one)
+    const quiet = (await api().get(`${V}/po-review?changedSince=${encodeURIComponent('2000-01-01 00:00:00')}&status=completed`).set('Cookie', reviewer.cookie).expect(200)).body;
+    expect(quiet.data).toEqual([]);
+    expect(quiet.meta).toMatchObject({ full: false });
+    expect(quiet.meta.removed).toEqual([bad.id]); // changed since 2000, not a completed PO
+    // rejected: In Review's delta drops it, Rejected's delta brings it
+    await rows('UPDATE po_uploads SET updated_at = updated_at - INTERVAL 1 HOUR WHERE id = ?', [bad.id]);
+    const cursor = (await api().get(`${V}/po-review`).set('Cookie', reviewer.cookie).expect(200)).body.meta.cursor as string;
+    await api().post(`${V}/po-review/${bad.id}/reject`).set('Cookie', reviewer.cookie).send({ remark: 'not our PO' }).expect(200);
+    const review = (await api().get(`${V}/po-review?changedSince=${encodeURIComponent(cursor)}`).set('Cookie', reviewer.cookie).expect(200)).body;
+    expect(review.data).toEqual([]);
+    expect(review.meta.removed).toEqual([bad.id]);
+    const rejected = (await api().get(`${V}/po-review?status=rejected&changedSince=${encodeURIComponent(cursor)}`).set('Cookie', reviewer.cookie).expect(200)).body;
+    expect(rejected.data.map((x: { uploadId: string }) => x.uploadId)).toEqual([bad.id]);
+    expect(rejected.meta.removed).toEqual([]);
+    const refused = await api().get(`${V}/po-review?changedSince=yesterday`).set('Cookie', reviewer.cookie).expect(400);
+    expect(refused.body.error.details.map((d: { field: string }) => d.field)).toEqual(['changedSince']);
+  });
+
+  it('q (2026-12-09): finds a PO by PO number, sale order code, channel or ingest ID; nothing else comes', async () => {
+    const done = await runPo(bigBasketPo(m, { po_number: 'IRA90000077' }));
+    await reviewPo();
+    const code = (await api().get(`${V}/po-review?status=completed`).set('Cookie', reviewer.cookie).expect(200)).body.data[0].saleOrderCode as string;
+    expect(code).toBeTruthy();
+    const ids = async (q: string) => ((await api().get(`${V}/po-review?status=completed&q=${encodeURIComponent(q)}`).set('Cookie', reviewer.cookie).expect(200)).body.data as { uploadId: string }[]).map((x) => x.uploadId);
+    expect(await ids('90000077')).toEqual([done.id]);
+    expect(await ids(code.slice(-6))).toEqual([done.id]);
+    expect(await ids(done.id)).toEqual([done.id]);
+    expect(await ids('nothing-like-this')).toEqual([]);
+    const channel = ((await api().get(`${V}/po-review?status=completed`).set('Cookie', reviewer.cookie).expect(200)).body.data[0].channel as string);
+    expect(await ids(channel.slice(0, 4))).toEqual([done.id]);
+  });
+
   it('PO Date and Processed At on both lists (In Review: date read from the PO, before any saved PO)', async () => {
     const done = await runPo(bigBasketPo(m, { po_date: '2026-10-20' }));
     const bad = await runPo(bigBasketPo(m, { po_number: 'IRA90000002', po_date: '2026-10-21T00:00:00Z', delivery_facility_code: 'WMS-UNKNOWN', delivery_pincode: '999999' }));
