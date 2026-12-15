@@ -45,6 +45,14 @@ export class OpwChannelRule {
   @Column({ name: 'partial_allowed', type: 'boolean', nullable: true })
   partialAllowed: boolean | null;
 
+  /** Board 2026-12-15: Drop-in / Pickup (OPW_DELIVERY_TYPES); empty = Drop-in. */
+  @Column({ name: 'delivery_type', type: 'varchar', length: 10, nullable: true })
+  deliveryType: string | null;
+
+  /** Board 2026-12-15: a PO with no appointment gets PO date + these days as a projected appointment (empty = closing TAT). */
+  @Column({ name: 'assume_appointment_days', type: 'smallint', nullable: true })
+  assumeAppointmentDays: number | null;
+
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
@@ -764,6 +772,41 @@ export class OpwFinalAction {
   /** single | bulk (OPW_FINAL.SOURCE). */
   @Column({ name: 'source', type: 'varchar', length: 20 })
   source: string;
+
+  @Column({ name: 'is_current', type: 'boolean', default: true })
+  isCurrent: boolean;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+}
+
+/**
+ * Board 2026-12-15: a planner escalates an open PO (= Priority in Open PO Working) or takes the escalation back. A record
+ * only (never written to PO Overview / Uniware); a new row switches the old one off (never deleted). The current row with
+ * escalated = 1 makes the PO Priority on the next engine run.
+ */
+@Entity({ name: TABLES.OPW_PO_ESCALATIONS })
+@Index('idx_opw_po_escalations_po', ['poUid', 'isCurrent'])
+export class OpwPoEscalation {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** master_purchase_orders.uid (no foreign key, as the other opw PO tables). */
+  @Column({ name: 'po_uid', type: 'int' })
+  poUid: number;
+
+  @Column({ name: 'po_number', type: 'varchar', length: 255 })
+  poNumber: string;
+
+  /** 1 = escalated, 0 = escalation taken back. */
+  @Column({ name: 'escalated', type: 'boolean' })
+  escalated: boolean;
+
+  @Column({ name: 'note', type: 'varchar', length: 500 })
+  note: string;
 
   @Column({ name: 'is_current', type: 'boolean', default: true })
   isCurrent: boolean;

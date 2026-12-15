@@ -11,6 +11,7 @@ import { enginePo, engineStatus, listOpenPosWithEngine, requestEngineRun, runEng
 import { capacityGrid, capacityPos } from '../modules/po-working/opw-capacity';
 import { packagesOfPo } from '../modules/po-working/opw-packages';
 import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } from '../modules/po-working/opw-final-actions';
+import { escalatePo } from '../modules/po-working/opw-escalations';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
 import { appError } from '../utils/AppError';
@@ -98,6 +99,8 @@ router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));
 router.get(OPW_ROUTES.FINAL_PO, ...viewer, answer((req) => finalActionLog(req.params.uid)));
+// board 2026-12-15: escalate a PO (= Priority) / take it back (editors of the page)
+router.post(OPW_ROUTES.ESCALATIONS, ...editor, answer((req) => escalatePo(req.body, actor(req))));
 router.get(OPW_ROUTES.FINAL_ACCURACY, ...viewer, answer((req) => finalAccuracy(req.query as Record<string, unknown>)));
 // step 8: table capacity (read only)
 router.get(OPW_ROUTES.CAPACITY, ...viewer, answer((req) => capacityGrid(req.query as Record<string, unknown>)));

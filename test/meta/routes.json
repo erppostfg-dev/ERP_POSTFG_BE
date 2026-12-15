@@ -314,6 +314,7 @@
   "POST /po-verify/:uploadId/verify",
   "POST /po-verify/verify",
   "POST /po-working/engine/run",
+  "POST /po-working/escalations",
   "POST /po-working/final-actions",
   "POST /po-working/final-actions/accept",
   "POST /po-working/masters/:type",

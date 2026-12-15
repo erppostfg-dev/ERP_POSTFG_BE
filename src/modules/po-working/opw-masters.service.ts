@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
-  ERROR_CODES, errorMessage, FK_ONLY_CHANNEL_IDS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_PINCODE_RE, OPW_PO_TYPES, OPW_STOCK,
+  ERROR_CODES, errorMessage, FK_ONLY_CHANNEL_IDS, OPW_DELIVERY_TYPES, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_PINCODE_RE, OPW_PO_TYPES, OPW_STOCK,
   OpwMaster, TABLES,
 } from '../../constants';
 import { OpwChangeLog } from '../../entities';
@@ -124,12 +124,16 @@ export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
       // step 4 (2026-12-07): the rules team decides; empty = not set (the engine flags it)
       minFillPct: { col: 'min_fill_pct', label: 'Minimum fill %', kind: 'int', range: OPW_LIMITS.FILL_PCT },
       partialAllowed: { col: 'partial_allowed', label: 'Partial dispatch allowed', kind: 'yesNo' },
+      // board 2026-12-15 (user): Drop-in / Pickup + the days a PO with no appointment is projected at (inputs, never in code)
+      deliveryType: { col: 'delivery_type', label: 'Delivery (Drop-in / Pickup)', kind: 'oneOf', allowed: OPW_DELIVERY_TYPES },
+      assumeAppointmentDays: { col: 'assume_appointment_days', label: 'Days to assume (no appointment)', kind: 'int', range: OPW_LIMITS.ASSUME_DAYS },
     },
     // every channel of ours (bulk-only channels left out), with its rule when it has one (id null = not set yet)
     list: (m) => m.query(
       `SELECT r.id, c.id channelId, c.display_name channel, c.channel_type masterChannelType, c.is_active channelActive,
               r.po_type poType, r.priority, r.closing_tat_days closingTatDays, r.channel_group channelGroup,
-              r.min_fill_pct minFillPct, r.partial_allowed partialAllowed, r.is_active isActive, r.updated_at updatedAt
+              r.min_fill_pct minFillPct, r.partial_allowed partialAllowed, r.delivery_type deliveryType,
+              r.assume_appointment_days assumeAppointmentDays, r.is_active isActive, r.updated_at updatedAt
          FROM ${TABLES.MASTER_CHANNELS} c LEFT JOIN ${TABLES.OPW_CHANNEL_RULES} r ON r.channel_id = c.id
         WHERE c.id NOT IN (${FK_ONLY_CHANNEL_IDS.join(',')}) AND (c.is_active = 1 OR r.id IS NOT NULL)
         ORDER BY c.display_name`),
@@ -567,6 +571,8 @@ export const formOptions = async () => {
   const cv = cover[0] ?? {};
   return {
     poTypes: OPW_PO_TYPES,
+    /** Board 2026-12-15: channel rule Delivery (Drop-in / Pickup). */
+    deliveryTypes: OPW_DELIVERY_TYPES,
     rateCities: rateCities.map((r) => String(r.name)),
     channels: channels.map((c) => ({ id: Number(c.id), name: String(c.name) })),
     facilities: facilities.map((f) => ({ id: Number(f.id), code: String(f.code) })),

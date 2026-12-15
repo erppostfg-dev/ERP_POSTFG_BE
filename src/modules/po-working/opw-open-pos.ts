@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { OPW_MODES, OPW_OPEN, OPW_PACKAGES, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
+import { OPW_DELIVERY, OPW_MODES, OPW_OPEN, OPW_PACKAGES, OPW_PICKUP_MODE, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
 import { istToday } from '../intransit/input-store';
 import { uniwareSent, uniwareStates } from './opw-packages';
 
@@ -9,9 +9,11 @@ import { uniwareSent, uniwareStates } from './opw-packages';
  * sale order lines (opw_so_lines of the current stock load, when there is one). Nothing is written.
  *   open      = not finished in Uniware (PO Uniware sync: dispatched / complete / cancelled), Active, no dispatch date, no team status saying cancelled / dispatched / delivered / lost, PO date within
  *               OPW_OPEN.MAX_AGE_DAYS, group in OPW_OPEN.GROUPS
- *   deadline  = Current Appointment Date -> First Appointment Date (COPT) -> PO Expiry Date (labelsLink, clean date
- *               only) -> PO date + channel closing TAT (user 2026-12-07)
- *   critical  = deadline - lane days (first mode of OPW_OPEN.MODES the lane has); the engine (step 4) refines the mode
+ *   deadline  = Current Appointment Date -> First Appointment Date (COPT) -> PROJECTED appointment = PO date + the channel's
+ *               'days to assume' (user 2026-12-15, board: Blinkit 9, others 10, pickup 5; the PO Expiry Date wins when
+ *               earlier) -> PO Expiry Date (labelsLink, clean date only) -> PO date + channel closing TAT (user 2026-12-07)
+ *   critical  = deadline - lane days (first mode of OPW_OPEN.MODES the lane has); the engine (step 4) refines the mode.
+ *               A Pickup channel (board: Amazon, Flipkart collect from us) has no lane of ours: ready on the deadline itself.
  * Fulfillable / recommendations / loss are NOT here: they come with the engine.
  */
 
@@ -22,6 +24,8 @@ export interface OpenPoRow {
   warehouse: string | null; isMother: boolean; status: string; statusPlanning: string | null; statusWarehouse: string | null;
   currentAppointment: string | null; firstAppointment: string | null; expiry: string | null;
   deadline: string | null; deadlineSource: OpwDeadlineSource; closingTatDays: number | null;
+  /** Board 2026-12-15: Drop-in / Pickup, the channel's days to assume, and why the deadline is projected (null = not projected). */
+  delivery: string; assumeDays: number | null; projectedNote: string | null;
   laneMode: string | null; laneDays: number | null; criticalDispatch: string | null;
   orderedQty: number; orderedValue: number; lines: number; saleOrderCode: string | null;
   /** Step 4: PO Overview's Pick List No (team), every mode the lane has (cheapest first), the channel's fill rules. */
@@ -57,9 +61,14 @@ export const addDays = (d: string, n: number): string => {
 };
 
 /** The deadline in the agreed order. */
-export const deadlineOf = (p: { currentAppointment: string | null; firstAppointment: string | null; expiry: string | null; poDate: string | null; closingTatDays: number | null }): { deadline: string | null; source: OpwDeadlineSource } => {
+export const deadlineOf = (p: { currentAppointment: string | null; firstAppointment: string | null; expiry: string | null; poDate: string | null; closingTatDays: number | null; assumeDays?: number | null }): { deadline: string | null; source: OpwDeadlineSource } => {
   if (p.currentAppointment) return { deadline: p.currentAppointment, source: D.APPOINTMENT };
   if (p.firstAppointment) return { deadline: p.firstAppointment, source: D.FIRST_APPOINTMENT };
+  // no appointment: projected from the PO date by the channel's days (an earlier expiry still wins: the PO closes first)
+  if (p.poDate && p.assumeDays !== null && p.assumeDays !== undefined) {
+    const projected = addDays(p.poDate, p.assumeDays);
+    return p.expiry && p.expiry < projected ? { deadline: p.expiry, source: D.EXPIRY } : { deadline: projected, source: D.PROJECTED };
+  }
   if (p.expiry) return { deadline: p.expiry, source: D.EXPIRY };
   if (p.poDate && p.closingTatDays !== null) return { deadline: addDays(p.poDate, p.closingTatDays), source: D.CLOSING_TAT };
   return { deadline: null, source: D.NONE };
@@ -117,7 +126,8 @@ export const listOpenPos = async () => {
             p.currentAppointmentDate, p.firstAppointmentDateCOPT, p.labelsLink, p.orderNo1, p.facilityId, p.pickListNo,
             f.code facilityCode, (f.intransit_type = ? AND f.parent_facility_id IS NULL AND f.is_active = 1) isMother,
             d.channel_location_code locCode, d.city, COALESCE(NULLIF(TRIM(d.consignee_pin_code), ''), TRIM(d.buyer_pin_code)) pin,
-            r.po_type poType, r.priority, r.closing_tat_days closingTat, r.min_fill_pct minFill, r.partial_allowed partialAllowed
+            r.po_type poType, r.priority, r.closing_tat_days closingTat, r.min_fill_pct minFill, r.partial_allowed partialAllowed,
+            r.delivery_type deliveryType, r.assume_appointment_days assumeDays
        FROM ${TABLES.MASTER_PURCHASE_ORDERS} p
        LEFT JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = p.facilityId
        LEFT JOIN ${TABLES.DETAILS_CHANNELS} d ON d.id = p.locationId
@@ -171,14 +181,20 @@ export const listOpenPos = async () => {
     const lane = rateCity && p.facilityId !== null ? laneMap.get(`${num(p.facilityId)}\u0001${rateCity.toLowerCase()}`) : undefined;
     const mode = lane ? OPW_OPEN.MODES.find((m) => lane[m.col] !== null && lane[m.col] !== undefined) : undefined;
     const laneDays = mode && lane ? num(lane[mode.col]) : null;
-    // every mode the lane has, cheapest first (OPW_MODES order: PTL, FTL, Train, Air)
-    const lanes = lane ? OPW_MODES.map((label) => OPW_OPEN.MODES.find((m) => m.label === label)!)
+    const pickup = str(p.deliveryType) === OPW_DELIVERY.PICKUP;
+    // every mode the lane has, cheapest first (OPW_MODES order: PTL, FTL, Train, Air); pickup = the channel collects (0 days)
+    const lanes = pickup ? [{ mode: OPW_PICKUP_MODE, days: 0 }] : lane ? OPW_MODES.map((label) => OPW_OPEN.MODES.find((m) => m.label === label)!)
       .filter((m) => lane[m.col] !== null && lane[m.col] !== undefined).map((m) => ({ mode: m.label, days: num(lane[m.col]) })) : [];
     const closingTatDays = p.closingTat === null || p.closingTat === undefined ? null : num(p.closingTat);
     const currentAppointment = day(p.currentAppointmentDate);
     const firstAppointment = day(p.firstAppointmentDateCOPT);
     const expiry = cleanExpiry(p.labelsLink);
-    const { deadline, source } = deadlineOf({ currentAppointment, firstAppointment, expiry, poDate, closingTatDays });
+    const assumeDays = p.assumeDays === null || p.assumeDays === undefined ? null : num(p.assumeDays);
+    const { deadline, source } = deadlineOf({ currentAppointment, firstAppointment, expiry, poDate, closingTatDays, assumeDays });
+    const delivery = pickup ? OPW_DELIVERY.PICKUP : OPW_DELIVERY.DROP_IN;
+    const projectedNote = source === D.PROJECTED && deadline
+      ? `Projected appointment ${deadline}: no appointment yet, so PO date + ${assumeDays} days (${txt(p.channel)}, ${delivery}). Ask COPT for the real date`
+      : null;
     const warehouse = str(p.facilityCode) ?? str(p.facility);
     const t = lineTotals.get(Number(p.uid)) ?? { qty: 0, value: 0, lines: 0 };
     const statusPlanning = str(p.statusPlanning);
@@ -188,8 +204,9 @@ export const listOpenPos = async () => {
       channel: txt(p.channel), group: txt(p.poGroup), poType: str(p.poType), priority: p.priority === null || p.priority === undefined ? null : num(p.priority),
       location: str(p.locCode) ?? str(p.location), city, pincode: pin, rateCity,
       warehouse, isMother: num(p.isMother) === 1, status: statusOf(statusPlanning, statusWarehouse), statusPlanning, statusWarehouse,
-      currentAppointment, firstAppointment, expiry, deadline, deadlineSource: source, closingTatDays,
-      laneMode: mode?.label ?? null, laneDays, criticalDispatch: deadline ? addDays(deadline, -(laneDays ?? 0)) : null,
+      currentAppointment, firstAppointment, expiry, deadline, deadlineSource: source, closingTatDays, delivery, assumeDays, projectedNote,
+      laneMode: pickup ? OPW_PICKUP_MODE : mode?.label ?? null, laneDays: pickup ? 0 : laneDays,
+      criticalDispatch: deadline ? addDays(deadline, -(pickup ? 0 : laneDays ?? 0)) : null,
       orderedQty: t.qty, orderedValue: Math.round(t.value * 100) / 100, lines: t.lines, saleOrderCode: str(p.orderNo1),
       uniware: so.map.get(`${txt(p.poNumber)}\u0001${warehouse ?? ''}`) ?? null,
       pickListNo: str(p.pickListNo), facilityId: p.facilityId === null || p.facilityId === undefined ? null : num(p.facilityId), lanes,

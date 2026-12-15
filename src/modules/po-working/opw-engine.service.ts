@@ -5,7 +5,7 @@ import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { istToday } from '../intransit/input-store';
 import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEngine, WhRules } from './opw-engine';
-import { currentFinals, type OpwFinalBrief } from './opw-final-read';
+import { currentEscalations, currentFinals, type OpwFinalBrief } from './opw-final-read';
 import { packBriefOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
 import { addDays, listOpenPos, type OpenPoRow } from './opw-open-pos';
 import { readOpwSettings, tieOrderOf } from './opw-settings.service';
@@ -136,6 +136,8 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
 
   // step 7: the planners' current final actions (the engine respects them)
   const finals = await currentFinals(uids);
+  // board 2026-12-15: the planners' escalations (= at least Priority)
+  const escalations = await currentEscalations(uids);
   // step 9: what the PO Uniware sync saw (fresher than the daily file): fully dispatched / complete = nothing left to send
   const states = await uniwareStates(uids);
   const pos: EnginePoIn[] = open.map((r) => {
@@ -157,7 +159,7 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
       uid: r.uid, poNumber: r.poNumber, warehouse: r.warehouse, isMother: r.isMother, poType: r.poType, priority: r.priority,
       minFillPct: r.minFillPct, partialAllowed: r.partialAllowed, deadline: r.deadline, deadlineSource: r.deadlineSource, lanes: r.lanes,
       orderedValue: r.orderedValue, partialPick: OPW_ENGINE.PARTIAL_PICK_RE.test(r.pickListNo ?? '') || done, closedInUniware: isClosed, lines,
-      finalAction: finals.get(r.uid)?.action ?? null, uniwareSent: sent,
+      finalAction: finals.get(r.uid)?.action ?? null, uniwareSent: sent, escalated: escalations.has(r.uid),
     };
   });
   return { input: { today, pos, pools, incoming, warehouses, mothers, transferPairs, settings: {
@@ -220,6 +222,7 @@ export const runEngineNow = async (opts: { trigger: string; by?: { id: number | 
           id, p.uid, p.poNumber.slice(0, 255), p.warehouse?.slice(0, 100) ?? null, p.tag, p.recommended, p.dispatchDay, p.mode, p.remainingUnits, p.remainingValue,
           p.sendUnits, p.sendValue, p.lossValue,
           JSON.stringify({ lastDispatch: p.lastDispatch, packDay: p.packDay, fillPct: p.fillPct, missing: p.missing, reasons: p.reasons, capacityShort: p.capacityShort, rescued: p.rescued, decision: p.decision,
+            poClass: p.poClass, classReason: p.classReason,
             lines: p.lines, timeline: p.timeline, options: p.options }),
         ]));
       }
@@ -303,7 +306,9 @@ export const engineStatus = async () => {
 };
 
 export interface EngineBrief { tag: string; recommended: string | null; dispatchDay: string | null; mode: string | null; sendUnits: number; sendValue: number;
-  lossValue: number; remainingUnits: number; remainingValue: number; fillPct: number | null; missing: number }
+  lossValue: number; remainingUnits: number; remainingValue: number; fillPct: number | null; missing: number;
+  /** Board 2026-12-15: Critical / Priority / Normal (null = not worked, or a run before the class existed). */
+  poClass: string | null; classReason: string | null }
 
 /** The latest good run's answer per PO uid (for the PO level list). */
 export const engineBriefs = async (): Promise<{ runId: number | null; map: Map<number, EngineBrief> }> => {
@@ -315,13 +320,15 @@ export const engineBriefs = async (): Promise<{ runId: number | null; map: Map<n
   if (!run) return { runId: null, map };
   const rows = await AppDataSource.query<Raw[]>(
     `SELECT po_uid, tag, recommended, dispatch_day, mode, send_units, send_value, loss_value, remaining_units, remaining_value,
-            JSON_EXTRACT(detail, '$.fillPct') fill, JSON_LENGTH(JSON_EXTRACT(detail, '$.missing')) missing
+            JSON_EXTRACT(detail, '$.fillPct') fill, JSON_LENGTH(JSON_EXTRACT(detail, '$.missing')) missing,
+            JSON_UNQUOTE(JSON_EXTRACT(detail, '$.poClass')) poClass, JSON_UNQUOTE(JSON_EXTRACT(detail, '$.classReason')) classReason
        FROM ${TABLES.OPW_ENGINE_POS} WHERE run_id = ?`, [run.id]);
   for (const r of rows) {
     map.set(num(r.po_uid), {
       tag: txt(r.tag), recommended: r.recommended === null ? null : txt(r.recommended), dispatchDay: day(r.dispatch_day), mode: r.mode === null ? null : txt(r.mode),
       sendUnits: num(r.send_units), sendValue: num(r.send_value), lossValue: num(r.loss_value), remainingUnits: num(r.remaining_units), remainingValue: num(r.remaining_value),
       fillPct: r.fill === null || r.fill === undefined ? null : num(r.fill), missing: num(r.missing),
+      poClass: !r.poClass || txt(r.poClass) === 'null' ? null : txt(r.poClass), classReason: !r.classReason || txt(r.classReason) === 'null' ? null : txt(r.classReason),
     });
   }
   return { runId: run.id, map };
@@ -341,13 +348,14 @@ export const listOpenPosWithEngine = async () => {
   const { runId, map } = await engineBriefs();
   const uids = list.rows.map((r) => r.uid);
   const finals = await currentFinals(uids);
+  const escalations = await currentEscalations(uids);
   const states = await uniwareStates(uids);
   const today = istToday();
   return { ...list, engineRunId: runId, uniwareSyncAt: await uniwareSyncAt(), rows: list.rows.map((r) => {
     const engine = map.get(r.uid) ?? null;
     const f = finals.get(r.uid);
     // step 9: packages + stage from Uniware (read only)
-    return { ...r, engine, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null) };
+    return { ...r, engine, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null), escalation: escalations.get(r.uid) ?? null };
   }) };
 };
 
