@@ -139,6 +139,8 @@ export interface SyncPlan {
   /** Codes whose master_skus row must point at its common_skus row (existing + added; resolved when written). */
   linkCodes: string[];
   combos: ComboChange[];
+  /** Every registry field change, NOT capped like report.registryChanged (the SKU history writes them all; 2026-12-15). */
+  registryChanges: FieldChange[];
   report: SyncReport;
 }
 
@@ -199,7 +201,7 @@ export const planSync = (input: PlanInput): SyncPlan => {
     notAddedDisabled: list(), combosChanged: list(), combosLeft: list(), bundlesNotInSplit1: list(), missingFromExport: list(),
     prefg: input.prefgCodes ? { missing: list(), review: list() } : null,
   };
-  const plan: SyncPlan = { registryInserts: [], registryUpdates: [], seenCodes: [], skuInserts: [], skuUpdates: [], linkCodes: [], combos: [], report };
+  const plan: SyncPlan = { registryInserts: [], registryUpdates: [], seenCodes: [], skuInserts: [], skuUpdates: [], linkCodes: [], combos: [], registryChanges: [], report };
   const registry = new Map(input.registry.map((r) => [lc(r.code), r]));
   const skus = new Map(input.skus.map((s) => [lc(s.code), s]));
   // who holds each EAN in the registry now (an EAN freed in this run stays held until the next run, rule d)
@@ -265,7 +267,9 @@ export const planSync = (input: PlanInput): SyncPlan => {
         const same = typeof a === 'number' || typeof b === 'number' ? sameNum(a as number | null, b as number | null) : a === b;
         if (!same) {
           (set as Record<string, unknown>)[k] = b;
-          add(report.registryChanged, { code: it.code, field: k, old: k === 'uniware_enabled' && a === -1 ? null : a, new: b });
+          const change = { code: it.code, field: k, old: k === 'uniware_enabled' && a === -1 ? null : a, new: b };
+          add(report.registryChanged, change);
+          plan.registryChanges.push(change);
         }
       }
       if (Object.keys(set).length) plan.registryUpdates.push({ id: reg.id, code: reg.code, set });
