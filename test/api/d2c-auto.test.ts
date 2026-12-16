@@ -118,16 +118,20 @@ describe('alerts (2026-12-14)', () => {
     expect(r.setup.noReceiving.total).toBe(0);
   });
 
-  it('only open two-live-POs cases are shown', async () => {
+  it('only open two-live-POs cases confirmed by a fresh read (same ReferenceNo and ReferenceOrder) are shown', async () => {
     const base = {
-      uid: '1', transferCode: 'IT-1', invoiceNo: 'SI/1', packageCode: 'SP/1', receiving: 'TEST_RECV', handStatus: 'APPROVED', by: 'invoice', ambiguous: false,
-      firstSeenAt: '2026-12-14T00:00:00.000Z', checkedAt: '2026-12-14T00:00:00.000Z', mailedAt: null,
+      uid: '1', transferCode: 'IT-1', invoiceNo: 'SI/1', packageCode: 'SP/1', receiving: 'TEST_RECV', handStatus: 'APPROVED', by: 'references', ambiguous: false,
+      firstSeenAt: '2026-12-14T00:00:00.000Z', checkedAt: '2026-12-14T00:00:00.000Z', mailedAt: null, refsCheckedAt: '2026-12-14T00:00:00.000Z',
     };
     const rec = {
       backlogMailedAt: null,
       cases: {
         'erp_it_1-1|po-h1': { ...base, key: 'erp_it_1-1|po-h1', invoiceId: '1', ownCode: 'erp_it_1-1', handCode: 'PO-H1', resolvedAt: null, resolvedHow: null },
         'erp_it_1-2|po-h2': { ...base, key: 'erp_it_1-2|po-h2', invoiceId: '2', ownCode: 'erp_it_1-2', handCode: 'PO-H2', resolvedAt: '2026-12-14T01:00:00.000Z', resolvedHow: 'package cancelled' },
+        // old rule, never confirmed: hidden until the sync reads it again
+        'erp_it_1-3|po-h3': {
+          ...base, key: 'erp_it_1-3|po-h3', invoiceId: '3', ownCode: 'erp_it_1-3', handCode: 'PO-H3', by: 'reference', ambiguous: true, refsCheckedAt: undefined, resolvedAt: null, resolvedHow: null,
+        },
       },
     };
     await rows(
