@@ -16,7 +16,7 @@ import { AppError, appError } from '../../utils/AppError';
 /** Uniware's last answer for this code (the PO sync's row; nothing read means not seen in Uniware yet). */
 export interface SoUniwareState { seen: boolean; status: string | null; cancelled: boolean; dispatched: boolean }
 
-export const uniwareStateOf = async (poUid: string, code: string): Promise<SoUniwareState> => {
+const uniwareStateOf = async (poUid: string, code: string): Promise<SoUniwareState> => {
   const [r] = await AppDataSource.query<{ s: string | null; f: number | string | null; q: number | string | null; d: unknown }[]>(
     `SELECT so_status s, fully_dispatched f, qty_dispatched q, dispatch_date d FROM ${TABLES.PO_UNIWARE_STATE} WHERE po_uid = ? AND so_code = ?`,
     [poUid, code],
