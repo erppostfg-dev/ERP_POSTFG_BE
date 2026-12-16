@@ -550,8 +550,9 @@ export const D2C_HAND_PO = {
   /** Stored POs per facility (newest kept). */
   KEEP: 3000,
   /**
-   * Two live inward POs for one package (2026-12-14, po-duplicates.ts): the tool's POs of the last WATCH_DAYS are
-   * watched; new cases read again in Uniware before they count, open ones again after RECHECK_MIN; mails per run / list.
+   * Two live inward POs for one package (2026-12-14, po-duplicates.ts; 2026-12-16: only with the same ReferenceNo AND
+   * ReferenceOrder): the tool's POs of the last WATCH_DAYS are watched; new cases read again in Uniware (both POs)
+   * before they count, open ones again after RECHECK_MIN (old-rule ones at once); mails per run / list.
    */
   DUP: { WATCH_DAYS: 30, VERIFY_MAX_PER_RUN: 10, RECHECK_MAX_PER_RUN: 10, MAIL_MAX_PER_RUN: 10, MAIL_LIST_MAX: 50, KEEP_RESOLVED_DAYS: 7 },
 } as const;
