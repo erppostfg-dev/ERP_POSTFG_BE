@@ -72,7 +72,7 @@ export const listTransfers = async () => {
   const pairRows = await AppDataSource.query<Raw[]>(
     `SELECT a.code f, b.code t, x.days d FROM ${TABLES.OPW_TRANSFER_DAYS} x JOIN ${TABLES.MASTER_FACILITIES} a ON a.id = x.from_facility_id
        JOIN ${TABLES.MASTER_FACILITIES} b ON b.id = x.to_facility_id WHERE x.is_active = 1 AND x.days IS NOT NULL`);
-  const transferPairs = new Map<string, number>(pairRows.map((r) => [`${txt(r.f)}${txt(r.t)}`, num(r.d)]));
+  const transferPairs = new Map<string, number>(pairRows.map((r) => [`${txt(r.f)}${txt(r.t)}`, num(r.d)]));
   const engineSettings = { transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit };
 
   const rows = list.map((a) => {
