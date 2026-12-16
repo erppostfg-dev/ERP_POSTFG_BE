@@ -21,6 +21,7 @@ import { isThrottled, poUniwareClient, refusalMessages, UniwarePoster } from '..
 import { unverifiedIds } from '../po-verify/po-verify.service';
 import { isMotherWarehouse } from '../bulk-orders/bulk-process.service';
 import { buildCreateRequest, type CreateKind } from './payload';
+import { soLockOf, soRecordsOf } from '../so-actions/so-state';
 import { forgetCache } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
 
@@ -76,7 +77,9 @@ const checkIds = async (ids: string[]): Promise<Checked[]> => {
   });
   const open = await AppDataSource.getRepository(UniwareCreate).find({ select: ['uploadId'], where: { uploadId: In(ids), status: In([...UNIWARE_CREATE_OPEN]) } });
   const unverified = new Set(await unverifiedIds(ids));
+  const soRecords = await soRecordsOf(ids);
   return ids.map((id) => {
+    const soLock = soLockOf(soRecords.get(id));
     const upload = uploads.find((x) => String(x.id) === id);
     const po = upload?.poUid ? pos.find((p) => String(p.uid) === String(upload.poUid)) : undefined;
     const reason = !upload ? 'no such upload'
@@ -85,7 +88,8 @@ const checkIds = async (ids: string[]): Promise<Checked[]> => {
           : unverified.has(id) ? 'not verified yet'
             : upload.uniwareUploadedAt ? 'already marked uploaded into Uniware'
               : open.some((o) => String(o.uploadId) === id) ? 'already being created'
-                : null;
+                : soLock ? soLock.message
+                  : null;
     return { id, upload, po, reason };
   });
 };

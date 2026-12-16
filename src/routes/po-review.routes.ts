@@ -15,6 +15,11 @@ import {
   REVIEW_DELTA,
   PRICE_CHOICE,
   PriceChoice,
+  REPUNCH_BODY,
+  SO_CANCEL,
+  SO_CANCEL_BODY,
+  REPUNCH_REASON,
+  RepunchReason,
   REVIEW_LIVE,
   REVIEW_RECHECK,
   UNIWARE_CREATE,
@@ -39,6 +44,11 @@ import { LineCorrection, rejectPo, ResubmitBody, submitForApproval } from '../mo
 import { appError } from '../utils/AppError';
 import { dismissFailed, reopenMany, rereadUploads, retryFailed } from '../modules/po-review/po-review-failed.service';
 import { ackOutside, bulkResolveOutside, checkNow, liveOutside, outsideStatus, precheckOutside, resolveOutside } from '../modules/uniware-outside/outside.service';
+import { checkRepunch, getRepunch, RepunchBody, requestRepunch } from '../modules/po-review/po-review-repunch.service';
+import { approveCancel, canDecideSoAction, cancelledByHand, requestCancel } from '../modules/so-actions/so-cancel.service';
+import { approveRepunch } from '../modules/po-review/po-review-repunch.service';
+import { assertSoActionOn, getSoSettings, saveSoSettings, soApprovalNeeded } from '../modules/so-actions/so-settings';
+import { REVIEW_SUBMISSION_STATUS, SO_ACTION, SO_SETTINGS, USER_ADMIN_ROLES, type SoSettingKey } from '../constants';
 
 /*
  * PO review routes (API contract "PO review", 2026-10-09):
@@ -156,6 +166,38 @@ router.get('/', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), a
 });
 
 // Live updates (before /:uploadId): SSE + the version for the screen's polling fallback.
+// ---- Settings > Sale orders (2026-12-16): before /:uploadId so "so-settings" is never read as an upload id -----------
+
+/** GET /po-review/so-settings: the cancel / re-punch switches (screens hide what is off). PO review viewer. */
+router.get(SO_SETTINGS.ROUTE, requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), async (_req, res, next) => {
+  try {
+    res.json({ data: await getSoSettings() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** PUT /po-review/so-settings { repunchEnabled?, repunchApproval?, cancelEnabled?, cancelApproval? }: Users & Roles rule (editor on /admin + admin / developer). */
+router.put(SO_SETTINGS.ROUTE, requireAuth, requirePage(PAGE.ADMIN, ACCESS_LEVEL.EDITOR), async (req, res, next) => {
+  try {
+    if (!req.auth?.roles.some((r) => (USER_ADMIN_ROLES as readonly string[]).includes(r))) throw appError(ERROR_CODES.NOT_A_USER_ADMIN, USER_ADMIN_ROLES.join(' / '));
+    const problems: Problem[] = [];
+    const r = bodyReader(problems);
+    const b = r.object(req.body, 'body') ?? {};
+    const patch: Partial<Record<SoSettingKey, boolean>> = {};
+    for (const k of SO_SETTINGS.FIELDS) {
+      if (b[k] === undefined) continue;
+      if (typeof b[k] !== 'boolean') r.bad(k, 'FIELD_NOT_BOOLEAN', k);
+      else patch[k] = b[k];
+    }
+    if (!problems.length && !Object.keys(patch).length) r.bad('body', 'FIELD_REQUIRED', SO_SETTINGS.FIELDS.join(' / '));
+    if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+    res.json({ data: await saveSoSettings(patch, { email: req.auth.user.email }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get(REVIEW_LIVE.EVENTS, requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), (req, res, next) => {
   reviewEvents(req, res).catch(next);
 });
@@ -458,6 +500,130 @@ router.post('/:uploadId/reopen', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS
     const remark = bodyReader(problems).remark((req.body as Record<string, unknown> | undefined)?.[B.REMARK], B.REMARK, true);
     if (problems.length || !remark) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
     res.json({ data: await reopenRejected(uploadId, remark, { id: req.auth!.user.id, email: req.auth!.user.email }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Re-punch a processed PO's sale order (2026-11-03, user) --------------------------------------------------------
+
+const REASONS = Object.values(REPUNCH_REASON) as string[];
+const RB = REPUNCH_BODY;
+
+/** { reason, note?, location?: { detailsChannelId }, lines?: [{ lineNo, pepCode?, qty?, rate?, mrp? }], removeLines?: [lineNo],
+ *  accept?: [{ type, lineNo?, field?, remark }] }; every bad field reported at once. */
+const parseRepunch = (body: unknown): RepunchBody => {
+  const problems: Problem[] = [];
+  const r = bodyReader(problems);
+  const b = r.object(body, 'body') ?? {};
+  const reason = b[RB.REASON];
+  if (reason === undefined || reason === null || reason === '') r.bad(RB.REASON, 'FIELD_REQUIRED', RB.REASON);
+  else if (!REASONS.includes(reason as string)) r.bad(RB.REASON, 'FIELD_NOT_ONE_OF', RB.REASON, REASONS.join(', '));
+  const note = r.remark(b[RB.NOTE], RB.NOTE, false);
+  if (reason === REPUNCH_REASON.OTHER && !note) problems.push({ field: RB.NOTE, code: ERROR_CODES.REPUNCH_NOTE_REQUIRED, message: errorMessage(ERROR_CODES.REPUNCH_NOTE_REQUIRED) });
+  const location = r.object(b[B.LOCATION], B.LOCATION);
+  const locationId = location ? r.id(location.detailsChannelId, B.DETAILS_CHANNEL_ID) : undefined;
+  const text = (v: unknown, field: string): string | undefined => {
+    if (v === undefined || v === null || v === '') return undefined;
+    if (typeof v !== 'string' && typeof v !== 'number') return r.bad(field, 'FIELD_NOT_TEXT', field), undefined;
+    return String(v).trim() || undefined;
+  };
+  const lines = r.list(b[B.LINES], B.LINES).flatMap((raw, i) => {
+    const f = (name: string) => `${B.LINES}[${i}].${name}`;
+    const l = r.object(raw, `${B.LINES}[${i}]`);
+    if (!l) return [];
+    const lineNo = text(l[B.LINE_NO], f(B.LINE_NO));
+    if (!lineNo) return r.bad(f(B.LINE_NO), 'FIELD_REQUIRED', f(B.LINE_NO)), [];
+    const qty = r.amount(l[B.QTY], f(B.QTY));
+    if (qty !== undefined && (!Number.isInteger(qty) || qty <= 0)) r.bad(f(B.QTY), 'FIELD_NOT_NUMBER', f(B.QTY));
+    return [{ lineNo, pepCode: text(l[B.PEP_CODE], f(B.PEP_CODE)), qty, rate: r.amount(l[B.RATE], f(B.RATE)), mrp: r.amount(l[B.MRP], f(B.MRP)) }];
+  });
+  const removeLines = r.list(b[RB.REMOVE_LINES], RB.REMOVE_LINES).flatMap((v, i) => {
+    const no = text(v, `${RB.REMOVE_LINES}[${i}]`);
+    return no ? [no] : [];
+  });
+  const accept = r.list(b[RB.ACCEPT], RB.ACCEPT).flatMap((raw, i) => {
+    const f = (name: string) => `${RB.ACCEPT}[${i}].${name}`;
+    const a = r.object(raw, `${RB.ACCEPT}[${i}]`);
+    if (!a) return [];
+    const type = text(a[RB.TYPE], f(RB.TYPE));
+    if (!type) r.bad(f(RB.TYPE), 'FIELD_REQUIRED', f(RB.TYPE));
+    const remark = r.remark(a[B.REMARK], f(B.REMARK), true);
+    return type && remark ? [{ type, lineNo: text(a[B.LINE_NO], f(B.LINE_NO)) ?? null, field: text(a[RB.FIELD], f(RB.FIELD)) ?? null, remark }] : [];
+  });
+  if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+  return { reason: reason as RepunchReason, note, locationId, lines, removeLines, accept };
+};
+
+/** GET /po-review/:uploadId/repunch: the sale order as it is now, the next code, why it may not be re-punched, history. */
+router.get('/:uploadId/repunch', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
+  try {
+    res.json({ data: await getRepunch(uploadIdOf(req)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /po-review/:uploadId/repunch/check: what the edits give (lines, totals, issues); nothing saved. Editor. */
+router.post('/:uploadId/repunch/check', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.EDITOR), async (req, res, next) => {
+  try {
+    res.json({ data: await checkRepunch(uploadIdOf(req), parseRepunch(req.body)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /po-review/:uploadId/repunch: ask for the re-punch -> Approvals (kind repunch). Editor. */
+router.post('/:uploadId/repunch', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.EDITOR), async (req, res, next) => {
+  try {
+    const s = await getSoSettings();
+    assertSoActionOn(s, SO_ACTION.REPUNCH);
+    const by = { id: req.auth!.user.id, email: req.auth!.user.email };
+    const asked = await requestRepunch(uploadIdOf(req), parseRepunch(req.body), by);
+    // approval switched off + a decider asked = approved in the same step (others still wait in Approvals)
+    if (!soApprovalNeeded(s, SO_ACTION.REPUNCH) && canDecideSoAction(req.auth)) {
+      const done = await approveRepunch(asked.submissionId, by, SO_SETTINGS.AUTO_REMARK);
+      return res.json({ data: { ...asked, status: REVIEW_SUBMISSION_STATUS.APPROVED, saleOrderCode: done.saleOrderCode, direct: true } });
+    }
+    res.json({ data: asked });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- Cancel a processed PO's sale order (2026-12-16, constants/so-actions.ts) ---------------------------------------------
+
+/** POST /po-review/:uploadId/cancel { status, note? }: ask to cancel the sale order -> Approvals (kind cancel). Editor. */
+router.post(SO_CANCEL.ROUTE_CANCEL, requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.EDITOR), async (req, res, next) => {
+  try {
+    const problems: Problem[] = [];
+    const r = bodyReader(problems);
+    const b = r.object(req.body, 'body') ?? {};
+    const status = b[SO_CANCEL_BODY.STATUS];
+    if (typeof status !== 'string' || !status.trim()) r.bad(SO_CANCEL_BODY.STATUS, 'FIELD_REQUIRED', SO_CANCEL_BODY.STATUS);
+    const note = r.remark(b[SO_CANCEL_BODY.NOTE], SO_CANCEL_BODY.NOTE, false);
+    if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+    const s = await getSoSettings();
+    assertSoActionOn(s, SO_ACTION.CANCEL);
+    const by = { id: req.auth!.user.id, email: req.auth!.user.email };
+    const asked = await requestCancel(uploadIdOf(req), { status: String(status).trim(), note }, by);
+    if (!soApprovalNeeded(s, SO_ACTION.CANCEL) && canDecideSoAction(req.auth)) {
+      const done = await approveCancel(asked.submissionId, by, SO_SETTINGS.AUTO_REMARK);
+      return res.json({ data: { ...asked, status: done.status, saleOrderCode: done.saleOrderCode, direct: true } });
+    }
+    res.json({ data: asked });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** POST /po-review/so-cancels/:id/cancelled-by-hand: the old code was cancelled in Uniware by hand. COPT / admin / developer. */
+router.post(SO_CANCEL.ROUTE_HAND_DONE, requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
+  try {
+    if (!canDecideSoAction(req.auth)) throw appError(ERROR_CODES.NOT_COPT_APPROVER);
+    const { id } = req.params;
+    if (!/^\d{1,18}$/.test(id)) throw appError(ERROR_CODES.SO_CANCEL_NOT_FOUND, id);
+    res.json({ data: await cancelledByHand(id, { id: req.auth!.user.id, email: req.auth!.user.email }) });
   } catch (err) {
     next(err);
   }

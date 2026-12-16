@@ -21,7 +21,8 @@ import { DetailsChannel, DetailsPurchaseOrder, PoIssue, PoReopen, PoReviewSubmis
 import { appError } from '../../utils/AppError';
 import { openS3File, readS3JsonCached, s3DownloadLink } from '../email-intake/s3-mirror.service';
 import { Num, ProcessedPo } from '../po-processing/common/processed-po';
-import { matchKey, panelMasterFor } from '../po-validation/master-data';
+import { ChannelMasterData, matchKey, panelMasterFor } from '../po-validation/master-data';
+import { SoRecord, soRecordsOf } from '../so-actions/so-state';
 import { validatePo } from '../po-validation/validate-po';
 import { unverifiedIds, verifyStatesOf, type VerifyStateItem } from '../po-verify/po-verify.service';
 import { outsideForUploads, type OutsideOnRow } from '../uniware-outside/read';
@@ -87,6 +88,12 @@ export interface PoReviewListItem {
    * channel needs it, who verified and when; null for the other lists. Replaces the screen's GET /po-verify?uploadIds.
    */
   verify: Omit<VerifyStateItem, 'uploadId'> | null;
+  /** Processed POs (2026-11-03): the re-punch request waiting for approval (its submission id), else null. */
+  repunchPending: string | null;
+  /** Cancel / re-punch from POST FG (2026-12-16): the newest record (closed, or the old code waiting for its Uniware cancel). */
+  soAction: SoRecord | null;
+  /** Uniware says this PO's CURRENT sale order is CANCELLED (cancelled there, outside POST FG): when it was seen. */
+  uniwareCancelled: { code: string; seenAt: string | null } | null;
   /** Reopened after a rejection (2026-11-03): the latest reopen (when, why) and the rejection it undid; null = never. */
   reopened: { at: string; remark: string; rejectedReason: string | null; rejectedFrom: string | null; times: number } | null;
   /**
@@ -217,6 +224,28 @@ export const listPoReview = async (query: PoReviewListQuery): Promise<{ items: P
   const verifyOf = new Map(
     query.status === UPLOAD_STATUS.COMPLETED ? (await verifyStatesOf(uploads)).items.map(({ uploadId, ...v }) => [uploadId, v] as const) : [],
   );
+  // Processed: a re-punch waiting for approval (any pending approval on a completed PO is one)
+  const repunchOf = new Map(
+    query.status === UPLOAD_STATUS.COMPLETED && uploads.length
+      ? (await AppDataSource.query<{ upload_id: string | number; id: string | number }[]>(
+          `SELECT upload_id, id FROM ${TABLES.PO_REVIEW_SUBMISSIONS} WHERE type = ? AND status = ? AND upload_id IN (${uploads.map(() => '?').join(', ')})`,
+          [REVIEW_SUBMISSION_TYPE.APPROVAL, REVIEW_SUBMISSION_STATUS.PENDING, ...uploads.map((u) => u.id)],
+        )).map((r) => [String(r.upload_id), String(r.id)] as const)
+      : [],
+  );
+  // Processed (2026-12-16): cancel / re-punch records + POs whose current sale order Uniware says CANCELLED (one read each)
+  const done = query.status === UPLOAD_STATUS.COMPLETED ? uploads : [];
+  const soOf = await soRecordsOf(done.map((u) => String(u.id)));
+  const donePoUids = done.map((u) => u.poUid).filter((x): x is string => !!x);
+  const cancelledOf = new Map(
+    donePoUids.length
+      ? (await AppDataSource.query<{ po_uid: string | number; so_code: string; changed_at: Date | null }[]>(
+          `SELECT s.po_uid, s.so_code, s.changed_at FROM ${TABLES.PO_UNIWARE_STATE} s JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = s.po_uid AND p.orderNo1 = s.so_code
+            WHERE s.so_status = 'CANCELLED' AND s.po_uid IN (${donePoUids.map(() => '?').join(', ')})`,
+          donePoUids,
+        )).map((r) => [String(r.po_uid), { code: r.so_code, seenAt: r.changed_at ? new Date(r.changed_at).toISOString() : null }] as const)
+      : [],
+  );
   const people = userIds.length ? await AppDataSource.getRepository(User).findBy({ id: In(userIds) }) : [];
   // 2026-11-25: Uniware orders punched outside POST_FG (one indexed read for the page)
   const outsideOf = await outsideForUploads(uploads.map((u) => ({ id: String(u.id), status: u.status, uniwareUploadedAt: u.uniwareUploadedAt })));
@@ -258,6 +287,9 @@ export const listPoReview = async (query: PoReviewListQuery): Promise<{ items: P
       reopened: reopenedFor(reopenOf.get(String(u.id))),
       verify: verifyOf.get(String(u.id)) ?? null,
       uniwareOutside: outsideOf.get(String(u.id)) ?? null,
+      repunchPending: repunchOf.get(String(u.id)) ?? null,
+      soAction: soOf.get(String(u.id)) ?? null,
+      uniwareCancelled: u.poUid ? cancelledOf.get(String(u.poUid)) ?? null : null,
     };
   });
   return { items, total };
@@ -374,11 +406,20 @@ export interface PoReviewSkuOption {
   rate: number | null;
 }
 
+/** The channel's SKUs a line can be mapped to (one per pep_code), for the review and re-punch panels. */
+export const skuOptionsOf = (master: ChannelMasterData | null): PoReviewSkuOption[] =>
+  [...(master?.skusByPep.values() ?? [])]
+    .map((rows): PoReviewSkuOption => {
+      const r = rows.find((x) => x.rateAfterMargin !== null) ?? rows[0];
+      return { pepCode: r.pepCode, skuName: r.productName, channelSkuCode: r.channelCode, mrp: r.mrp, rate: r.rateAfterMargin };
+    })
+    .sort((a, b) => a.pepCode.localeCompare(b.pepCode));
+
 /** A download link for an s3:// URL, or null when there is none. */
 const link = async (s3Url: unknown, disposition: 'inline' | 'attachment' = 'inline'): Promise<string | null> =>
   typeof s3Url === 'string' && s3Url.startsWith('s3://') ? s3DownloadLink(s3Url, PO_REVIEW_LINK_MINUTES, disposition) : null;
 
-const toLocation = (d: DetailsChannel): PoReviewLocation => ({
+export const toLocation = (d: DetailsChannel): PoReviewLocation => ({
   detailsChannelId: String(d.id),
   locationCode: d.channelLocationCode,
   customerCode: d.uniwareCustomerCode,
@@ -497,12 +538,7 @@ export const getPoReview = async (uploadId: string, opts: { csvLink?: boolean } 
     totals: validation.totals,
     issues,
     warnings: po.warnings,
-    skuOptions: [...(master?.skusByPep.values() ?? [])]
-      .map((rows): PoReviewSkuOption => {
-        const r = rows.find((x) => x.rateAfterMargin !== null) ?? rows[0];
-        return { pepCode: r.pepCode, skuName: r.productName, channelSkuCode: r.channelCode, mrp: r.mrp, rate: r.rateAfterMargin };
-      })
-      .sort((a, b) => a.pepCode.localeCompare(b.pepCode)),
+    skuOptions: skuOptionsOf(master),
     files: {
       poFile: await link(upload.fileUrl),
       poFileDownload: await link(upload.fileUrl, 'attachment'),

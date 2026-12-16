@@ -4,14 +4,15 @@ import { APPROVAL_BULK_RESULT, APPROVAL_KIND, ERROR_CODES, LOG_SOURCE, REVIEW_SU
 import { PoReviewSubmission } from '../../entities';
 import { AppError, appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
-import { Actor, rejectSubmission } from './po-review-actions.service';
+import { Actor } from './po-review-actions.service';
+import { rejectDecision } from './po-review-repunch.service';
 import { kindOf } from './po-review-approvals.service';
 import { approveWithPrices } from './price-check.service';
 
 /*
  * Approve / reject several pending PO reviews at once (Approvals page, user 2026-11-02: the approver opens and checks
  * them one by one, then approves the checked ones together). Each submission goes through EXACTLY the single action
- * (approveWithPrices / rejectSubmission), one after another, each in its own transaction: one that fails or no longer
+ * (approveWithPrices / rejectDecision), one after another, each in its own transaction: one that fails or no longer
  * passes the checks (returned to In Review by itself) does not stop the others. Approving ones that update the master
  * (price check "update master") needs confirmMasterUpdates: the screen shows the warning first.
  */
@@ -67,7 +68,7 @@ export const bulkReject = async (ids: string[], remark: string, by: Actor): Prom
     const s = byId.get(id);
     const base = { id, poNumber: s?.poNumber ?? null, channel: s?.channel ?? null };
     try {
-      await rejectSubmission(id, remark, by);
+      await rejectDecision(id, remark, by);
       out.push({ ...base, result: APPROVAL_BULK_RESULT.REJECTED });
     } catch (err) {
       out.push({ ...base, ...failure(err) });

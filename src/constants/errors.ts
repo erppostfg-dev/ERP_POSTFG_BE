@@ -285,6 +285,22 @@ export const ERRORS = {
   PO_FILE_MISSING: define(404, (uploadId: string) => `PO upload ${uploadId} has no PO file in S3`),
   UPLOAD_NOT_IN_REVIEW: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}, not in review any more; reload it`),
   UPLOAD_NOT_REJECTED: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}, not rejected; only a rejected PO can be reopened`),
+  // --- Re-punch a sale order (2026-11-03) ---
+  REPUNCH_NOT_READY: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}: only a processed PO with a sale order can be re-punched`),
+  REPUNCH_PENDING: define(409, (uploadId: string, submissionId: string) => `PO upload ${uploadId} has a sale order cancel / re-punch waiting for approval (request ${submissionId})`),
+  REPUNCH_LIMIT: define(409, (code: string, max: number) => `${code} was already re-punched ${max} times: ask an admin to look at it`),
+  REPUNCH_NO_LINES: define(422, () => 'Every line would be removed: keep at least one line, or reject the PO instead'),
+  REPUNCH_RETURNED: define(409, (count: number) => `The re-punch no longer passes the checks (${count} issue(s)); nothing was changed and the request is closed with the reason: ask again`),
+  REPUNCH_NOTE_REQUIRED: define(400, () => 'Say what happened in the note (required for "Other")'),
+  // --- Cancel / re-punch a sale order from POST FG (2026-12-16) ---
+  SO_DISPATCHED: define(409, (code: string) => `${code} is already dispatched in Uniware: it can no longer be cancelled or re-punched`),
+  SO_CANCEL_WAITING: define(409, (code: string) => `${code} must first be cancelled in Uniware: the new sale order is locked until then (cancel it in Uniware, or tick "cancelled by hand")`),
+  SO_CLOSED: define(409, (code: string) => `${code} was cancelled from POST FG: this PO has no sale order to use any more`),
+  SO_CANCEL_STATUS_INVALID: define(400, (allowed: string) => `Pick the cancel status for PO Overview: one of ${allowed}`),
+  SO_CANCEL_NOT_FOUND: define(404, (id: string) => `Cancel record ${id} not found`),
+  SO_CANCEL_NOT_OPEN: define(409, (id: string, status: string) => `Cancel record ${id} is ${status}: nothing to confirm`),
+  SO_ACTION_OFF: define(409, (what: string) => `${what} is switched off (Users & Roles > Settings > Sale orders)`),
+  NOT_COPT_APPROVER: define(403, () => 'Only the COPT team (or an admin / developer) can approve or reject a sale order cancel / re-punch'),
   REVIEW_INCOMPLETE: define(422, (count: number) => `${count} issue(s) are still open: correct them, accept them (where allowed) or reject the PO`),
   // --- PO review approvals (2026-10-15) ---
   SUBMISSION_NOT_FOUND: define(404, (id: string) => `No PO review submission ${id}`),
