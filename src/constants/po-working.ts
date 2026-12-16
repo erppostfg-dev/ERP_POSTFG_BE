@@ -194,6 +194,9 @@ export const OPW_ROUTES = {
   SKU_SHORT_POS: '/sku-short/pos',
   /** Rollout item 8 (read only for now): every transfer the engine suggests, per lane x SKU. */
   TRANSFERS: '/transfers',
+  /** Rollout item 7: send the short qty of ticked POs to a manufacturer (own table; PreFG pick-up not built). */
+  MFG_REQUESTS: '/mfg-requests',
+  MFG_REQUEST_CANCEL: '/mfg-requests/:id/cancel',
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
   FINAL_PO: '/final-actions/pos/:uid',
@@ -399,7 +402,7 @@ export const OPW_ENGINE = {
   STATUS: { RUNNING: 'running', DONE: 'done', FAILED: 'failed' },
   /** Tester 2026-12-16: quick edits (dates, escalations) wait this long after the last one, then one run takes them all. */
   EDIT_SETTLE_MS: 3000,
-  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings', FINAL_ACTION: 'final_action', ESCALATION: 'escalation', DATE_EDIT: 'date_edit' },
+  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings', FINAL_ACTION: 'final_action', ESCALATION: 'escalation', DATE_EDIT: 'date_edit', MFG_REQUEST: 'mfg_request' },
   /** Step 6: a save to these masters runs the engine again (the rules it plans with); SKU remarks do not change the plan. */
   RERUN_MASTERS: ['channel-rules', 'warehouses', 'rate-cities', 'lanes', 'pincodes', 'cities', 'virtual-stock'] as readonly string[],
   /** PO rows written per INSERT. */
@@ -417,6 +420,20 @@ export type OpwOption = (typeof OPW_ENGINE.OPTION)[keyof typeof OPW_ENGINE.OPTIO
  * Rollout item 8 (2026-12-16, read only): the Transfers tab. A row = from warehouse -> to warehouse x SKU, summed from
  * the engine's newest run (each PO line's transfers). Raising it as a D2C internal transfer waits for the D2C owner.
  */
+/**
+ * Rollout item 7 (2026-12-16): manufacturer requests from the SKU short drawer. Counted by the engine as stock coming on
+ * needed-by (+ putaway) while 'requested'; PreFG picking it up for the FG PO is not built (needs its owner).
+ */
+export const OPW_MFG = {
+  STATUS: { REQUESTED: 'requested', CANCELLED: 'cancelled' },
+  QTY: { MIN: 1, MAX: 10_000_000 },
+  MAX_POS: 500,
+  MANUFACTURER_MAX: 255,
+  NOTE_MAX: 500,
+  /** Engine 'coming' ref text. */
+  REF: (id: number, manufacturer: string) => `Manufacturer request #${id} · ${manufacturer}`,
+} as const;
+
 export const OPW_TRANSFERS = {
   STATUS: { SUGGESTED: 'suggested' },
   /** POs listed per row (the row still counts all). */

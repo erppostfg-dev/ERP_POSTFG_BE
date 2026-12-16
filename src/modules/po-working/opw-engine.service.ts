@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { ERROR_CODES, OPW_ENGINE, OPW_OPEN, OPW_STOCK, TABLES } from '../../constants';
+import { ERROR_CODES, OPW_ENGINE, OPW_MFG, OPW_OPEN, OPW_STOCK, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
@@ -50,6 +50,17 @@ export const virtualStockRows = async (): Promise<{ id: number; warehouse: strin
     `SELECT v.id, f.code w, s.pep_code s, v.qty, DATE_FORMAT(v.received_by, '%Y-%m-%d') d, v.note, v.is_active a
        FROM ${TABLES.OPW_VIRTUAL_STOCK} v JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = v.facility_id JOIN ${TABLES.MASTER_SKUS} s ON s.id = v.sku_id`);
   return rows.map((r) => ({ id: num(r.id), warehouse: txt(r.w), sku: txt(r.s), qty: num(r.qty), receivedBy: txt(r.d), note: r.note === null ? null : txt(r.note), isActive: num(r.a) === 1 }));
+};
+
+/** Rollout item 7: manufacturer requests the engine counts ('requested', needed-by not passed); [] before migration OpwMfgRequests. */
+const activeMfgRequests = async (today: string): Promise<{ id: number; warehouse: string; sku: string; qty: number; neededBy: string; manufacturer: string }[]> => {
+  const [t] = await AppDataSource.query<{ n: number }[]>(
+    'SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [TABLES.OPW_MFG_REQUESTS]);
+  if (!num(t?.n)) return [];
+  const rows = await AppDataSource.query<Raw[]>(
+    `SELECT id, facility_code w, sku_code s, qty, DATE_FORMAT(needed_by, '%Y-%m-%d') d, manufacturer m FROM ${TABLES.OPW_MFG_REQUESTS} WHERE status = ? AND needed_by >= ? ORDER BY id`,
+    [OPW_MFG.STATUS.REQUESTED, today]);
+  return rows.map((r) => ({ id: num(r.id), warehouse: txt(r.w), sku: txt(r.s), qty: num(r.qty), neededBy: txt(r.d), manufacturer: txt(r.m) }));
 };
 
 /** Gathers the engine's input (read only). */
@@ -113,6 +124,8 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
     if (!v.isActive || v.receivedBy < today) continue;
     add(v.warehouse, v.sku, { day: addDays(v.receivedBy, putawayOf(v.warehouse)), qty: v.qty, what: 'virtual', ref: v.note });
   }
+  // rollout item 7: manufacturer requests from the SKU short drawer, counted like virtual stock while 'requested'
+  for (const r of await activeMfgRequests(today)) add(r.warehouse, r.sku, { day: addDays(r.neededBy, putawayOf(r.warehouse)), qty: r.qty, what: 'virtual', ref: OPW_MFG.REF(r.id, r.manufacturer) });
 
   // Uniware: open sale order lines per PO x facility x SKU, POs whose sale order is closed
   const soRows = await AppDataSource.query<Raw[]>(

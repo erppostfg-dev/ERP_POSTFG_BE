@@ -239,6 +239,8 @@ export const ERRORS = {
   OPW_ENGINE_PO_NOT_FOUND: define(404, (uid: string) => `PO ${uid} is not in the latest engine run (it may not be open any more: run the engine again)`),
   // Open PO Working final actions (2026-12-07, step 7)
   OPW_RUN_CHANGED: define(409, (po: string) => `The engine ran again since you opened PO ${po} and its recommendation may have changed: look again, then take the action`),
+  OPW_MFG_NOT_FOUND: define(404, (id: string) => `Manufacturer request ${id} was not found`),
+  OPW_MFG_CLOSED: define(409, (id: string) => `Manufacturer request ${id} is already cancelled`),
   OPW_FINAL_NOT_ALLOWED: define(400, (po: string, why: string) => `PO ${po}: ${why}`),
   USER_ID_NOT_FOUND: define(404, (id: string) => `No user ${id}`),
   // --- Feedback (2026-10-29, constants/feedback.ts) ---

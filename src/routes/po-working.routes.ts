@@ -1,3 +1,4 @@
+import { cancelMfgRequest, createMfgRequest, listMfgRequests } from '../modules/po-working/opw-mfg-requests';
 import { listTransfers } from '../modules/po-working/opw-transfers';
 import { NextFunction, Request, Response, Router } from 'express';
 import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, PAGE } from '../constants';
@@ -98,6 +99,9 @@ router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ 
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(() => listTransfers()));
+router.get(OPW_ROUTES.MFG_REQUESTS, ...viewer, answer((req) => listMfgRequests(req.query as Record<string, unknown>)));
+router.post(OPW_ROUTES.MFG_REQUESTS, ...editor, answer((req) => createMfgRequest(req.body, actor(req)), 201));
+router.post(OPW_ROUTES.MFG_REQUEST_CANCEL, ...editor, answer((req) => cancelMfgRequest(String(req.params.id), actor(req))));
 // step 7: final actions (a decision record only: never Uniware / PO tables)
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));

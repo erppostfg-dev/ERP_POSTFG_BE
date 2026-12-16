@@ -892,3 +892,52 @@ export class OpwTransferDay {
   @JoinColumn({ name: 'to_facility_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_transfer_days_to' })
   toFacility?: MasterFacility;
 }
+
+/** Rollout item 7 (2026-12-16): short qty of ticked POs sent to a manufacturer; engine counts it while 'requested'. */
+@Entity({ name: TABLES.OPW_MFG_REQUESTS })
+@Index('idx_opw_mfg_requests_wh_sku', ['facilityCode', 'skuCode', 'status'])
+export class OpwMfgRequest {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** Mother warehouse code (master_facilities.code). */
+  @Column({ name: 'facility_code', type: 'varchar', length: 100 })
+  facilityCode: string;
+
+  /** PEP code (master_skus.pep_code). */
+  @Column({ name: 'sku_code', type: 'varchar', length: 100 })
+  skuCode: string;
+
+  @Column({ name: 'qty', type: 'int' })
+  qty: number;
+
+  @Column({ name: 'needed_by', type: 'date' })
+  neededBy: string;
+
+  /** Typed (or picked from earlier requests) until the PreFG manufacturer list is linked. */
+  @Column({ name: 'manufacturer', type: 'varchar', length: 255 })
+  manufacturer: string;
+
+  /** master_purchase_orders.uid of the POs it covers. */
+  @Column({ name: 'po_uids', type: 'json' })
+  poUids: number[];
+
+  @Column({ name: 'note', type: 'varchar', length: 500, nullable: true })
+  note: string | null;
+
+  /** requested | cancelled */
+  @Column({ name: 'status', type: 'varchar', length: 20, default: 'requested' })
+  status: string;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'cancelled_at', type: 'datetime', precision: 6, nullable: true })
+  cancelledAt: Date | null;
+
+  @Column({ name: 'cancelled_by', type: 'int', nullable: true })
+  cancelledBy: number | null;
+}

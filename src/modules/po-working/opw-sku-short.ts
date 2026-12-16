@@ -197,7 +197,7 @@ export const skuShortPos = async (query: Record<string, unknown>) => {
       return {
         uid: p.uid, poNumber: p.poNumber, channel: p.channel, tag: p.tag, lastDispatch: p.lastDispatch, remaining: l.remaining, unitPrice: l.unitPrice,
         fromShelf: l.now, coming: sumQ(l.coming, (c) => c.what !== 'virtual'), virtual: sumQ(l.coming, (c) => c.what === 'virtual'),
-        transfer: l.transfers.reduce((x, t) => x + t.qty, 0), short: s, shortValue: r2(s * l.unitPrice),
+        transfer: l.transfers.reduce((x, t) => x + t.qty, 0), short: s, shortValue: r2(s * l.unitPrice), shortGmv: r2(s * (l.mrp ?? 0)),
       };
     }),
     truncated: pos.length > OPW_SKU_SHORT.MAX_POS,
