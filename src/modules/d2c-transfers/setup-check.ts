@@ -1,6 +1,6 @@
 import { AppDataSource } from '../../config/data-source';
 import { D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_SETUP, D2C_STAGE, TABLES } from '../../constants';
-import { DupCase, readDupRecord } from './po-duplicates';
+import { DupCase, isConfirmedOpen, readDupRecord } from './po-duplicates';
 import { readSettings } from './settings';
 import { testScopeSql } from './test-mode';
 import { currentVendorItemsMode, readVendorItemsRecord, VendorItemsRecord, vendorItemsView, VendorItemsView } from './vendor-items-state';
@@ -170,14 +170,17 @@ const loadAlerts = async (): Promise<D2cAlerts> => {
   const settings = await readSettings();
   const scope = testScopeSql(settings);
   const [rec, rows, vendorRec] = await Promise.all([readDupRecord(), setupRows(scope), readVendorItemsRecord()]);
-  const duplicates = Object.values(rec.cases).filter((c) => !c.resolvedAt).sort((a, b) => b.firstSeenAt.localeCompare(a.firstSeenAt));
+  const duplicates = Object.values(rec.cases).filter(isConfirmedOpen).sort((a, b) => b.firstSeenAt.localeCompare(a.firstSeenAt));
   return {
     duplicates, setup: setupIssuesOf(rows, hintFromRecord(vendorRec)), checkedAt: new Date().toISOString(), capped: rows.length >= D2C_SETUP.MAX_ROWS,
     vendorItems: vendorItemsView(vendorRec, currentVendorItemsMode(settings, null)),
   };
 };
 
-/** GET /d2c-transfers/alerts: open two-live-POs cases (ambiguous ones too) + the setup check; one answer per CACHE_MS. */
+/**
+ * GET /d2c-transfers/alerts: open two-live-POs cases confirmed by a fresh read (same ReferenceNo and ReferenceOrder;
+ * old-rule cases stay hidden until the sync reads them again) + the setup check; one answer per CACHE_MS.
+ */
 export const d2cAlerts = (): Promise<D2cAlerts> => {
   const now = Date.now();
   if (memo && now - memo.at < D2C_SETUP.CACHE_MS) return memo.p;
