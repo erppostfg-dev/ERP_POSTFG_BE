@@ -105,3 +105,51 @@ export class NoticeSeen {
   @Column({ name: 'updated_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
   updatedAt: Date;
 }
+
+/**
+ * 2026-12-16 Web Push (NOTICES.PUSH): one browser of one person that turned on pop-ups with POST FG closed. endpoint +
+ * p256dh + auth = what the browser gave (the push service address and its encryption keys); endpoint_hash = sha256 of
+ * the endpoint (unique: the same browser signing in as someone else moves the row); app_key = which server keys made it.
+ */
+@Entity({ name: TABLES.PUSH_SUBSCRIPTIONS })
+@Index('idx_push_subscriptions_user', ['userId'])
+@Index('uq_push_subscriptions_endpoint', ['endpointHash'], { unique: true })
+export class PushSubscription {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'bigint' })
+  id: string;
+
+  @Column({ name: 'user_id', type: 'int' })
+  userId: number;
+
+  @Column({ name: 'app_key', type: 'char', length: 16 })
+  appKey: string;
+
+  @Column({ name: 'endpoint_hash', type: 'char', length: 64 })
+  endpointHash: string;
+
+  @Column({ name: 'endpoint', type: 'varchar', length: 1000 })
+  endpoint: string;
+
+  @Column({ name: 'p256dh', type: 'varchar', length: 200 })
+  p256dh: string;
+
+  @Column({ name: 'auth', type: 'varchar', length: 200 })
+  auth: string;
+
+  @Column({ name: 'user_agent', type: 'varchar', length: 300, nullable: true })
+  userAgent: string | null;
+
+  /** Failed sends in a row (not 'gone'); removed after NOTICES.PUSH.FAIL_MAX. */
+  @Column({ name: 'fail_count', type: 'int', default: 0 })
+  failCount: number;
+
+  @Column({ name: 'last_error', type: 'varchar', length: 300, nullable: true })
+  lastError: string | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  /** Turned on / seen again from that browser (each POST FG page load refreshes it). */
+  @Column({ name: 'updated_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  updatedAt: Date;
+}

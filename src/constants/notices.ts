@@ -58,6 +58,35 @@ export const NOTICES = {
    */
   SYSTEM_FROM: 0,
   SYSTEM_NAME: 'POST_FG',
+  /**
+   * Web Push (2026-12-16, backlog C14 option 2, user: "do now"): the computer's pop-up even when POST FG is CLOSED (Chrome
+   * / Edge running), at once (no 10 s check). Each person turns it on per browser (one row in push_subscriptions); every
+   * notice to them is sent to the browser push service (Google / Microsoft / Mozilla, free), encrypted with the server's
+   * VAPID keys (env VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT; missing = switched off, nothing breaks).
+   * A row is kept only for the keys it was made with (APP_KEY_LENGTH chars of the public key's sha256): dev, prod and a
+   * laptop never push to each other's browsers. Gone (404 / 410) = row removed; other failures counted, removed after
+   * FAIL_MAX. Load: one query per notice (subscriptions + their roles / team), sends TTL_SECONDS, BATCH at a time.
+   */
+  PUSH: {
+    ROUTES: { CONFIG: '/push', SUBSCRIBE: '/push', TEST: '/push/test' },
+    APP_KEY_LENGTH: 16,
+    ENDPOINT_MAX: 1000,
+    KEY_MAX: 200,
+    USER_AGENT_MAX: 300,
+    /** A person's browsers, at most (the oldest is dropped when a new one turns on). */
+    PER_USER_MAX: 10,
+    FAIL_MAX: 5,
+    /** The push service keeps an undelivered pop-up this long (the computer was off). */
+    TTL_SECONDS: 24 * 3600,
+    BATCH: 20,
+    /** One push service call, at most (a slow service never holds the others for long). */
+    TIMEOUT_MS: 10_000,
+    BODY_MAX: 180,
+    TITLE: (from: string, group: string | null, important: boolean) => `${important ? 'Important · ' : ''}${from}${group ? ` → ${group}` : ''}`,
+    MENTIONED: '@ mentioned you ·',
+    TEST_TITLE: 'POST FG notices',
+    TEST_BODY: 'Pop-ups with POST FG closed are on for this browser.',
+  },
 } as const;
 
 /** "to" value for a notice to every signed-in person. */
