@@ -63,3 +63,24 @@ export const SO_CANCEL_HOW_LABEL: Record<SoCancelHow, string> = {
 
 /** Body fields of POST /po-review/:uploadId/cancel. */
 export const SO_CANCEL_BODY = { STATUS: 'status', NOTE: 'note' } as const;
+
+/*
+ * Settings > Sale orders (2026-12-16, user): Re-punch on / off, Cancel on / off, and for each "needs approval". One set
+ * for B2B and bulk. Off = button hidden + request refused (409 SO_ACTION_OFF). Approval off = COPT / admin / developer act
+ * at once (the request is recorded and approved in the same step, remark AUTO_REMARK); others still ask (Approvals).
+ * Changed by admin / developer (Users & Roles rule). Stored in app_state (no migration).
+ */
+export const SO_SETTINGS = {
+  KEY: 'so-actions:settings',
+  FIELDS: ['repunchEnabled', 'repunchApproval', 'cancelEnabled', 'cancelApproval'] as const,
+  DEFAULTS: { repunchEnabled: true, repunchApproval: true, cancelEnabled: true, cancelApproval: true },
+  HISTORY_MAX: 20,
+  ROUTE: '/so-settings',
+  LABEL: { cancel: 'Cancel sale order', repunch: 'Re-punch' } as Record<SoAction, string>,
+  AUTO_REMARK: 'Approval not needed (Settings > Sale orders)',
+} as const;
+export type SoSettingKey = (typeof SO_SETTINGS.FIELDS)[number];
+export type SoSettings = Record<SoSettingKey, boolean> & {
+  updatedBy: string | null; updatedAt: string | null;
+  history: { field: SoSettingKey; to: boolean; by: string; at: string }[];
+};

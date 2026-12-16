@@ -21,7 +21,7 @@ import {
   TABLES,
   UPLOAD_SOURCE,
   UPLOAD_STATUS,
-} from '../../constants';
+SoSettings, } from '../../constants';
 import {
   DetailsPurchaseOrder,
   MasterPurchaseOrder,
@@ -44,6 +44,7 @@ import { todayIst, validatePo, ValidationResult } from '../po-validation/validat
 import { Actor, corrected, LineCorrection, rejectSubmission, ResubmitResult } from './po-review-actions.service';
 import { bumpReview } from './po-review.live';
 import { PoReviewLocation, PoReviewSkuOption, skuOptionsOf, toLocation } from './po-review.service';
+import { getSoSettings } from '../so-actions/so-settings';
 import { bulkFollow, cancelStatuses, kickSoCancel, recordUniwareCancel, rejectSoRequest, returnSoRequest, soActionOf } from '../so-actions/so-cancel.service';
 import { SoUniwareState, soReady } from '../so-actions/so-state';
 
@@ -322,6 +323,7 @@ const incomplete = (open: RepunchIssue[]) =>
 // ---- read ----------------------------------------------------------------------------------------------------------
 
 export interface RepunchView extends RepunchResult {
+  settings: SoSettings;
   uploadId: string;
   poNumber: string | null;
   channel: string | null;
@@ -379,6 +381,8 @@ export const getRepunch = async (uploadId: string): Promise<RepunchView> => {
     uniware: r.state,
     cancelStatuses: await cancelStatuses(),
     bulk,
+    // 2026-12-16: Settings > Sale orders (which tabs show, approval or straight away)
+    settings: await getSoSettings(),
     pendingSubmissionId: r.pendingId,
     reasons: (Object.entries(REPUNCH_REASON_LABEL) as [RepunchReason, string][]).map(([value, label]) => ({ value, label })),
     locations: (b?.master?.locations ?? []).map(toLocation),
