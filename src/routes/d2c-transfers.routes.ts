@@ -12,7 +12,7 @@ import {
   D2cFilters, exportTransfers, getTransfer, listInvoices, listTransfers, nextReference, Paging, skuLookup, skuPicker, tabCounts, transferEvents, transferOptions,
 } from '../modules/d2c-transfers/queries';
 import { todayIst } from '../modules/d2c-transfers/reference';
-import { cancelTransfer, closeShort, soJob, startCreateSo, stockCheck } from '../modules/d2c-transfers/so.service';
+import { cancelTransfer, closeShort, repunchSo, soJob, startCreateSo, stockCheck } from '../modules/d2c-transfers/so.service';
 import { readRecord as readOpenSaleRecord } from '../modules/d2c-transfers/open-sale/ledger';
 import { currentMode as currentOpenSaleMode } from '../modules/d2c-transfers/open-sale/mode';
 import { runOpenSaleMail } from '../modules/d2c-transfers/open-sale/runner';
@@ -57,6 +57,8 @@ import { logError } from '../utils/classify-error';
  *   POST  /d2c-transfers/stock-check                 { ids }: per line needed vs available at the sender (read only)
  *   POST  /d2c-transfers/create-so                   { ids, stockWarnings?: { [id]: text } } -> 202 job { id, results so far }
  *   GET   /d2c-transfers/jobs/:jobId                 the job: status, done / total, per-transfer results
+ *   POST  /d2c-transfers/:id/repunch-so              sale order cancelled in Uniware, no inward PO: back to draft (units still to
+ *                                                    send, same reference ID) and sent again with a new SO code -> 202 job
  *   POST  /d2c-transfers/:id/close-short             { reason }: cancel every open SO item in Uniware; lines cut to what is left
  * phase 6 (Uniware status sync, read-only on Uniware):
  *   GET   /d2c-transfers/sync-status  (viewer)        d2c:sync + this server's timer: last ok / error / counts, synced N min ago
@@ -297,6 +299,7 @@ router.post(D2C_ROUTES.CANCEL, ...editor, send(async (req) => {
   const r = await cancelTransfer(req.params.id, req.body, actor(req));
   return { ...(await getTransfer(req.params.id)), uniware: r.uniware };
 }));
+router.post(D2C_ROUTES.REPUNCH_SO, ...editor, send((req) => repunchSo(req.params.id, actor(req)), 202));
 router.post(D2C_ROUTES.CLOSE_SHORT, ...editor, send(async (req) => {
   const r = await closeShort(req.params.id, req.body, actor(req));
   return { ...(await getTransfer(req.params.id)), closeShort: r };

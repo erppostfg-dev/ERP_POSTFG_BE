@@ -6,11 +6,13 @@
  */
 
 /** Transfer types (d2c:settings.types starts with these) and the tag each puts before the serial in the reference ID. */
-export const D2C_TRANSFER_TYPE = { REGULAR: 'Regular', INTERNAL: 'Internal', FREEBEE: 'Freebee' } as const;
+export const D2C_TRANSFER_TYPE = { REGULAR: 'Regular', INTERNAL: 'Internal', FREEBEE: 'Freebee', DRY: 'Dry' } as const;
 export const D2C_REFERENCE_TAG: Record<string, string> = {
   [D2C_TRANSFER_TYPE.REGULAR]: '',
   [D2C_TRANSFER_TYPE.INTERNAL]: 'Int',
   [D2C_TRANSFER_TYPE.FREEBEE]: 'Freebee',
+  // 2026-12-16 (user): Dry transfers, e.g. MUM_WAREHOUSE2|16Dec2026|Dry3
+  [D2C_TRANSFER_TYPE.DRY]: 'Dry',
 };
 
 /**
@@ -394,6 +396,8 @@ export const D2C_ROUTES = {
   /** Phase 5: Uniware sale orders. */
   STOCK_CHECK: '/stock-check',
   CREATE_SO: '/create-so',
+  /** 2026-12-16: a sale order cancelled in Uniware, sent again with a new SO code (same reference ID). */
+  REPUNCH_SO: '/:id/repunch-so',
   JOB: '/jobs/:jobId',
   CLOSE_SHORT: '/:id/close-short',
   /** Phase 6: the Uniware status sync. */

@@ -135,6 +135,40 @@ const done = () => {
   void flushChanges();
 };
 
+// ---- punch again: a sale order cancelled in Uniware (2026-12-16, user) ---------------------------------------------
+
+export interface RepunchFacts {
+  soState: string | null;
+  soCode: string | null;
+  /** The sale order's Uniware status (sync). */
+  soUniwareStatus: string | null;
+  stage: string | null;
+  balanceClosedReason: string | null;
+  invoices: Pick<PoInvoice, 'inwardPoState' | 'inwardPoCode' | 'shippingPackageCode'>[];
+  lines: { qty: number; dispatched: number }[];
+}
+
+/** Uniware cancelled the sale order: its own status says so, or the sync closed the whole balance as cancelled there. */
+export const soCancelledInUniware = (f: Pick<RepunchFacts, 'soUniwareStatus' | 'stage' | 'balanceClosedReason'>): boolean =>
+  (f.soUniwareStatus ?? '').trim().toUpperCase() === 'CANCELLED'
+  || (f.stage === D2C_STAGE.CANCELLED && f.balanceClosedReason === D2C_BALANCE_CLOSED_REASON.UNIWARE_CANCELLED);
+
+/** Units still to send per line: what was asked minus what already left. */
+export const repunchQty = (l: { qty: number; dispatched: number }): number => Math.max(0, l.qty - Math.max(0, l.dispatched));
+
+/**
+ * Why the transfer cannot be punched again, or null. Allowed only for a sale order Uniware cancelled, and never once any
+ * invoice of the transfer has an inward PO (made by the tool or by hand, or being made: user, 2026-12-16).
+ */
+export const repunchBlock = (f: RepunchFacts): string | null => {
+  if (f.soState !== R.CREATED || !f.soCode) return 'its sale order is not in Uniware: use Create SO';
+  if (!soCancelledInUniware(f)) return `its sale order ${f.soCode} is not cancelled in Uniware`;
+  const withPo = f.invoices.find((i) => !!i.inwardPoCode || ([R.CREATED, R.REQUESTED, R.UNKNOWN] as string[]).includes(i.inwardPoState ?? ''));
+  if (withPo) return `package ${withPo.shippingPackageCode} already has inward PO ${withPo.inwardPoCode ?? '(being made)'}: it cannot be punched again`;
+  if (!f.lines.some((l) => repunchQty(l) > 0)) return 'everything was already dispatched: nothing to punch again';
+  return null;
+};
+
 // ---- create SO: pure decisions (unit-tested) --------------------------------------------------------------------------
 
 export interface ReserveFacts {
@@ -427,6 +461,44 @@ export const startCreateSo = async (body: unknown, by: Actor, api?: UniwarePoste
     }).catch((err) => log.error(LOG_SOURCE.APP, `${LOG} job failed`, { job: job.id, error: errorText(err) })).finally(finish);
   }
   return job;
+};
+
+/**
+ * POST /:id/repunch-so (2026-12-16): the cancelled sale order stays in the history (old code logged); the transfer goes
+ * back to draft with each line's units still to send, keeps its reference ID, and is sent again: a NEW SO code is taken
+ * by the normal Create SO (the same job, the same checks and gate).
+ */
+export const repunchSo = async (rawId: string, by: Actor, api?: UniwarePoster): Promise<SoJob> => {
+  const uid = checkId(rawId);
+  await AppDataSource.transaction(async (m) => {
+    const po = await lockTransfer(m, uid);
+    const lines = await linesOfTransfer(m, uid);
+    const block = repunchBlock({
+      soState: po.soState, soCode: po.orderNo1, soUniwareStatus: po.uniwareStatus ?? null, stage: po.transferStage,
+      balanceClosedReason: po.balanceClosedReason ?? null, invoices: await invoicesOf(m, uid),
+      lines: lines.map((l) => ({ qty: l.qty ?? 0, dispatched: l.dispatchedQty ?? 0 })),
+    });
+    if (block) throw appError(ERROR_CODES.D2C_NOT_EDITABLE, po.transferCode as string, block);
+    const now = nowSeconds();
+    for (const l of lines) {
+      const next = repunchQty({ qty: l.qty ?? 0, dispatched: l.dispatchedQty ?? 0 });
+      if (next !== liveQty(l)) await m.getRepository(DetailsPurchaseOrder).update({ id: l.id }, { updatedQty: next, updatedAt: now });
+    }
+    await setHeader(m, uid, {
+      orderNo1: null, soState: null, soError: null, soRequestedAt: null, uniwareStatus: null, balanceClosedReason: null, updatedAt: now,
+      ...stageFields(po, D2C_STAGE.DRAFT, now),
+    });
+    const remark = `punch again: sale order ${po.orderNo1 as string} was cancelled in Uniware; reference ${po.poNumber ?? '-'} kept, a new SO code is taken`;
+    const logs: LogRow[] = [
+      { uid, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.TOOL_API, field: 'orderNo1', oldValue: po.orderNo1, newValue: null, remark },
+    ];
+    if (po.transferStage !== D2C_STAGE.DRAFT) {
+      logs.push({ uid, action: SHIPMENT_LOG_ACTION.STAGE_CHANGED, source: SHIPMENT_LOG_SOURCE.TOOL_API, field: 'transferStage', oldValue: po.transferStage, newValue: D2C_STAGE.DRAFT, remark });
+    }
+    await writeLogs(m, logs, randomUUID(), by.id);
+  });
+  done();
+  return startCreateSo({ ids: [uid] }, by, api);
 };
 
 /** GET /jobs/:jobId (this server's memory; a restart forgets it, the list still shows each transfer's soState). */
