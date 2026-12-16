@@ -1,11 +1,12 @@
-import { OPW_CLASS, OPW_ENGINE, OPW_FINAL, OPW_OPEN, OPW_PACKAGES, type OpwClass, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
+import { OPW_CLASS, OPW_ENGINE, OPW_FINAL, OPW_OPEN, OPW_PACKAGES, OPW_PICKUP_MODE, type OpwClass, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
+import { modeReaching, planDates, type DateEdit, type DatePlan } from './opw-dates';
 import { addDays, daysBetween } from './opw-open-pos';
 
 /*
  * Open PO Working step 4 (2026-12-07): the engine, PURE (no DB; opw-engine.service.ts gathers the inputs and stores the
  * answer). Goal (user): MINIMISE LOSS = the value we cannot send. Per open PO of a mother warehouse:
  *   1. what is still to send per SKU (Uniware's open sale order: unallocated + unfulfillable; else the PO's lines),
- *   2. stock is shared in the agreed order (board 2026-12-15: Critical -> Priority -> Normal (classOf), then earliest
+ *   2. stock is shared in the agreed order (board 2026-12-15: Critical -> Priority -> Normal (opw-dates planDates), then earliest
  *      last-dispatch day -> partial picklist first -> channel priority -> bigger PO value) in three rounds: stock NOW at its warehouse (free = on shelf - blocked; B2B only fresh stock,
  *      others aged first), then stock COMING in time (Uniware purchase orders by delivery date, putaway pending, the
  *      planners' virtual stock by its received-by date (step 5); + the warehouse's putaway days), then a TRANSFER from another mother warehouse when it still arrives in time and the
@@ -42,6 +43,8 @@ export interface EnginePoIn {
   escalated?: boolean;
   /** Step 9: the PO Uniware sync sees it fully dispatched / complete (its lines come in with nothing left). */
   uniwareSent?: boolean;
+  /** Rollout step A: a planner's own working / dispatch date in force (opw_po_date_edits). */
+  dateEdits?: { working?: DateEdit | null; dispatch?: DateEdit | null };
 }
 /** Free usable stock of one warehouse x SKU now. */
 export interface Pool { fresh: number; aged: number }
@@ -83,6 +86,8 @@ export interface EnginePoOut {
   decision: string;
   /** Board 2026-12-15: Critical / Priority / Normal and why (null = not worked: done / not a mother warehouse). */
   poClass: OpwClass | null; classReason: string | null;
+  /** Rollout step A: working / dispatch dates, mode, Critical reasons (null = not worked); deadline used for them. */
+  dates: DatePlan | null; deadline: string | null;
   lines: LineOut[]; timeline: TimelinePoint[]; options: OptionOut[];
 }
 export interface EngineOut {
@@ -113,8 +118,9 @@ interface Work {
   po: EnginePoIn;
   buffer: number;
   putaway: number;
-  /** Last day it can leave the warehouse (deadline - fastest lane mode); null = no deadline. */
+  /** Last day it can leave the warehouse: the dispatch date (rollout step A), else deadline - fastest mode; null = no deadline. */
   lastDispatch: string | null;
+  dates: DatePlan;
   /** Last day stock may arrive and still be packed in time. */
   readyBy: string;
   poClass: OpwClass;
@@ -123,21 +129,6 @@ interface Work {
   defaulted: string[];
 }
 
-/**
- * Board 2026-12-15: Critical = the last dispatch day is today or has passed; Priority = within OPW_CLASS.PRIORITY_DAYS
- * after today, or escalated by a planner; Normal = the rest (no deadline included). An escalation never lowers a class.
- */
-export const classOf = (lastDispatch: string | null, today: string, escalated: boolean): { poClass: OpwClass; reason: string } => {
-  const C = OPW_CLASS;
-  if (lastDispatch && lastDispatch < today) return { poClass: C.CRITICAL, reason: `The last dispatch day ${lastDispatch} has passed` };
-  if (lastDispatch === today) return { poClass: C.CRITICAL, reason: 'The last dispatch day is today: if it does not go today, the appointment is missed' };
-  const left = lastDispatch ? daysBetween(today, lastDispatch) : null;
-  if (left !== null && left <= C.PRIORITY_DAYS) {
-    return { poClass: C.PRIORITY, reason: `The last dispatch day is ${left === 1 ? 'tomorrow' : `in ${left} days`} (${lastDispatch})${escalated ? '; also escalated by a planner' : ''}` };
-  }
-  if (escalated) return { poClass: C.PRIORITY, reason: 'Escalated by a planner' };
-  return { poClass: C.NORMAL, reason: lastDispatch ? `The last dispatch day ${lastDispatch} is more than ${C.PRIORITY_DAYS} days away` : 'No deadline yet' };
-};
 
 /** The last dispatch day by the fastest mode; null = no deadline. */
 const lastDispatchOf = (po: EnginePoIn): string | null => {
@@ -147,8 +138,8 @@ const lastDispatchOf = (po: EnginePoIn): string | null => {
 };
 /** The cheapest mode that still meets the deadline when leaving on `day` (lanes are cheapest first). */
 const modeFor = (po: EnginePoIn, day: string): string | null => {
-  if (!po.deadline) return po.lanes[0]?.mode ?? null;
-  return po.lanes.find((l) => addDays(day, l.days) <= po.deadline!)?.mode ?? null;
+  if (po.lanes.some((l) => l.mode === OPW_PICKUP_MODE)) return OPW_PICKUP_MODE;
+  return modeReaching(po.lanes, day, po.deadline)?.mode ?? null;
 };
 const fillOf = (po: EnginePoIn, sendUnits: number): number => {
   const ordered = po.lines.reduce((a, l) => a + l.ordered - l.cancelled, 0);
@@ -296,7 +287,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const remainingUnits = po.lines.reduce((a, l) => a + l.remaining, 0);
     const base = (tag: OpwTag, reasons: string[]): EnginePoOut => ({
       uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag, recommended: null, dispatchDay: null, mode: null, lastDispatch: lastDispatchOf(po), packDay: null,
-      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '', poClass: null, classReason: null,
+      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '', poClass: null, classReason: null, dates: null, deadline: po.deadline,
       lines: po.lines.map((l) => ({ ...l, now: 0, coming: [], transfers: [], short: l.remaining })), timeline: [], options: [],
     });
     if (!po.warehouse || !po.isMother || !mothers.has(po.warehouse)) { results.push(base(T.NOT_MOTHER, ['The PO\'s warehouse is not a mother warehouse: B2B POs go from the mother warehouses only'])); continue; }
@@ -305,13 +296,15 @@ export const runEngine = (input: EngineIn): EngineOut => {
       continue;
     }
     const buffer = 0; // user 2026-12-08: same-day dispatch, no buffer days
-    const lastDispatch = lastDispatchOf(po);
+    // rollout step A: the dispatch date is the day it must leave (cheapest mode, or the planner's date); when no mode
+    // reaches the deadline any more, the old ceiling (deadline - fastest mode) is kept so the PO counts as late
+    const dates = planDates({ deadline: po.deadline, lanes: po.lanes, escalated: !!po.escalated, workingEdit: po.dateEdits?.working, dispatchEdit: po.dateEdits?.dispatch }, today);
+    const lastDispatch = dates.noMode ? lastDispatchOf(po) : dates.dispatchDate;
     const readyBy = lastDispatch ? addDays(lastDispatch, -buffer) : addDays(today, OPW_ENGINE.HORIZON_DAYS);
-    const cls = classOf(lastDispatch, today, !!po.escalated);
-    works.push({ po, buffer, putaway: rules?.putawayDays ?? 0, lastDispatch, readyBy, missing, defaulted, poClass: cls.poClass, classReason: cls.reason });
+    works.push({ po, buffer, putaway: rules?.putawayDays ?? 0, lastDispatch, readyBy, missing, defaulted, poClass: dates.poClass, classReason: dates.classReason, dates });
   }
 
-  // the agreed order (user 2026-12-07; board 2026-12-15: Critical, Priority, Normal first)
+  // the agreed order (user 2026-12-07; board 2026-12-15: Critical, Priority, Normal first; rollout step A: then the dispatch date)
   works.sort((a, b) => OPW_CLASS.RANK[a.poClass] - OPW_CLASS.RANK[b.poClass]
     || (a.lastDispatch ?? '9999').localeCompare(b.lastDispatch ?? '9999')
     || Number(b.po.partialPick) - Number(a.po.partialPick)
@@ -512,7 +505,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: plan?.units ?? 0, sendValue: r2(plan?.value ?? 0),
       lossValue: r2(plan ? plan.loss! : lossOf(po, 0, 0)),
       fillPct: Math.round(fillOf(po, plan?.units ?? 0) * 10) / 10, missing: w.missing, defaulted: w.defaulted, reasons, capacityShort, rescued: rescued.has(po.uid), decision,
-      poClass: w.poClass, classReason: w.classReason, lines, timeline, options,
+      poClass: w.poClass, classReason: w.classReason, dates: w.dates, deadline: po.deadline, lines, timeline, options,
     });
   }
 

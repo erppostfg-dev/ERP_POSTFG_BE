@@ -4,7 +4,8 @@ import { closeDb, count, insert, resetDb, rows } from '../helpers/db';
 import { seedMasters, type Masters } from '../helpers/fixtures';
 import { covers } from '../helpers/routes';
 import { istToday } from '../../src/modules/intransit/input-store';
-import { classOf, runEngine, type EngineIn, type EnginePoIn } from '../../src/modules/po-working/opw-engine';
+import { planDates } from '../../src/modules/po-working/opw-dates';
+import { runEngine, type EngineIn, type EnginePoIn } from '../../src/modules/po-working/opw-engine';
 import { addDays, deadlineOf } from '../../src/modules/po-working/opw-open-pos';
 
 /*
@@ -37,17 +38,17 @@ describe('deadline with a projected appointment', () => {
   });
 });
 
-describe('Critical / Priority / Normal', () => {
-  it('by the last dispatch day, escalation lifts a Normal PO to Priority and never lowers a class', () => {
-    expect(classOf(at(-1), today, false).poClass).toBe('critical');
-    expect(classOf(today, today, false)).toMatchObject({ poClass: 'critical', reason: expect.stringMatching(/today/) });
-    expect(classOf(today, today, true).poClass).toBe('critical');
-    expect(classOf(at(1), today, false)).toMatchObject({ poClass: 'priority', reason: expect.stringMatching(/tomorrow/) });
-    expect(classOf(at(2), today, false).poClass).toBe('priority');
-    expect(classOf(at(3), today, false).poClass).toBe('normal');
-    expect(classOf(at(3), today, true)).toMatchObject({ poClass: 'priority', reason: 'Escalated by a planner' });
-    expect(classOf(null, today, false)).toMatchObject({ poClass: 'normal', reason: 'No deadline yet' });
-    expect(classOf(null, today, true).poClass).toBe('priority');
+describe('Critical / Priority / Normal (rollout step A: from the working / dispatch dates)', () => {
+  const PTL = [{ mode: 'PTL', days: 3 }];
+  const cls = (deadline: string | null, escalated = false) => planDates({ deadline, lanes: PTL, escalated }, today);
+  it('Critical = must leave today (or the day has passed); Priority = working today, dispatch in 1-2 days, or escalated', () => {
+    expect(cls(at(2))).toMatchObject({ poClass: 'critical', critical: ['dispatch_today', 'appointment_at_risk'], dispatchDate: today, noMode: true });
+    expect(cls(at(3))).toMatchObject({ poClass: 'critical', classReason: 'Dispatch today' });
+    expect(cls(at(4))).toMatchObject({ poClass: 'priority', workingDate: today, dispatchDate: at(1) });
+    expect(cls(at(5)).poClass).toBe('normal');
+    expect(cls(at(5), true)).toMatchObject({ poClass: 'priority', classReason: 'Escalated by a planner' });
+    expect(cls(null)).toMatchObject({ poClass: 'normal', classReason: 'No deadline yet' });
+    expect(cls(null, true).poClass).toBe('priority');
   });
 
   const po = (uid: number, qty: number, deadline: string, extra: Partial<EnginePoIn> = {}): EnginePoIn => ({
@@ -73,7 +74,7 @@ describe('Critical / Priority / Normal', () => {
   it('a Critical PO (last dispatch today) goes before a Priority one; a pickup PO has no transit days', () => {
     const r = byUid(input([po(1, 400, at(5)), po(2, 400, today, { lanes: [{ mode: 'Pickup', days: 0 }] })]));
     expect(r[2]).toMatchObject({ poClass: 'critical', lastDispatch: today });
-    expect(r[1].poClass).toBe('priority'); // 5 - 3 PTL days = 2 days left
+    expect(r[1].poClass).toBe('normal'); // dispatch in 2 days, working tomorrow: nothing for today
     expect([r[2].lines[0].now, r[1].lines[0].now]).toEqual([400, 100]);
   });
 });

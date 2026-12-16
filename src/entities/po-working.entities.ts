@@ -818,6 +818,47 @@ export class OpwPoEscalation {
   createdAt: Date;
 }
 
+/**
+ * Rollout step A (2026-12-16): a planner's own working / dispatch date for an open PO. A record only (never PO Overview,
+ * the PO tables or Uniware). A new value or a reset (date NULL) switches the old row off; rows never deleted. An edit
+ * counts only while the PO's deadline is still the one it was made on (deadline_at_edit): a new appointment = calculated
+ * again (user 2026-12-16).
+ */
+@Entity({ name: TABLES.OPW_PO_DATE_EDITS })
+@Index('idx_opw_po_date_edits_po', ['poUid', 'field', 'isCurrent'])
+export class OpwPoDateEdit {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** master_purchase_orders.uid (no foreign key, as the other opw PO tables). */
+  @Column({ name: 'po_uid', type: 'int' })
+  poUid: number;
+
+  @Column({ name: 'po_number', type: 'varchar', length: 255 })
+  poNumber: string;
+
+  /** working | dispatch */
+  @Column({ name: 'field', type: 'varchar', length: 10 })
+  field: string;
+
+  /** The planner's date; NULL = reset to the calculated date. */
+  @Column({ name: 'date', type: 'date', nullable: true })
+  date: string | null;
+
+  /** The PO's deadline when the edit was made. */
+  @Column({ name: 'deadline_at_edit', type: 'date', nullable: true })
+  deadlineAtEdit: string | null;
+
+  @Column({ name: 'is_current', type: 'boolean', default: true })
+  isCurrent: boolean;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+}
+
 /** 2026-12-08: days to move stock from a MOTHER warehouse to another warehouse (PM: depends on location); a pair not set = setting transferDays. */
 @Entity({ name: TABLES.OPW_TRANSFER_DAYS })
 @Index('uq_opw_transfer_days_pair', ['fromFacilityId', 'toFacilityId'], { unique: true })

@@ -44,6 +44,26 @@ export type OpwClass = 'critical' | 'priority' | 'normal';
 /** Transport modes, cheapest first (the engine picks the cheapest mode that meets the critical date). */
 export const OPW_MODES = ['PTL', 'FTL', 'Train', 'Air'] as const;
 
+/**
+ * Rollout step A (2026-12-16, PRD 'Open PO Working: rollout improvements' 1 + 2): working / dispatch dates, the mode
+ * picked again on every change, Critical reasons. Pure rules in modules/po-working/opw-dates.ts.
+ */
+export const OPW_DATES = {
+  /** The mode tried first is the cheapest (PRD: PTL -> Train -> Air); FTL (full truck) only when nothing else is there. */
+  MODE_ORDER: ['PTL', 'Train', 'Air', 'FTL'],
+  AIR: 'Air',
+  WORKING_BEFORE_DISPATCH: 1,
+  /** Pickup: ready (dispatch) = appointment - 1, working = appointment - 2. */
+  PICKUP_READY_DAYS: 1,
+  PICKUP_WORKING_DAYS: 2,
+  FIELD: { WORKING: 'working', DISPATCH: 'dispatch' },
+  CRITICAL: { DISPATCH_TODAY: 'dispatch_today', AIR_ONLY: 'air_only', APPOINTMENT_AT_RISK: 'appointment_at_risk' },
+  CRITICAL_TEXT: {
+    dispatch_today: 'Dispatch today', air_only: 'Air only', appointment_at_risk: 'Appointment at risk',
+  } as Record<string, string>,
+} as const;
+export type OpwDateField = 'working' | 'dispatch';
+
 /** The masters of Open PO Working (address :type, opw_change_logs.master). */
 export const OPW_MASTER = {
   CHANNEL_RULE: 'channel-rules',
@@ -181,6 +201,8 @@ export const OPW_ROUTES = {
   PACKAGES_PO: '/packages/pos/:uid',
   /** Board 2026-12-15: escalate a PO (Priority) / take it back. */
   ESCALATIONS: '/escalations',
+  /** Rollout step A: edit / reset a PO's working or dispatch date. */
+  DATES: '/dates',
 } as const;
 
 /**
@@ -362,7 +384,7 @@ export const OPW_ENGINE = {
   /** Runs (and their PO rows) older than this are removed at the next run (user 2026-12-07: kept 30 days). */
   KEEP_DAYS: 30,
   STATUS: { RUNNING: 'running', DONE: 'done', FAILED: 'failed' },
-  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings', FINAL_ACTION: 'final_action', ESCALATION: 'escalation' },
+  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings', FINAL_ACTION: 'final_action', ESCALATION: 'escalation', DATE_EDIT: 'date_edit' },
   /** Step 6: a save to these masters runs the engine again (the rules it plans with); SKU remarks do not change the plan. */
   RERUN_MASTERS: ['channel-rules', 'warehouses', 'rate-cities', 'lanes', 'pincodes', 'cities', 'virtual-stock'] as readonly string[],
   /** PO rows written per INSERT. */

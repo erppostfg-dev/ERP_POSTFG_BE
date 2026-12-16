@@ -113,7 +113,7 @@ const soLinesByPo = async (): Promise<{ dataDay: string | null; loadId: number |
 };
 
 /** GET /po-working/open-pos: every open PO (the screen filters / sorts in the browser). */
-export const listOpenPos = async () => {
+export const listOpenPos = async (onlyUids?: number[]) => {
   const today = istToday();
   const since = addDays(today, -OPW_OPEN.MAX_AGE_DAYS);
   const groups = OPW_OPEN.GROUPS as readonly string[];
@@ -138,9 +138,10 @@ export const listOpenPos = async () => {
         AND COALESCE(p.statusPlanning, '') NOT LIKE ? AND COALESCE(p.statusWarehouse, '') NOT LIKE ? AND COALESCE(p.statusLogistics, '') NOT LIKE ?
         AND COALESCE(p.statusWarehouse, '') NOT IN (${placeholders(wh.length)})
         AND COALESCE(p.statusLogistics, '') NOT IN (${placeholders(lg.length)})
+        ${onlyUids?.length ? `AND p.uid IN (${placeholders(onlyUids.length)})` : ''}
       ORDER BY p.poDate, p.uid
       LIMIT ?`,
-    [OPW_STOCK.MOTHER_TYPE, PO_ACTIVE_STATUS.ACTIVE, since, ...groups, cancelled, cancelled, cancelled, ...wh, ...lg, OPW_OPEN.MAX_ROWS + 1],
+    [OPW_STOCK.MOTHER_TYPE, PO_ACTIVE_STATUS.ACTIVE, since, ...groups, cancelled, cancelled, cancelled, ...wh, ...lg, ...(onlyUids ?? []), OPW_OPEN.MAX_ROWS + 1],
   );
   const truncated = pos.length > OPW_OPEN.MAX_ROWS;
   if (truncated) pos.length = OPW_OPEN.MAX_ROWS;

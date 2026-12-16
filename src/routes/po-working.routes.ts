@@ -11,6 +11,7 @@ import { enginePo, engineStatus, listOpenPosWithEngine, requestEngineRun, runEng
 import { capacityGrid, capacityPos } from '../modules/po-working/opw-capacity';
 import { packagesOfPo } from '../modules/po-working/opw-packages';
 import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } from '../modules/po-working/opw-final-actions';
+import { saveDateEdit } from '../modules/po-working/opw-date-edits';
 import { escalatePo } from '../modules/po-working/opw-escalations';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
@@ -101,6 +102,8 @@ router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommende
 router.get(OPW_ROUTES.FINAL_PO, ...viewer, answer((req) => finalActionLog(req.params.uid)));
 // board 2026-12-15: escalate a PO (= Priority) / take it back (editors of the page)
 router.post(OPW_ROUTES.ESCALATIONS, ...editor, answer((req) => escalatePo(req.body, actor(req))));
+// rollout step A: a planner's working / dispatch date (editor; a record only, the engine runs again)
+router.post(OPW_ROUTES.DATES, ...editor, answer((req) => saveDateEdit(req.body, actor(req))));
 router.get(OPW_ROUTES.FINAL_ACCURACY, ...viewer, answer((req) => finalAccuracy(req.query as Record<string, unknown>)));
 // step 8: table capacity (read only)
 router.get(OPW_ROUTES.CAPACITY, ...viewer, answer((req) => capacityGrid(req.query as Record<string, unknown>)));
