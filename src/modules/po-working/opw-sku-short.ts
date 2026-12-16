@@ -28,7 +28,7 @@ const jsonOf = <T>(v: unknown, fallback: T): T => {
 const tableExists = async (name: string) => num((await AppDataSource.query<{ n: number }[]>(
   'SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [name]))[0]?.n) > 0;
 
-interface Line { sku: string; remaining: number; unitPrice: number; now: number; coming: { day: string; qty: number; what: string; ref: string | null }[]; transfers: { from: string; qty: number }[]; short: number }
+interface Line { sku: string; remaining: number; unitPrice: number; mrp?: number | null; now: number; coming: { day: string; qty: number; what: string; ref: string | null }[]; transfers: { from: string; qty: number }[]; short: number }
 interface EnginePo { id: number; uid: number; poNumber: string; channel: string | null; warehouse: string; tag: string; lastDispatch: string | null; lines: Line[] }
 
 const W = OPW_SKU_SHORT.WINDOW;
@@ -78,7 +78,7 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
 
   // per window: warehouse x SKU sums of the engine's split
   interface Acc { warehouse: string; sku: string; pos: Set<number>; required: number; fromShelf: number; coming: number; virtual: number; transfer: number;
-    transferFrom: Set<string>; short: number; shortValue: number; firstDispatch: string | null; comingNext: { day: string; ref: string | null } | null }
+    transferFrom: Set<string>; short: number; shortValue: number; shortGmv: number; firstDispatch: string | null; comingNext: { day: string; ref: string | null } | null }
   const build = (w: OpwSkuWindow) => {
     const acc = new Map<string, Acc>();
     for (const p of pos) {
@@ -87,13 +87,13 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
         if (l.remaining <= 0) continue;
         const k = k2(p.warehouse, l.sku);
         const a = acc.get(k) ?? { warehouse: p.warehouse, sku: l.sku, pos: new Set<number>(), required: 0, fromShelf: 0, coming: 0, virtual: 0, transfer: 0,
-          transferFrom: new Set<string>(), short: 0, shortValue: 0, firstDispatch: null, comingNext: null };
+          transferFrom: new Set<string>(), short: 0, shortValue: 0, shortGmv: 0, firstDispatch: null, comingNext: null };
         a.pos.add(p.uid);
         a.required += l.remaining; a.fromShelf += l.now;
         a.coming += sumQ(l.coming, (c) => c.what !== 'virtual'); a.virtual += sumQ(l.coming, (c) => c.what === 'virtual');
         for (const c of l.coming) if (c.what !== 'virtual' && (!a.comingNext || c.day < a.comingNext.day)) a.comingNext = { day: c.day, ref: c.ref };
         for (const t of l.transfers) { a.transfer += t.qty; a.transferFrom.add(t.from); }
-        const s = Math.max(0, l.short); a.short += s; a.shortValue += s * l.unitPrice;
+        const s = Math.max(0, l.short); a.short += s; a.shortValue += s * l.unitPrice; a.shortGmv += s * (l.mrp ?? 0);
         if (p.lastDispatch && (!a.firstDispatch || p.lastDispatch < a.firstDispatch)) a.firstDispatch = p.lastDispatch;
         acc.set(k, a);
       }
@@ -155,7 +155,7 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
       warehouse: a.warehouse, sku: a.sku, productName: names.get(a.sku) || null, pos: a.pos.size, firstDispatch: a.firstDispatch,
       required: a.required, onShelf, grossShort: Math.max(0, a.required - onShelf), fromShelf: a.fromShelf,
       coming: a.coming, comingNext: a.comingNext, virtual: a.virtual, transfer: a.transfer, transferFrom: [...a.transferFrom],
-      netShort: a.short, shortValue: r2(a.shortValue), coverage: a.required ? Math.round(((a.required - a.short) / a.required) * 1000) / 10 : 100,
+      netShort: a.short, shortValue: r2(a.shortValue), shortGmv: r2(a.shortGmv), coverage: a.required ? Math.round(((a.required - a.short) / a.required) * 1000) / 10 : 100,
       latePurchase: lateP ? { units: lateP.units, codes: [...lateP.codes] } : null,
       virtualEntry: v ? { id: v.id, qty: v.qty, receivedBy: v.receivedBy, note: v.note, isActive: v.isActive, passed } : null,
       remark: remarks.get(k) ?? null, action,
@@ -164,12 +164,17 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
 
   const whCount = new Map<string, number>();
   for (const a of byWindow[window]) whCount.set(a.warehouse, (whCount.get(a.warehouse) ?? 0) + 1);
+  // rollout step D: shelf stock of the SKUs on screen at every mother warehouse with open POs, also where the SKU is not
+  // short (spare stock there = a transfer cue for the warehouse-wise view)
+  const mothers = new Set(pos.map((p) => p.warehouse));
+  const shelfAll = [...shelf].map(([k, qty]) => { const [warehouse, sku] = k.split(''); return { warehouse, sku, qty }; })
+    .filter((x) => x.qty > 0 && mothers.has(x.warehouse) && (!whFilter || x.warehouse === whFilter));
   return {
     ...base,
     run: { id: runId, runDay: day(run.run_day), dataDay },
     counts: { all: byWindow.all.length, week: byWindow.week.length, next: byWindow.next.length },
     warehouses: [...whCount].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
-    rows,
+    rows, shelf: shelfAll,
   };
 };
 
