@@ -171,6 +171,7 @@ export const ERRORS = {
   NOTICE_NOT_FOUND: define(404, (id: string) => `Notice ${id} not found (taken back or older than its days)`),
   NOTICE_NOT_YOURS: define(403, () => 'Only the sender (or an admin / developer) can do this on a notice'),
   NOTICE_TAKE_BACK_LATE: define(409, (minutes: number) => `A notice can be taken back only in the first ${minutes} minutes`),
+  PUSH_OFF: define(409, () => 'Pop-ups with POST FG closed are not set up on this server yet (VAPID keys missing)'),
   NOTICE_REPLY_NOT_ALLOWED: define(400, () => 'You can reply only to a notice sent to you (not to one sent to everyone, by you or by POST_FG)'),
   // --- Line items download (2026-10-26) ---
   LINE_ITEMS_TOO_MANY: define(400, (max: number) => `Pick at most ${max} POs for one line items download`),

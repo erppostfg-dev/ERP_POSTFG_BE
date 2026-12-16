@@ -3,6 +3,7 @@ import { ERROR_CODES, NOTICES } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
 import { requireAuth } from '../modules/auth/auth.middleware';
 import { Actor, markNoticesSeen, myNotices, noticeGroups, noticePeople, noticeReads, noticeSettings, saveNoticeSettings, sendNotice, takeBackNotice } from '../modules/notices/notices.service';
+import { deletePushSubscription, pushConfig, pushTest, savePushSubscription } from '../modules/notices/push.service';
 import { appError } from '../utils/AppError';
 
 /*
@@ -16,6 +17,11 @@ import { appError } from '../utils/AppError';
  *   DELETE /notices/:id       sender, first 5 minutes: take it back -> my bell part
  * Admin / developer (403 NOT_A_USER_ADMIN otherwise):
  *   GET   /notices/settings   { enabled }        PUT /notices/settings { enabled }
+ * Web Push (2026-12-16, every signed-in person, for their own browsers; push.service):
+ *   GET    /notices/push       { enabled, publicKey, mine }
+ *   POST   /notices/push       the browser's subscription { endpoint, keys: { p256dh, auth } } -> 201 { enabled, publicKey, mine }
+ *   DELETE /notices/push       { endpoint }: this browser off -> { enabled, publicKey, mine }
+ *   POST   /notices/push/test  {} : a pop-up to every browser of mine -> { sent }
  */
 
 const router = Router();
@@ -42,6 +48,10 @@ router.get(NOTICES.ROUTES.PEOPLE, requireAuth, send((req) => noticePeople(actor(
 router.get(NOTICES.ROUTES.GROUPS, requireAuth, send((req) => noticeGroups(actor(req))));
 router.get(NOTICES.ROUTES.SETTINGS, requireAuth, adminOnly, send(() => noticeSettings()));
 router.put(NOTICES.ROUTES.SETTINGS, requireAuth, adminOnly, send((req) => saveNoticeSettings(body(req))));
+router.get(NOTICES.PUSH.ROUTES.CONFIG, requireAuth, send((req) => pushConfig(req.auth!.user.id)));
+router.post(NOTICES.PUSH.ROUTES.SUBSCRIBE, requireAuth, send((req) => savePushSubscription(body(req), req.auth!.user.id, req.get('user-agent') ?? null), 201));
+router.delete(NOTICES.PUSH.ROUTES.SUBSCRIBE, requireAuth, send((req) => deletePushSubscription(body(req), req.auth!.user.id)));
+router.post(NOTICES.PUSH.ROUTES.TEST, requireAuth, send((req) => pushTest(req.auth!.user.id)));
 router.get(NOTICES.ROUTES.READS, requireAuth, send((req) => noticeReads(String(req.params.id), actor(req))));
 router.delete(NOTICES.ROUTES.TAKE_BACK, requireAuth, send((req) => takeBackNotice(String(req.params.id), actor(req))));
 
