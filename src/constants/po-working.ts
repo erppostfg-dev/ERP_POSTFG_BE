@@ -316,6 +316,17 @@ export const OPW_STOCK_COLUMNS = {
  * Critical dispatch = deadline - lane days of the first mode in MODES the lane has (step 4 picks the cheapest mode
  * that meets the date; until then PTL first).
  */
+/**
+ * Tester 2026-12-16 (user: 'build what we can without anyone'): where a PO's rate city came from, in this order. Bulk
+ * orders have no location row: the order's / receiver's own pincode, then city. D2C POs' location rows carry no address
+ * but are named after the city (Mumbai2, Gurgaon3): the name without its trailing number, as a city or a rate city.
+ */
+export const OPW_RATE_CITY_FROM = {
+  PINCODE: 'Location pincode', CITY: 'Location city', ORDER_PINCODE: 'Order pincode', ORDER_CITY: 'Order city', LOCATION_NAME: 'Location name',
+} as const;
+/** Bulk PO numbers: <order no.> or <order no.>-R<n> (one sale order per receiver, n = the nth receiver). */
+export const OPW_BULK_RECEIVER_SUFFIX = /^(.*)-R(\d+)$/;
+
 export const OPW_OPEN = {
   MAX_AGE_DAYS: 180,
   GROUPS: ['Channel', 'D2C', 'Marketing', 'Institutional'],

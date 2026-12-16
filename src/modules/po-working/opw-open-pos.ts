@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { OPW_DELIVERY, OPW_MODES, OPW_OPEN, OPW_PACKAGES, OPW_PICKUP_MODE, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
+import { OPW_BULK_RECEIVER_SUFFIX, OPW_DELIVERY, OPW_MODES, OPW_OPEN, OPW_PACKAGES, OPW_PICKUP_MODE, OPW_RATE_CITY_FROM, OPW_STOCK, PO_ACTIVE_STATUS, TABLES, type OpwDeadlineSource } from '../../constants';
 import { istToday } from '../intransit/input-store';
 import { uniwareSent, uniwareStates } from './opw-packages';
 
@@ -20,7 +20,7 @@ import { uniwareSent, uniwareStates } from './opw-packages';
 export interface OpenPoRow {
   uid: number; poNumber: string; poDate: string | null; ageDays: number | null;
   channel: string; group: string; poType: string | null; priority: number | null;
-  location: string | null; city: string | null; pincode: string | null; rateCity: string | null;
+  location: string | null; city: string | null; pincode: string | null; rateCity: string | null; rateCityFrom: string | null;
   warehouse: string | null; isMother: boolean; status: string; statusPlanning: string | null; statusWarehouse: string | null;
   currentAppointment: string | null; firstAppointment: string | null; expiry: string | null;
   deadline: string | null; deadlineSource: OpwDeadlineSource; closingTatDays: number | null;
@@ -112,6 +112,43 @@ const soLinesByPo = async (): Promise<{ dataDay: string | null; loadId: number |
   return { dataDay: day(load.data_day), loadId: load.id, map };
 };
 
+/** 'Mumbai2' / 'Gurgaon3' -> 'mumbai' / 'gurgaon' (a D2C location named after its city); null when nothing is left. */
+const nameCity = (loc: string | null): string | null => {
+  const n = (loc ?? '').replace(/[\s_-]*\d+$/, '').trim().toLowerCase();
+  return n.length >= 3 ? n : null;
+};
+
+/** Bulk POs (no location row): the order's own address, or the nth receiver's for '<order>-R<n>'. One query each table. */
+const bulkAddresses = async (poNumbers: string[]): Promise<Map<string, { pincode: string | null; city: string | null; pinCity: string | null }>> => {
+  const out = new Map<string, { pincode: string | null; city: string | null; pinCity: string | null }>();
+  if (!poNumbers.length) return out;
+  const base = (n: string) => OPW_BULK_RECEIVER_SUFFIX.exec(n)?.[1] ?? n;
+  const orders = [...new Set(poNumbers.map(base))];
+  const rows = await AppDataSource.query<Raw[]>(
+    `SELECT b.po_number po, b.pincode opin, b.city ocity, r.pincode rpin, r.city rcity FROM ${TABLES.BULK_ORDERS} b
+       LEFT JOIN ${TABLES.BULK_ORDER_RECEIVERS} r ON r.order_id = b.id
+      WHERE b.po_number IN (${placeholders(orders.length)}) ORDER BY b.id, r.id`, orders);
+  const byOrder = new Map<string, Raw[]>();
+  for (const r of rows) byOrder.set(txt(r.po), [...(byOrder.get(txt(r.po)) ?? []), r]);
+  for (const n of poNumbers) {
+    const list = byOrder.get(base(n));
+    if (!list?.length) continue;
+    const m = OPW_BULK_RECEIVER_SUFFIX.exec(n);
+    const r = m ? list[Number(m[2]) - 1] : list[0];
+    const pincode = str(m ? r?.rpin : r?.opin) ?? str(r?.rpin);
+    const city = str(m ? r?.rcity : r?.ocity) ?? str(r?.rcity);
+    if (pincode || city) out.set(n, { pincode, city, pinCity: null });
+  }
+  // the all-India pincode list's city for those pincodes (the typed city may be spelt another way)
+  const pinList = [...new Set([...out.values()].map((v) => v.pincode).filter((v): v is string => !!v))];
+  if (pinList.length) {
+    const cityOf = new Map((await AppDataSource.query<Raw[]>(
+      `SELECT pincode, city FROM ${TABLES.MASTER_PINCODES} WHERE pincode IN (${placeholders(pinList.length)})`, pinList)).map((r) => [txt(r.pincode), txt(r.city)]));
+    for (const v of out.values()) v.pinCity = v.pincode ? cityOf.get(v.pincode) ?? null : null;
+  }
+  return out;
+};
+
 /** GET /po-working/open-pos: every open PO (the screen filters / sorts in the browser). */
 export const listOpenPos = async (onlyUids?: number[]) => {
   const today = istToday();
@@ -164,11 +201,14 @@ export const listOpenPos = async (onlyUids?: number[]) => {
   }
 
   // rate city: the location's pincode first, else its city; lane = PO's warehouse x rate city
-  const [pins, cities, lanes] = await Promise.all([
+  const [pins, cities, lanes, rateNames] = await Promise.all([
     AppDataSource.query<Raw[]>(`SELECT pincode, rate_city FROM ${TABLES.OPW_PINCODE_RATE_CITIES} WHERE is_active = 1`),
     AppDataSource.query<Raw[]>(`SELECT city, rate_city FROM ${TABLES.OPW_CITY_RATE_CITIES} WHERE is_active = 1`),
     AppDataSource.query<Raw[]>(`SELECT facility_id, rate_city, ${OPW_OPEN.MODES.map((m) => m.col).join(', ')} FROM ${TABLES.OPW_LANES} WHERE is_active = 1`),
+    AppDataSource.query<Raw[]>(`SELECT name FROM ${TABLES.OPW_RATE_CITIES} WHERE is_active = 1`),
   ]);
+  const rateByName = new Map(rateNames.map((r) => [txt(r.name).trim().toLowerCase(), txt(r.name)]));
+  const bulkAddr = await bulkAddresses(pos.filter((p) => p.locCode === null && str(p.pin) === null && str(p.city) === null).map((p) => txt(p.poNumber)));
   const pinMap = new Map(pins.map((r) => [txt(r.pincode), txt(r.rate_city)]));
   const cityMap = new Map(cities.map((r) => [txt(r.city).trim().toLowerCase(), txt(r.rate_city)]));
   const laneMap = new Map(lanes.map((r) => [`${num(r.facility_id)}\u0001${txt(r.rate_city).toLowerCase()}`, r]));
@@ -178,7 +218,19 @@ export const listOpenPos = async (onlyUids?: number[]) => {
     const poDate = day(p.poDate);
     const pin = str(p.pin);
     const city = str(p.city);
-    const rateCity = (pin && pinMap.get(pin)) || (city && cityMap.get(city.toLowerCase())) || null;
+    // first match wins: location pincode, location city, the order's own address (bulk), the location's name (D2C)
+    const ba = bulkAddr.get(txt(p.poNumber));
+    const byName = nameCity(str(p.locCode) ?? str(p.location));
+    const F = OPW_RATE_CITY_FROM;
+    const tries: [string | null | undefined, string][] = [
+      [pin && pinMap.get(pin), F.PINCODE], [city && cityMap.get(city.toLowerCase()), F.CITY],
+      [ba?.pincode && pinMap.get(ba.pincode), F.ORDER_PINCODE], [ba?.city && (cityMap.get(ba.city.toLowerCase()) ?? rateByName.get(ba.city.toLowerCase())), F.ORDER_CITY],
+      [ba?.pinCity && (cityMap.get(ba.pinCity.toLowerCase()) ?? rateByName.get(ba.pinCity.toLowerCase())), F.ORDER_PINCODE],
+      [byName && (cityMap.get(byName) ?? rateByName.get(byName)), F.LOCATION_NAME],
+    ];
+    const hit = tries.find(([v]) => !!v);
+    const rateCity = hit?.[0] ?? null;
+    const rateCityFrom = hit?.[1] ?? null;
     const lane = rateCity && p.facilityId !== null ? laneMap.get(`${num(p.facilityId)}\u0001${rateCity.toLowerCase()}`) : undefined;
     const mode = lane ? OPW_OPEN.MODES.find((m) => lane[m.col] !== null && lane[m.col] !== undefined) : undefined;
     const laneDays = mode && lane ? num(lane[mode.col]) : null;
@@ -203,7 +255,7 @@ export const listOpenPos = async (onlyUids?: number[]) => {
     return {
       uid: Number(p.uid), poNumber: txt(p.poNumber), poDate, ageDays: poDate ? daysBetween(poDate, today) : null,
       channel: txt(p.channel), group: txt(p.poGroup), poType: str(p.poType), priority: p.priority === null || p.priority === undefined ? null : num(p.priority),
-      location: str(p.locCode) ?? str(p.location), city, pincode: pin, rateCity,
+      location: str(p.locCode) ?? str(p.location), city: city ?? ba?.city ?? null, pincode: pin ?? ba?.pincode ?? null, rateCity, rateCityFrom,
       warehouse, isMother: num(p.isMother) === 1, status: statusOf(statusPlanning, statusWarehouse), statusPlanning, statusWarehouse,
       currentAppointment, firstAppointment, expiry, deadline, deadlineSource: source, closingTatDays, delivery, assumeDays, projectedNote,
       laneMode: pickup ? OPW_PICKUP_MODE : mode?.label ?? null, laneDays: pickup ? 0 : laneDays,
