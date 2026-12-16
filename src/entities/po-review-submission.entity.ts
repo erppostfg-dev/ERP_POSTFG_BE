@@ -16,6 +16,22 @@ export interface ReviewFixes {
   issues: { issueId: string; type: string; lineNo: string | null; field: string | null; message: string | null; how: 'fixed' | 'accepted'; remark: string | null }[];
   /** Price check (2026-10-30): per decided line + field, ours or the channel's value, and whether the master changes. */
   choices?: { lineNo: string; channelSku: string | null; description: string | null; field: string; from: string; ours: number; channel: number; updateMaster: boolean }[];
+  /** Re-punch of a processed PO's sale order (2026-11-03): the code old -> new, why, removed lines (no DB column: the
+   *  submission row is the history; the kind "repunch" comes from this). */
+  /** Cancel of a processed PO's sale order from POST FG (2026-12-16): the PO Overview cancel status, note, the code. */
+  cancel?: { status: string; note: string | null; fromCode: string; fromPoUid: string; uniwareStatus: string | null };
+  repunch?: {
+    reason: string;
+    reasonLabel: string;
+    note: string | null;
+    fromCode: string;
+    toCode: string;
+    attempt: number;
+    fromPoUid: string;
+    removedLines: { lineNo: string; channelSku: string | null; description: string | null }[];
+    /** Only the code changed (same lines + location): a verified PO stays verified. */
+    codeOnly: boolean;
+  };
 }
 
 /**

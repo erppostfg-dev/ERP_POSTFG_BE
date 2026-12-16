@@ -22,6 +22,7 @@ export * from './mail-list.entities';
 export * from './master-change-log.entity';
 export * from './margin-change-request.entity';
 export * from './uniware-create.entity';
+export * from './uniware-cancel.entity';
 export * from './uniware-outside-order.entity';
 export * from './po-uniware-state.entity';
 export * from './master-channel-sku.entity';

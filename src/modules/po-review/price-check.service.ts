@@ -3,6 +3,9 @@ import { MARGIN_REQUEST_SOURCE, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, PRICE_CHOICE
 import { PoPriceDifference } from '../../entities';
 import { afterEdit, editRowIn } from '../masters/master-edit.service';
 import { Actor, approveSubmission } from './po-review-actions.service';
+import { approveRepunch } from './po-review-repunch.service';
+import { approveCancel, soActionOfSubmission } from '../so-actions/so-cancel.service';
+import { SO_ACTION } from '../../constants/so-actions';
 import { ValidatedLine, ValidationResult } from '../po-validation/validate-po';
 
 /*
@@ -93,6 +96,11 @@ const applyPriceChoices = async (
 
 /** Approve a PO review submission (Approvals page) with its price check choices; the re-checks run once committed. */
 export const approveWithPrices = async (id: string, by: Actor, remark?: string) => {
+  // a re-punch of a processed PO's sale order (2026-11-03) has its own approval (no price choices to apply)
+  // 2026-12-16: a cancel of the sale order too (COPT approves; the route checks who)
+  const so = await soActionOfSubmission(id);
+  if (so === SO_ACTION.REPUNCH) return approveRepunch(id, by, remark);
+  if (so === SO_ACTION.CANCEL) return approveCancel(id, by, remark);
   const edits: { changed: string[]; channels: string[] | null }[] = [];
   const result = await approveSubmission(id, by, remark, async (m, ctx) => {
     edits.push(...(await applyPriceChoices(m, { ...ctx, approverId: by.id }, ctx.lines)));

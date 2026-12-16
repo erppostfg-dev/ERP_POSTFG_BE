@@ -22,6 +22,7 @@ import { startPoUniwareSync } from './modules/po-uniware-sync/sync.service';
 import { startUniwareOutside } from './modules/uniware-outside/outside.service';
 import { startOpwStockCheck } from './modules/po-working/opw-stock';
 import { startUniwareCreate } from './modules/uniware-create/create.service';
+import { startSoCancel } from './modules/so-actions/so-cancel.service';
 import { startDataSyncTimer } from './modules/pepims-sync/sync-runner';
 import { startUniwareSkuSyncTimer } from './modules/uniware-sku-sync/runner';
 import { startAnalyticsNightTimer } from './modules/analytics/night';
@@ -142,6 +143,8 @@ const start = async (): Promise<void> => {
   const uniwareOutside = AppDataSource.isInitialized && !env.laptopMode ? startUniwareOutside() : undefined;
   // Create in Uniware (2026-11-09): the queued requests, only with UNIWARE_CREATE_ENABLED=true (never on a laptop).
   const uniwareCreate = AppDataSource.isInitialized && !env.laptopMode ? startUniwareCreate() : undefined;
+  // Cancel / re-punch (2026-12-16): old codes cancelled in Uniware (API only with UNIWARE_CANCEL_ENABLED) + hand cancels read.
+  const soCancel = AppDataSource.isInitialized && !env.laptopMode ? startSoCancel() : undefined;
   // Open PO Working daily stock (2026-12-07): every hour, newer daily Uniware files in S3 (the robot's, read only) -> opw_* tables. Not on a laptop.
   const opwStock = AppDataSource.isInitialized && !env.laptopMode ? startOpwStockCheck() : undefined;
   // Data sync (2026-11-17, Admin > Data sync): PEPIMS -> prod + dev -> prod every night 01:00 IST; only on the server
@@ -220,6 +223,7 @@ const start = async (): Promise<void> => {
     poUniwareSync?.stop();
     uniwareOutside?.stop();
     uniwareCreate?.stop();
+    soCancel?.stop();
     opwStock?.stop();
     d2cSync?.stop();
     openSaleMail?.stop();
