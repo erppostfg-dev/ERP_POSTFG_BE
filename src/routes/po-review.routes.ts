@@ -48,7 +48,7 @@ import { checkRepunch, getRepunch, RepunchBody, requestRepunch } from '../module
 import { approveCancel, canDecideSoAction, cancelledByHand, requestCancel } from '../modules/so-actions/so-cancel.service';
 import { approveRepunch } from '../modules/po-review/po-review-repunch.service';
 import { assertSoActionOn, getSoSettings, saveSoSettings, soApprovalNeeded } from '../modules/so-actions/so-settings';
-import { SO_ACTION, SO_SETTINGS, USER_ADMIN_ROLES, type SoSettingKey } from '../constants';
+import { REVIEW_SUBMISSION_STATUS, SO_ACTION, SO_SETTINGS, USER_ADMIN_ROLES, type SoSettingKey } from '../constants';
 
 /*
  * PO review routes (API contract "PO review", 2026-10-09):
@@ -583,7 +583,7 @@ router.post('/:uploadId/repunch', requireAuth, requirePage(PAGE.PO_REVIEW, ACCES
     // approval switched off + a decider asked = approved in the same step (others still wait in Approvals)
     if (!soApprovalNeeded(s, SO_ACTION.REPUNCH) && canDecideSoAction(req.auth)) {
       const done = await approveRepunch(asked.submissionId, by, SO_SETTINGS.AUTO_REMARK);
-      return res.json({ data: { ...asked, status: done.status, saleOrderCode: done.saleOrderCode, direct: true } });
+      return res.json({ data: { ...asked, status: REVIEW_SUBMISSION_STATUS.APPROVED, saleOrderCode: done.saleOrderCode, direct: true } });
     }
     res.json({ data: asked });
   } catch (err) {

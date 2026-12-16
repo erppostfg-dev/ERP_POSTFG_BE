@@ -127,8 +127,12 @@ export const REOPEN = {
  */
 export const REPUNCH = {
   MAX: 5,
-  /** A re-punched code: erp_20261103057_2 -> base erp_20261103057, number 2 (a first code has no second underscore). */
-  SUFFIX: /^([a-z]+_\d+)_(\d+)$/i,
+  /**
+   * A re-punched code: erp_20261103057_2 -> base erp_20261103057, number 2. Also the typed codes since 2026-12-02
+   * (erp_b2b_20261203079_1 -> erp_b2b_20261203079): the base ends in the long date + serial, the re-punch number is 1-2
+   * digits (a first code ends in the long number itself, so it never matches).
+   */
+  SUFFIX: /^(.*_\d{6,})_(\d{1,2})$/,
   code: (base: string, n: number) => `${base}_${n}`,
   /** The new CSV next to processed.json; the old CSV is kept. */
   CSV_NAME: (poNumber: string, date: string, n: number) => `${poNumber}_final_${date}_repunch${n}.csv`,
