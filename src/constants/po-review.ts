@@ -89,7 +89,7 @@ export const APPROVAL_LIST_STATUSES = [REVIEW_SUBMISSION_STATUS.PENDING, REVIEW_
  * review = only this PO is changed (location, lines, accepted issues, price check without a master change).
  * More kinds come later (appointment change, qty update ...): add them here and in kindOf (po-review-approvals.service).
  */
-export const APPROVAL_KIND = { REVIEW: 'review', MASTER_UPDATE: 'master_update' } as const;
+export const APPROVAL_KIND = { REVIEW: 'review', MASTER_UPDATE: 'master_update', REPUNCH: 'repunch', CANCEL: 'cancel' } as const;
 export type ApprovalKind = (typeof APPROVAL_KIND)[keyof typeof APPROVAL_KIND];
 
 /** Filters of GET /approvals/po-reviews beside status / q / page (channel, from, to come from PO_REVIEW_QUERY). */
@@ -118,6 +118,56 @@ export const FAILED_ACTIONS = {
 export const REOPEN = {
   ISSUE_TEXT: (reason: string | null) => `Reopened after rejection${reason ? ` ("${reason}")` : ''}: check every value, fix what is wrong and submit for approval`,
 } as const;
+
+/*
+ * Re-punch a sale order (user 2026-11-03): a processed PO whose sale order failed in Uniware gets a NEW code (the same
+ * code + _1, _2 ... up to _5, added by the system, never typed) and, when needed, edited lines (SKU / qty / price /
+ * MRP, remove a line; no new lines) or another location. The request goes to Approvals (kind repunch); approval updates
+ * the saved PO (new code + lines; the old values and CSV kept in S3) and the PO is back to "Pending download".
+ */
+export const REPUNCH = {
+  MAX: 5,
+  /** A re-punched code: erp_20261103057_2 -> base erp_20261103057, number 2 (a first code has no second underscore). */
+  SUFFIX: /^([a-z]+_\d+)_(\d+)$/i,
+  code: (base: string, n: number) => `${base}_${n}`,
+  /** The new CSV next to processed.json; the old CSV is kept. */
+  CSV_NAME: (poNumber: string, date: string, n: number) => `${poNumber}_final_${date}_repunch${n}.csv`,
+  JSON_NAME: (n: number) => `repunch_${n}.json`,
+  LOG_REMARK: (from: string, to: string, reason: string) => `Re-punch ${from} -> ${to} (${reason})`,
+  /** shipment_logs.field of the code change (PO Overview history). */
+  LOG_FIELD: 'orderNo1',
+  VERIFY_KEPT: (from: string) => `Kept from ${from}: re-punched with the same lines`,
+  NOTE_MAX: 500,
+} as const;
+
+/** Why a sale order is re-punched (the dialog's list; user 2026-11-03). */
+export const REPUNCH_REASON = {
+  UNIWARE_ERROR: 'uniware_error',
+  SKU_NOT_FOUND: 'sku_not_found',
+  SKU_WRONG: 'sku_wrong_or_inactive',
+  QTY: 'quantity_issue',
+  WRONG_LOCATION: 'wrong_location',
+  CUSTOMER_FACILITY: 'customer_facility_issue',
+  DUPLICATE_CODE: 'duplicate_code',
+  CANCELLATION_REVERT: 'cancellation_revert',
+  WAREHOUSE_OPS: 'warehouse_operational_issue',
+  OTHER: 'other',
+} as const;
+export type RepunchReason = (typeof REPUNCH_REASON)[keyof typeof REPUNCH_REASON];
+export const REPUNCH_REASON_LABEL: Record<RepunchReason, string> = {
+  uniware_error: 'Error thrown by Uniware',
+  sku_not_found: 'SKU not found in Uniware',
+  sku_wrong_or_inactive: 'SKU code wrong / inactive in Uniware',
+  quantity_issue: 'Quantity issue',
+  wrong_location: 'Wrong location',
+  customer_facility_issue: 'Customer / facility issue in Uniware',
+  duplicate_code: 'Duplicate sale order code in Uniware',
+  cancellation_revert: 'Cancellation revert',
+  warehouse_operational_issue: 'Warehouse operational issues',
+  other: 'Other',
+};
+/** Body fields of POST /po-review/:uploadId/repunch(/check) beside location / lines (PO_REVIEW_BODY). */
+export const REPUNCH_BODY = { REASON: 'reason', NOTE: 'note', REMOVE_LINES: 'removeLines', ACCEPT: 'accept', TYPE: 'type', FIELD: 'field' } as const;
 
 /** po_review_submissions.id in a URL. */
 export const SUBMISSION_ID_PATTERN = /^\d{1,19}$/;

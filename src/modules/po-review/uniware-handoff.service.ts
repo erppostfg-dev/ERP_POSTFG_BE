@@ -8,6 +8,8 @@ import { flushChanges } from '../po-overview/po-overview.live';
 import { bumpReview } from './po-review.live';
 import { forgetCache } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
+import { repunchWaiting } from './po-review-repunch.service';
+import { firstSoLock } from '../so-actions/so-state';
 
 /*
  * Uniware hand-off (user, 2026-10-19). A completed PO has a sale order CSV in S3; on the Processed tab it waits:
@@ -47,6 +49,12 @@ const readyUploads = async (ids: string[]): Promise<PoUpload[]> => {
   const ok = rows.filter((u) => u.status === UPLOAD_STATUS.COMPLETED && u.uniwareCsvUrl);
   const bad = ids.filter((id) => !ok.some((u) => String(u.id) === id));
   if (bad.length) throw appError(ERROR_CODES.UNIWARE_CSV_NOT_READY, bad.join(', '));
+  // a re-punch waiting for approval (2026-11-03): this CSV is the one that failed; the new one comes on approval
+  const [waiting] = await repunchWaiting(ids);
+  if (waiting) throw appError(ERROR_CODES.REPUNCH_PENDING, waiting.uploadId, waiting.submissionId);
+  // cancelled from POST FG, or re-punched with the old code not yet cancelled in Uniware (2026-12-16)
+  const lock = await firstSoLock(ids);
+  if (lock) throw lock.error;
   return ids.map((id) => ok.find((u) => String(u.id) === id)!);
 };
 

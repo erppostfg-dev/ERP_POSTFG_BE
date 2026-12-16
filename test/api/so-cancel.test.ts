@@ -1,0 +1,234 @@
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { PO_UNIWARE_SYNC, SO_CANCEL } from '../../src/constants';
+import { forgetSessions } from '../../src/modules/auth/session.service';
+import { csvWithCode } from '../../src/modules/po-review/po-review-repunch.service';
+import { canDecideSoAction, runCancelCheckRound, runCancelRound } from '../../src/modules/so-actions/so-cancel.service';
+import type { UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
+import { api, loginAs, type TestLogin } from '../helpers/auth';
+import { closeDb, db, insert, resetDb, rows } from '../helpers/db';
+import { bigBasketPo, seedMasters, type Masters } from '../helpers/fixtures';
+import { runPo, type Upload } from '../helpers/po-flow';
+import { covers } from '../helpers/routes';
+
+/*
+ * Cancel / re-punch a sale order from POST FG (2026-12-16, constants/so-actions.ts): Cancel (PO Overview cancel status)
+ * or Re-punch -> Approvals -> COPT (or admin / developer) decides. The old code must be cancelled in Uniware (API when
+ * UNIWARE_CANCEL_ENABLED, else by hand; already CANCELLED there = done; never in Uniware = not needed); until then a
+ * re-punched code is locked. Cancel closes the PO (its status columns = the chosen status). Dispatched = not allowed.
+ */
+covers(['POST /po-review/:uploadId/cancel', 'POST /po-review/so-cancels/:id/cancelled-by-hand']);
+
+const V = '/api/v1';
+const CANCEL_STATUS = 'Cancelled Shipment - Channel';
+let m: Masters;
+let admin: TestLogin;
+let reviewer: TestLogin;
+
+const processedPo = async (poNumber: string): Promise<Upload> => {
+  const u = await runPo(bigBasketPo(m, { po_number: poNumber }));
+  expect(u.status).toBe('completed');
+  // verified (the CSV is locked until then): what a PO in Uniware went through
+  await api().post(`${V}/po-verify/verify`).set('Cookie', reviewer.cookie).send({ uploadIds: [u.id] }).expect(200);
+  return u;
+};
+const ask = (u: Upload, body: Record<string, unknown>, who = reviewer) => api().post(`${V}/po-review/${u.id}/cancel`).set('Cookie', who.cookie).send(body);
+const repunch = (u: Upload) => api().post(`${V}/po-review/${u.id}/repunch`).set('Cookie', reviewer.cookie).send({ reason: 'uniware_error' });
+const decide = (id: string, action: 'approve' | 'reject', who = admin) =>
+  api().post(`${V}/approvals/po-reviews/${id}/${action}`).set('Cookie', who.cookie).send({ remark: 'ok' });
+const csv = (u: Upload) => api().get(`${V}/po-review/${u.id}/uniware-csv`).set('Cookie', reviewer.cookie);
+const poOf = async (u: Upload) => {
+  const [x] = await rows<{ po_uid: string }>('SELECT po_uid FROM po_uploads WHERE id = ?', [u.id]);
+  return (await rows<{ uid: string; orderNo1: string; statusPlanning: string | null; statusWarehouse: string | null }>(
+    'SELECT uid, orderNo1, statusPlanning, statusWarehouse FROM master_purchase_orders WHERE uid = ?', [x.po_uid]))[0];
+};
+const cancels = (u: Upload) =>
+  rows<{ id: string; action: string; status: string; how: string | null; sale_order_code: string; new_code: string | null }>(
+    'SELECT id, action, status, how, sale_order_code, new_code FROM uniware_cancels WHERE upload_id = ? ORDER BY id', [u.id]);
+/** What the PO sync would have stored for the PO's code. */
+const uniwareSays = async (u: Upload, status: string, dispatched = false) => {
+  const po = await poOf(u);
+  await insert('po_uniware_state', { po_uid: po.uid, so_code: po.orderNo1, so_status: status, fully_dispatched: dispatched ? 1 : 0, qty_dispatched: dispatched ? 5 : 0, view_hash: 'x', changed_at: new Date() });
+};
+const seedStatuses = async () => {
+  for (const stage of ['planning', 'warehouse']) {
+    const [have] = await rows<{ n: number }>('SELECT COUNT(*) n FROM master_shipment_statuses WHERE stage = ? AND value = ?', [stage, CANCEL_STATUS]);
+    if (!Number(have.n)) await insert('master_shipment_statuses', { stage, value: CANCEL_STATUS, sort_order: 4, is_active: 1, source: 'manual' });
+  }
+};
+
+beforeEach(async () => {
+  await resetDb();
+  m = await seedMasters();
+  await seedStatuses();
+  admin = await loginAs('admin');
+  reviewer = await loginAs('operations-executive');
+});
+afterAll(closeDb);
+
+describe('cancel', () => {
+  it('editor asks with a PO Overview cancel status; viewer 403, bad status 400; one at a time', async () => {
+    const u = await processedPo('IRA96000001');
+    const viewer = await loginAs('viewer');
+    expect((await ask(u, { status: CANCEL_STATUS }, viewer)).status).toBe(403);
+    expect((await ask(u, {})).body.error.details.map((p: { field: string }) => p.field)).toContain('status');
+    expect((await ask(u, { status: 'Dispatched' })).body.error.code).toBe('SO_CANCEL_STATUS_INVALID');
+    const asked = (await ask(u, { status: CANCEL_STATUS, note: 'channel cancelled the PO' }).expect(200)).body.data;
+    expect(asked.status).toBe('pending');
+    expect((await ask(u, { status: CANCEL_STATUS })).body.error.code).toBe('REPUNCH_PENDING');
+    const a = (await api().get(`${V}/approvals/po-reviews?status=pending&kind=cancel`).set('Cookie', admin.cookie).expect(200)).body;
+    expect(a.data[0]).toMatchObject({ kind: 'cancel', cancel: { status: CANCEL_STATUS, note: 'channel cancelled the PO' } });
+    expect(a.meta.canDecideSo).toBe(true);
+    expect((await api().get(`${V}/po-review/${u.id}/repunch`).set('Cookie', reviewer.cookie)).body.data.cancelStatuses).toContain(CANCEL_STATUS);
+  });
+
+  it('approve: PO closed with the status (History), never in Uniware = not needed, CSV locked for good', async () => {
+    const u = await processedPo('IRA96000002');
+    const { submissionId } = (await ask(u, { status: CANCEL_STATUS }).expect(200)).body.data;
+    const done = (await decide(submissionId, 'approve').expect(200)).body.data;
+    expect(done.uniware).toBe('not_needed');
+    const po = await poOf(u);
+    expect(po).toMatchObject({ statusPlanning: CANCEL_STATUS, statusWarehouse: CANCEL_STATUS });
+    const logs = await rows<{ f: string }>('SELECT field_name f FROM shipment_logs WHERE shipment_uid = ? AND field_name LIKE ?', [po.uid, 'status%']);
+    expect(logs.map((l) => l.f).sort()).toEqual(['statusPlanning', 'statusWarehouse']);
+    expect(await cancels(u)).toMatchObject([{ action: 'cancel', status: 'not_needed', sale_order_code: po.orderNo1 }]);
+    expect((await csv(u)).body.error.code).toBe('SO_CLOSED');
+    expect((await ask(u, { status: CANCEL_STATUS })).body.error.code).toBe('SO_CLOSED');
+    const item = (await api().get(`${V}/po-review?status=completed`).set('Cookie', reviewer.cookie)).body.data.find((i: { uploadId: string }) => i.uploadId === u.id);
+    expect(item.soAction).toMatchObject({ action: 'cancel' });
+  });
+
+  it('reject: nothing changes', async () => {
+    const u = await processedPo('IRA96000003');
+    const before = await poOf(u);
+    const { submissionId } = (await ask(u, { status: CANCEL_STATUS }).expect(200)).body.data;
+    await decide(submissionId, 'reject').expect(200);
+    expect(await poOf(u)).toEqual(before);
+    expect(await cancels(u)).toEqual([]);
+  });
+
+  it('dispatched in Uniware: no cancel, no re-punch', async () => {
+    const u = await processedPo('IRA96000004');
+    await uniwareSays(u, 'PROCESSING', true);
+    expect((await ask(u, { status: CANCEL_STATUS })).body.error.code).toBe('SO_DISPATCHED');
+    expect((await repunch(u)).body.error.code).toBe('SO_DISPATCHED');
+  });
+});
+
+describe('who decides', () => {
+  it('COPT team member decides a cancel / re-punch; an approvals editor outside COPT cannot', async () => {
+    const u = await processedPo('IRA96000011');
+    const { submissionId } = (await ask(u, { status: CANCEL_STATUS }).expect(200)).body.data;
+    const other = await loginAs('viewer');
+    await insert('user_page_permissions', { user_id: other.userId, page_slug: '/approvals', access_level: 'editor' });
+    expect((await decide(submissionId, 'approve', other)).body.error.code).toBe('NOT_COPT_APPROVER');
+    const copt = await loginAs('viewer');
+    await insert('user_page_permissions', { user_id: copt.userId, page_slug: '/approvals', access_level: 'editor' });
+    await (await db()).query("UPDATE users SET po_team = 'copt' WHERE id = ?", [copt.userId]);
+    forgetSessions();
+    await decide(submissionId, 'approve', copt).expect(200);
+    expect(canDecideSoAction({ roles: ['viewer'], user: { id: 1, email: 'x', poTeam: 'copt' } })).toBe(true);
+    expect(canDecideSoAction({ roles: ['viewer'], user: { id: 1, email: 'x', poTeam: 'warehouse' } })).toBe(false);
+    expect(canDecideSoAction({ roles: ['admin'], user: { id: 1, email: 'x', poTeam: null } })).toBe(true);
+  });
+});
+
+describe('re-punch + the Uniware cancel', () => {
+  it('in Uniware: approve -> new code locked until cancelled by hand, then free', async () => {
+    const u = await processedPo('IRA96000021');
+    await csv(u).expect(200); // CSV taken: may be in Uniware
+    const old = (await poOf(u)).orderNo1;
+    const { submissionId } = (await repunch(u).expect(200)).body.data;
+    await decide(submissionId, 'approve').expect(200);
+    expect((await poOf(u)).orderNo1).toBe(`${old}_1`);
+    const [row] = await cancels(u);
+    expect(row).toMatchObject({ action: 'repunch', status: 'by_hand', sale_order_code: old, new_code: `${old}_1` });
+    expect((await csv(u)).body.error.code).toBe('SO_CANCEL_WAITING');
+    expect((await repunch(u)).body.error.code).toBe('SO_CANCEL_WAITING');
+    expect((await api().post(`${V}/po-review/so-cancels/${row.id}/cancelled-by-hand`).set('Cookie', reviewer.cookie)).body.error.code).toBe('NOT_COPT_APPROVER');
+    await api().post(`${V}/po-review/so-cancels/${row.id}/cancelled-by-hand`).set('Cookie', admin.cookie).expect(200);
+    expect((await cancels(u))[0]).toMatchObject({ status: 'cancelled', how: 'ticked_by_hand' });
+    expect((await csv(u).expect(200)).text).toContain(`${old}_1`);
+    expect((await api().post(`${V}/po-review/so-cancels/${row.id}/cancelled-by-hand`).set('Cookie', admin.cookie)).body.error.code).toBe('SO_CANCEL_NOT_OPEN');
+  });
+
+  it('already CANCELLED in Uniware: badge in Processed, re-punch needs no cancel step', async () => {
+    const u = await processedPo('IRA96000022');
+    await csv(u).expect(200);
+    await uniwareSays(u, 'CANCELLED');
+    const item = (await api().get(`${V}/po-review?status=completed`).set('Cookie', reviewer.cookie)).body.data.find((i: { uploadId: string }) => i.uploadId === u.id);
+    expect(item.uniwareCancelled).toMatchObject({ code: (await poOf(u)).orderNo1 });
+    const { submissionId } = (await repunch(u).expect(200)).body.data;
+    await decide(submissionId, 'approve').expect(200);
+    expect((await cancels(u))[0]).toMatchObject({ status: 'cancelled', how: 'seen_in_uniware' });
+    await csv(u).expect(200);
+  });
+});
+
+describe('workers (fake Uniware)', () => {
+  /** A Uniware that knows one order, cancels it on the cancel call, and records the calls. */
+  const fakeUniware = (code: string, status = 'PROCESSING') => {
+    const calls: { path: string; body: Record<string, unknown> }[] = [];
+    let state = status;
+    const api: UniwarePoster = {
+      post: <T extends Record<string, unknown>>(path: string, body: unknown) => {
+        calls.push({ path, body: body as Record<string, unknown> });
+        if (path === SO_CANCEL.CANCEL_SO) state = 'CANCELLED';
+        if (path === PO_UNIWARE_SYNC.GET_SO) return Promise.resolve({ successful: true, saleOrderDTO: { code, status: state, saleOrderItems: [], shippingPackages: [] } } as unknown as T);
+        return Promise.resolve({ successful: true } as unknown as T);
+      },
+    };
+    return { api, calls, setState: (s: string) => { state = s; } };
+  };
+
+  it('API round: reads first, cancels, reads back -> cancelled by the API', async () => {
+    const u = await processedPo('IRA96000031');
+    await csv(u).expect(200);
+    const old = (await poOf(u)).orderNo1;
+    const { submissionId } = (await repunch(u).expect(200)).body.data;
+    await decide(submissionId, 'approve').expect(200);
+    await (await db()).query("UPDATE uniware_cancels SET status = 'queued' WHERE upload_id = ?", [u.id]);
+    const fake = fakeUniware(old);
+    await runCancelRound(fake.api);
+    expect(fake.calls.map((c) => c.path)).toEqual([PO_UNIWARE_SYNC.GET_SO, SO_CANCEL.CANCEL_SO, PO_UNIWARE_SYNC.GET_SO]);
+    expect(fake.calls[1].body).toMatchObject({ saleOrderCode: old, cancelledBySeller: true });
+    expect((await cancels(u))[0]).toMatchObject({ status: 'cancelled', how: 'api' });
+  });
+
+  it('API round: dispatched there -> waits for a hand cancel, nothing sent', async () => {
+    const u = await processedPo('IRA96000032');
+    await csv(u).expect(200);
+    const old = (await poOf(u)).orderNo1;
+    const { submissionId } = (await repunch(u).expect(200)).body.data;
+    await decide(submissionId, 'approve').expect(200);
+    await (await db()).query("UPDATE uniware_cancels SET status = 'queued' WHERE upload_id = ?", [u.id]);
+    const fake = fakeUniware(old);
+    fake.api.post = <T extends Record<string, unknown>>(path: string) => {
+      fake.calls.push({ path, body: {} });
+      return Promise.resolve({ saleOrderDTO: { code: old, status: 'PROCESSING', saleOrderItems: [], shippingPackages: [{ code: 'P1', status: 'DISPATCHED' }] } } as unknown as T);
+    };
+    await runCancelRound(fake.api);
+    expect(fake.calls.map((c) => c.path)).toEqual([PO_UNIWARE_SYNC.GET_SO]);
+    expect((await cancels(u))[0]).toMatchObject({ status: 'by_hand' });
+  });
+
+  it('check round: a hand cancel seen in Uniware is confirmed', async () => {
+    const u = await processedPo('IRA96000033');
+    await csv(u).expect(200);
+    const old = (await poOf(u)).orderNo1;
+    const { submissionId } = (await repunch(u).expect(200)).body.data;
+    await decide(submissionId, 'approve').expect(200);
+    const fake = fakeUniware(old);
+    expect((await runCancelCheckRound(fake.api)).confirmed).toBe(0);
+    fake.setState('CANCELLED');
+    expect((await runCancelCheckRound(fake.api, new Date(Date.now() + 60 * 60_000))).confirmed).toBe(1);
+    expect((await cancels(u))[0]).toMatchObject({ status: 'cancelled', how: 'seen_in_uniware' });
+  });
+});
+
+describe('bulk CSV code swap', () => {
+  it('replaces whole cells only', () => {
+    const csv = 'Sale Order Code,Item\nerp_mkt_20261214110,MCaf1\n"erp_mkt_20261214110",x erp_mkt_20261214110y\n';
+    expect(csvWithCode(csv, 'erp_mkt_20261214110', 'erp_mkt_20261214110_1'))
+      .toBe('Sale Order Code,Item\nerp_mkt_20261214110_1,MCaf1\n"erp_mkt_20261214110_1",x erp_mkt_20261214110y\n');
+  });
+});
