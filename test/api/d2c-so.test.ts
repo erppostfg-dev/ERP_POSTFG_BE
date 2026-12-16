@@ -11,7 +11,7 @@ import { covers } from '../helpers/routes';
  * is a fake (setUniwareClient); the network guard of test/setup/env.ts would stop a real call anyway. The sender is
  * TEST_FACILITY: the gate (d2c:settings.live false, D2C_UNIWARE_WRITES unset) lets only the test facilities write.
  */
-covers(['POST /d2c-transfers/stock-check', 'POST /d2c-transfers/create-so', 'GET /d2c-transfers/jobs/:jobId', 'POST /d2c-transfers/:id/close-short']);
+covers(['POST /d2c-transfers/stock-check', 'POST /d2c-transfers/create-so', 'GET /d2c-transfers/jobs/:jobId', 'POST /d2c-transfers/:id/close-short', 'POST /d2c-transfers/:id/repunch-so']);
 
 const P = '/api/v1/d2c-transfers';
 let m: Masters;
@@ -183,5 +183,54 @@ describe('cancel and close short with an SO', () => {
     expect(await head(t.uid)).toMatchObject({ balanceClosedReason: 'close_short' });
     const [l] = await rows<{ updatedQty: number }>('SELECT updatedQty FROM details_purchase_orders WHERE shipmentOrderId = ?', [t.uid]);
     expect(l.updatedQty).toBe(4);
+  });
+});
+
+describe('punch again: sale order cancelled in Uniware (2026-12-16)', () => {
+  const created = async () => {
+    const t = await newDraft();
+    await waitJob((await api().post(`${P}/create-so`).set('Cookie', admin.cookie).send({ ids: [t.uid] }).expect(202)).body.data.id);
+    return { t, oldCode: (await head(t.uid)).orderNo1 as string };
+  };
+  // what the sync leaves after Uniware cancels the whole SO
+  const cancelInUniware = (uid: string) =>
+    rows("UPDATE master_purchase_orders SET uniwareStatus = 'CANCELLED', transferStage = 'cancelled', balanceClosedReason = 'uniware_cancelled' WHERE uid = ?", [uid]);
+
+  it('not cancelled in Uniware -> refused, nothing sent', async () => {
+    const { t } = await created();
+    calls = [];
+    const res = await api().post(`${P}/${t.uid}/repunch-so`).set('Cookie', admin.cookie);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toContain('not cancelled in Uniware');
+    expect(calls).toHaveLength(0);
+    expect((await api().get(`${P}/${t.uid}`).set('Cookie', admin.cookie).expect(200)).body.data).toMatchObject({ can: { repunchSo: false }, repunchBlockedBecause: null });
+  });
+
+  it('cancelled, no inward PO -> new SO code, same reference ID, old code in the history', async () => {
+    const { t, oldCode } = await created();
+    await cancelInUniware(t.uid);
+    await rows('UPDATE details_purchase_orders SET updatedQty = 0 WHERE shipmentOrderId = ?', [t.uid]);
+    expect((await api().get(`${P}/${t.uid}`).set('Cookie', admin.cookie).expect(200)).body.data.can.repunchSo).toBe(true);
+    calls = [];
+    const job = await waitJob((await api().post(`${P}/${t.uid}/repunch-so`).set('Cookie', admin.cookie).expect(202)).body.data.id);
+    expect(job.results[0]).toMatchObject({ uid: t.uid, outcome: 'created' });
+    const h = await head(t.uid);
+    expect(h).toMatchObject({ soState: 'created', transferStage: 'sale_order', poNumber: t.reference, uniwareStatus: null, balanceClosedReason: null });
+    expect(h.orderNo1).not.toBe(oldCode);
+    const sent = calls.find((c) => c.path.endsWith('/saleOrder/create'))!;
+    expect(sent.body).toMatchObject({ saleOrder: { code: h.orderNo1, displayOrderCode: t.reference, saleOrderItems: [{ itemSku: m.pepCode, quantity: 10 }] } });
+    const log = await rows<{ old_value: string; remark: string }>("SELECT old_value, remark FROM shipment_logs WHERE shipment_uid = ? AND field_name = 'orderNo1' AND action = 'field_changed'", [t.uid]);
+    expect(log[0].old_value).toBe(oldCode);
+    expect(log[0].remark).toContain('punch again');
+  });
+
+  it('an inward PO on any package -> refused (tool-made or by hand)', async () => {
+    const { t } = await created();
+    await cancelInUniware(t.uid);
+    await insert('po_invoices', { po_uid: t.uid, shipping_package_code: 'PKG1', inward_po_code: 'IPO_1', inward_po_state: 'created', units: 10 });
+    const res = await api().post(`${P}/${t.uid}/repunch-so`).set('Cookie', admin.cookie);
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toContain('already has inward PO IPO_1');
+    expect((await api().get(`${P}/${t.uid}`).set('Cookie', admin.cookie).expect(200)).body.data).toMatchObject({ can: { repunchSo: false } });
   });
 });

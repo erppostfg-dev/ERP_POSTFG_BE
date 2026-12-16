@@ -12,7 +12,7 @@ import { parseDay, peekReferences, todayIst } from './reference';
 import { readSettings } from './settings';
 import { inwardReferenceNo, isSameCity, isSoCancelled, picklistReady, SO_CANCELLED_BLOCK, varianceBlock } from './inward-po.service';
 import { HandDecision, handPoDecisions, HandPo, HandTransfer, matchingPos, readHandIndex, refKey } from './hand-po';
-import { cancelBlock, gateError, gateOf, uniwareWritesAllowed } from './so.service';
+import { cancelBlock, gateError, gateOf, repunchBlock, soCancelledInUniware, uniwareWritesAllowed } from './so.service';
 import { editToken, groupOfRemark, safeCell, sourceTag } from './stage';
 import { mrpOf } from './validate';
 import { routeVendorSql } from './setup-check';
@@ -300,6 +300,11 @@ export const getTransfer = async (uid: string) => {
     : activeRoutes.length === 1 ? activeRoutes[0] : undefined;
   const block = draftBlock(po);
   const settings = await readSettings();
+  const repunchWhy = repunchBlock({
+    soState: po.soState, soCode: po.orderNo1, soUniwareStatus: po.uniwareStatus ?? null, stage: po.transferStage, balanceClosedReason: po.balanceClosedReason ?? null,
+    invoices: invoices.map((i) => ({ inwardPoState: (i.inward_po_state as string | null) ?? null, inwardPoCode: (i.inward_po_code as string | null) ?? null, shippingPackageCode: String(i.shipping_package_code) })),
+    lines: lines.map((l) => ({ qty: l.qty ?? 0, dispatched: l.dispatchedQty ?? 0 })),
+  });
   return {
     ...item,
     lines: lines.map((l) => {
@@ -342,11 +347,15 @@ export const getTransfer = async (uid: string) => {
         || (po.soState === D2C_REQUEST_STATE.CREATED && cancelBlock(po, item.totals.dispatched, item.invoices.dispatched) === null),
       changeExpiry: !D2C_FINAL_STAGES.includes(po.transferStage ?? ''),
       createSo: block === null,
+      /** 2026-12-16: the sale order was cancelled in Uniware and no inward PO exists: send it again (new SO code). */
+      repunchSo: repunchWhy === null,
       closeShort: po.soState === D2C_REQUEST_STATE.CREATED && !D2C_FINAL_STAGES.includes(po.transferStage ?? '') && item.totals.openBalance > 0,
       /** Uniware writes (SO / cancel / close short at the sender) allowed for this transfer now (plan 2.11 gate + test mode). */
       uniwareWrite: uniwareWritesAllowed(settings, gateOf(settings).envWrites, { sender: po.facility, receiving: item.receiving.code }, 'sender'),
     },
     editBlockedBecause: block,
+    /** Why punch again is not offered (null = it is); shown only once the SO is cancelled in Uniware. */
+    repunchBlockedBecause: soCancelledInUniware({ soUniwareStatus: po.uniwareStatus ?? null, stage: po.transferStage, balanceClosedReason: po.balanceClosedReason ?? null }) ? repunchWhy : null,
     timeline: events,
   };
 };
