@@ -77,10 +77,11 @@ const seedPo = async (poNumber: string, extra: Record<string, unknown> = {}) => 
 const openRow = async (uid: number) => ((await api().get(`${V}/open-pos`).set('Cookie', viewer.cookie).expect(200)).body.data.rows as Row[]).find((r) => r.uid === uid)!;
 const setDate = (who: TestLogin, body: Record<string, unknown>) => api().post(`${V}/dates`).set('Cookie', who.cookie).send(body);
 const fieldsOf = (res: { body: { error: { details: { field: string }[] } } }) => res.body.error.details.map((d) => d.field).sort();
-const settle = async () => {
+/** Waits until at least `min` engine runs exist and none is running (the run starts in the background after a save). */
+const settle = async (min = 0) => {
   for (let i = 0; i < 50; i++) {
     const all = await rows('SELECT status FROM opw_engine_runs');
-    if (all.every((r) => r.status !== 'running')) return;
+    if (all.length >= min && all.every((r) => r.status !== 'running')) return;
     await new Promise((res) => setTimeout(res, 100));
   }
   throw new Error('engine run did not finish');
@@ -109,13 +110,15 @@ describe('POST /po-working/dates', () => {
 
   it('edit -> list shows it with the calculated date + who; same again = no change; reset; engine re-runs; PO tables untouched', async () => {
     const uid = await seedPo('D2');
+    // the engine refuses to run without a stock load (OPW_ENGINE_NO_STOCK): give it one so the re-run can be seen
+    await insert('opw_stock_loads', { data_day: today, status: 'loaded', trigger_source: 'script', files: '{}' });
     const before = await rows('SELECT uid, labelsLink, updatedAt FROM master_purchase_orders');
     let row = await openRow(uid);
     expect(row.dates).toMatchObject({ dispatchDate: at(10), workingDate: at(9), dispatchEdit: null });
 
     expect((await setDate(admin, { uid, field: 'dispatch', date: at(6) }).expect(200)).body.data)
       .toMatchObject({ uid, field: 'dispatch', date: at(6), changed: true, plan: { dispatchDate: at(6), workingDate: at(5) } });
-    await settle();
+    await settle(1);
     expect((await rows('SELECT trigger_source FROM opw_engine_runs')).map((r) => r.trigger_source)).toEqual(['date_edit']);
     row = await openRow(uid);
     expect(row.dates).toMatchObject({ dispatchDate: at(6), workingDate: at(5), calcDispatch: at(10), dispatchEdit: { date: at(6), by: expect.any(String) } });
@@ -124,7 +127,8 @@ describe('POST /po-working/dates', () => {
     await setDate(admin, { uid, field: 'working', date: at(4) }).expect(200);
     expect((await setDate(admin, { uid, field: 'dispatch', date: null }).expect(200)).body.data.plan).toMatchObject({ dispatchDate: at(10), workingDate: at(4) });
     await settle();
-    expect(await rows('SELECT field, date IS NULL reset, is_current FROM opw_po_date_edits ORDER BY id')).toEqual([
+    // date IS NULL comes back from MySQL as text: compare as numbers
+    expect((await rows('SELECT field, date IS NULL reset, is_current FROM opw_po_date_edits ORDER BY id')).map((r) => ({ ...r, reset: Number(r.reset), is_current: Number(r.is_current) }))).toEqual([
       { field: 'dispatch', reset: 0, is_current: 0 }, { field: 'working', reset: 0, is_current: 1 }, { field: 'dispatch', reset: 1, is_current: 1 }]);
     expect(await rows('SELECT uid, labelsLink, updatedAt FROM master_purchase_orders')).toEqual(before);
   });

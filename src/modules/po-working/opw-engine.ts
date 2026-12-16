@@ -301,10 +301,12 @@ export const runEngine = (input: EngineIn): EngineOut => {
       continue;
     }
     const buffer = 0; // user 2026-12-08: same-day dispatch, no buffer days
-    // rollout step A: the dispatch date is the day it must leave (cheapest mode, or the planner's date); when no mode
-    // reaches the deadline any more, the old ceiling (deadline - fastest mode) is kept so the PO counts as late
+    // rollout step A: the dispatch date SHOWN is the cheapest mode's day (or the planner's). The engine's ceiling stays the
+    // last day ANY mode still meets the deadline (deadline - fastest mode), so stock that arrives after the cheap-mode day
+    // is still counted and its option names the faster mode (Air = needs approval). A planner's dispatch date, or a
+    // Pickup PO (the channel collects: deadline - 1), IS the ceiling. Test: engine 'transfer days per pair'.
     const dates = planDates({ deadline: po.deadline, lanes: po.lanes, escalated: !!po.escalated, workingEdit: po.dateEdits?.working, dispatchEdit: po.dateEdits?.dispatch }, today);
-    const lastDispatch = dates.noMode ? lastDispatchOf(po) : dates.dispatchDate;
+    const lastDispatch = dates.dispatchEdit || dates.pickup ? dates.dispatchDate : lastDispatchOf(po);
     const readyBy = lastDispatch ? addDays(lastDispatch, -buffer) : addDays(today, OPW_ENGINE.HORIZON_DAYS);
     works.push({ po, buffer, putaway: rules?.putawayDays ?? 0, lastDispatch, readyBy, missing, defaulted, poClass: dates.poClass, classReason: dates.classReason, dates });
   }
