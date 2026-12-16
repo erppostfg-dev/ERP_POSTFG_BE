@@ -46,12 +46,12 @@ const inWindow = (w: OpwSkuWindow, ld: string | null, today: string) => {
   return w === W.WEEK ? ld <= weekEnd : ld > weekEnd && ld <= addDays(today, 2 * OPW_SKU_SHORT.WEEK_DAYS - 1);
 };
 
-const latestRun = async () => (await AppDataSource.query<Raw[]>(
+export const latestRun = async () => (await AppDataSource.query<Raw[]>(
   `SELECT id, load_id, DATE_FORMAT(run_day, '%Y-%m-%d') run_day, DATE_FORMAT(data_day, '%Y-%m-%d') data_day FROM ${TABLES.OPW_ENGINE_RUNS} WHERE status = ? ORDER BY id DESC LIMIT 1`,
   [OPW_ENGINE.STATUS.DONE]))[0];
 
 /** Every PO of the run that still needs the warehouse (not done / not a mother warehouse), in the engine's order. */
-const enginePos = async (runId: number, only?: { warehouse: string; sku: string }): Promise<EnginePo[]> => {
+export const enginePos = async (runId: number, only?: { warehouse: string; sku: string }): Promise<EnginePo[]> => {
   const rows = await AppDataSource.query<Raw[]>(
     `SELECT e.id, e.po_uid, e.po_number, e.facility_code, e.tag, p.channel, JSON_UNQUOTE(JSON_EXTRACT(e.detail, '$.lastDispatch')) ld, JSON_EXTRACT(e.detail, '$.lines') ln
        FROM ${TABLES.OPW_ENGINE_POS} e LEFT JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = e.po_uid

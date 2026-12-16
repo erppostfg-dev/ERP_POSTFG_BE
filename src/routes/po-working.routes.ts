@@ -1,3 +1,4 @@
+import { listTransfers } from '../modules/po-working/opw-transfers';
 import { NextFunction, Request, Response, Router } from 'express';
 import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, PAGE } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
@@ -96,6 +97,7 @@ router.get(OPW_ROUTES.ENGINE_PO, ...viewer, answer((req) => enginePo(req.params.
 router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
+router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(() => listTransfers()));
 // step 7: final actions (a decision record only: never Uniware / PO tables)
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));

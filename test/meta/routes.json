@@ -179,6 +179,7 @@
   "GET /po-working/sku-short/pos",
   "GET /po-working/stock",
   "GET /po-working/stock/status",
+  "GET /po-working/transfers",
   "GET /price-differences",
   "GET /price-differences/draft",
   "GET /price-differences/lines",

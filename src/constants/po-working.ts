@@ -192,6 +192,8 @@ export const OPW_ROUTES = {
   ENGINE_PO: '/engine/pos/:uid',
   SKU_SHORT: '/sku-short',
   SKU_SHORT_POS: '/sku-short/pos',
+  /** Rollout item 8 (read only for now): every transfer the engine suggests, per lane x SKU. */
+  TRANSFERS: '/transfers',
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
   FINAL_PO: '/final-actions/pos/:uid',
@@ -411,6 +413,16 @@ export type OpwOption = (typeof OPW_ENGINE.OPTION)[keyof typeof OPW_ENGINE.OPTIO
  * numbers as the PO level). Windows by the PO's last dispatch day: this week = up to today + 6, next week = today + 7 to
  * + 13 (rolling, as the design). A row = an SKU whose shelf stock does not cover what the POs in the window still need.
  */
+/**
+ * Rollout item 8 (2026-12-16, read only): the Transfers tab. A row = from warehouse -> to warehouse x SKU, summed from
+ * the engine's newest run (each PO line's transfers). Raising it as a D2C internal transfer waits for the D2C owner.
+ */
+export const OPW_TRANSFERS = {
+  STATUS: { SUGGESTED: 'suggested' },
+  /** POs listed per row (the row still counts all). */
+  MAX_POS_PER_ROW: 200,
+} as const;
+
 export const OPW_SKU_SHORT = {
   WINDOW: { ALL: 'all', WEEK: 'week', NEXT: 'next' },
   WEEK_DAYS: 7,
