@@ -79,6 +79,8 @@ export const NOTICES = {
     /** The push service keeps an undelivered pop-up this long (the computer was off). */
     TTL_SECONDS: 24 * 3600,
     BATCH: 20,
+    /** One push service call, at most (a slow service never holds the others for long). */
+    TIMEOUT_MS: 10_000,
     BODY_MAX: 180,
     TITLE: (from: string, group: string | null, important: boolean) => `${important ? 'Important · ' : ''}${from}${group ? ` → ${group}` : ''}`,
     MENTIONED: '@ mentioned you ·',
