@@ -155,3 +155,51 @@ describe('reference tag and upload dates (helpers)', () => {
     expect(parseUploadDay('')).toBeNull();
   });
 });
+
+describe('upload: To a warehouse of its own channel (2026-12-15)', () => {
+  // KOL_WAREHOUSE is its own transfer channel, as in prod: its locations are not McaffeineB2C's
+  const withWarehouse = (more: Partial<D2cMasters> = {}) => {
+    const base = masters();
+    return masters({
+      // listed twice on purpose (the defaults already have it): counts once
+      settings: { ...base.settings, channels: [...base.settings.channels, 'KOL_WAREHOUSE'] },
+      facilities: [...base.facilities, { id: 4, code: 'KOL_WAREHOUSE', name: 'Kolkata WH', isActive: true, allowTransfer: true, aliases: [] }],
+      locations: [...base.locations, { id: '30', channel: 'KOL_WAREHOUSE', code: 'Kolkata_MH', facilityId: 4, prefix: 'KOL_WH', isActive: true, channelCategory: 'D2C' }],
+      routes: [...base.routes, { id: 4, senderId: 1, locationId: '30', isActive: true, uniwareChannelCode: 'U', customerCode: 'C', vendorCode: 'V' }],
+      ...more,
+    });
+  };
+
+  it('To = the warehouse code: the warehouse channel is used, no error', () => {
+    const m = withWarehouse();
+    expect(errorsOf([row({ location: 'KOL_WAREHOUSE' })], m)).toEqual([]);
+    expect(run([row({ location: 'KOL_WAREHOUSE' })], m).transfers[0]).toMatchObject({ channel: 'KOL_WAREHOUSE' });
+    // by the warehouse channel's location name too
+    expect(run([row({ location: 'Kolkata_MH' })], m).transfers[0]).toMatchObject({ channel: 'KOL_WAREHOUSE' });
+  });
+
+  it('a McaffeineB2C location still goes to McaffeineB2C', () => {
+    expect(run([row({ location: 'Kolkata3' })], withWarehouse()).transfers[0]).toMatchObject({ channel: 'McaffeineB2C' });
+  });
+
+  it('a To nowhere keeps the usual McaffeineB2C error', () => {
+    expect(errorsOf([row({ location: 'Nowhere' })], withWarehouse()).join(' ')).toContain('Nowhere is not a transfer location of McaffeineB2C');
+  });
+
+  it('a To in two other channels with no route to tell them apart: an error naming both', () => {
+    const m = withWarehouse();
+    m.settings = { ...m.settings, channels: [...m.settings.channels, 'KOL_2'] };
+    m.locations = [...m.locations, { id: '31', channel: 'KOL_2', code: 'Kolkata_MH', facilityId: 4, prefix: 'K2', isActive: true, channelCategory: 'D2C' }];
+    m.routes = m.routes.filter((r) => r.locationId !== '30');
+    expect(errorsOf([row({ location: 'Kolkata_MH' })], m).join(' ')).toContain('is a location of several channels (KOL_WAREHOUSE, KOL_2)');
+  });
+});
+
+describe('checks before the inward PO (2026-12-15)', () => {
+  it('a warehouse with no city warns at upload: the inward PO would be blocked', () => {
+    const base = masters();
+    const m = masters({ facilities: base.facilities.map((f) => ({ ...f, city: f.code === 'mCaff_Kolkata3' ? null : 'Kolkata' })) });
+    expect(warningsOf([row()], m)).toContain('Warehouse mCaff_Kolkata3 has no city (Masters > Warehouses): the inward PO is blocked until it is filled');
+    expect(errorsOf([row()], m)).toEqual([]);
+  });
+});
