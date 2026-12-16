@@ -18,8 +18,11 @@ import { currentMode as currentOpenSaleMode } from '../modules/d2c-transfers/ope
 import { runOpenSaleMail } from '../modules/d2c-transfers/open-sale/runner';
 import { autoReport } from '../modules/d2c-transfers/auto-report';
 import { invoiceDocsStatus, pdfJob, startPutPdfs } from '../modules/d2c-transfers/uniware-docs/attach.service';
-import { connectSession as connectUniwareSession, sessionInfo as uniwareSessionInfo } from '../modules/d2c-transfers/uniware-docs/session';
+import { connectSession as connectUniwareSession } from '../modules/d2c-transfers/uniware-docs/session';
+import { uniwareSessionView } from '../modules/d2c-transfers/uniware-docs/keep-alive';
+import { d2cAlerts } from '../modules/d2c-transfers/setup-check';
 import { startSync, syncStatus } from '../modules/d2c-transfers/sync.service';
+import { startVendorItemsRun } from '../modules/d2c-transfers/vendor-items';
 import { changeExpiry, checkId, createFromForm, editDraft } from '../modules/d2c-transfers/transfers.service';
 import { importUpload, previewUpload, templateCsv, UploadFile } from '../modules/d2c-transfers/upload.service';
 import { changesSince, lastLogId, onShipmentChange, ShipmentChange, startLive } from '../modules/po-overview/po-overview.live';
@@ -62,12 +65,18 @@ import { logError } from '../utils/classify-error';
  * Open Sale mail (2026-12-09, open-sale/; drafts written only on prod with D2C_OPEN_SALE_MAIL_LIVE=true):
  *   GET   /d2c-transfers/open-sale-mail      (viewer) the record (last mails: made, skipped, replaced, kept) + mode
  *   POST  /d2c-transfers/open-sale-mail/run  (editor) { dryRun? }: Check mail now
- *   GET   /d2c-transfers/uniware-session     (viewer) the saved Uniware web login: connected / stale / when / by whom (never the cookie)
+ *   GET   /d2c-transfers/uniware-session     (viewer) the saved Uniware web login: connected / stale / when / by whom, last ping,
+ *                                            recent logins, PDFs waiting for a Connect (never the cookie)
  *   POST  /d2c-transfers/uniware-session     (editor) { cookies }: Connect Uniware (checked by a mint, kept encrypted)
  *   GET   /d2c-transfers/invoice-docs        (viewer) invoice PDF attach: mode, last run, invoices backing off / given up
  *   POST  /d2c-transfers/invoice-pdfs        { invoiceIds } Put PDF now -> 202 job (GET /jobs/:jobId); 409 where not live
  *   GET   /d2c-transfers/auto-report?days=30 (viewer) inward POs with / without their invoice PDF (and why); same-city
- *                                            packages: inward PO made by the tool / by hand / missed (and why)
+ *                                            packages: inward PO made by the tool / by hand / missed / blocked by setup (and why)
+ *   GET   /d2c-transfers/alerts              (viewer) packages with two live inward POs in Uniware + the setup check (what to fix in Masters)
+ *                                            + the supplier lists step's record (vendorItems)
+ *   POST  /d2c-transfers/vendor-items/run    (editor) { vendor, facility, dryRun? } Fix now: products missing from that vendor's list at
+ *                                            that warehouse added (live only) + its refused inward POs retried -> 202 { state: started };
+ *                                            400 when no failed inward PO waits on that list, 409 INTRANSIT_BUSY while a run goes on
  * phase 7 (inward POs at the receiving facility, one per dispatched invoice; GRN read by the sync):
  *   GET   /d2c-transfers/invoices?tab=create_inward_po|inward_pos&<list filters>&page=&pageSize=   (viewer) invoice rows
  *   POST  /d2c-transfers/create-inward-po        { invoiceIds } -> 202 job (GET /jobs/:jobId reads it too); gate = the receiving facility
@@ -261,14 +270,22 @@ router.post(D2C_ROUTES.OPEN_SALE_MAIL_RUN, ...editor, send(async (req) => {
 }));
 
 // the saved Uniware web login for invoice PDFs (2026-12-09): info only (never the cookie); Connect = any D2C editor
-router.get(D2C_ROUTES.UNIWARE_SESSION, ...viewer, send(() => uniwareSessionInfo()));
-router.post(D2C_ROUTES.UNIWARE_SESSION, ...editor, send((req) => connectUniwareSession(req.body, { id: req.auth!.user.id, name: req.auth!.user.name || req.auth!.user.email })));
+router.get(D2C_ROUTES.UNIWARE_SESSION, ...viewer, send(() => uniwareSessionView()));
+router.post(D2C_ROUTES.UNIWARE_SESSION, ...editor, send(async (req) => {
+  await connectUniwareSession(req.body, { id: req.auth!.user.id, name: req.auth!.user.name || req.auth!.user.email });
+  return uniwareSessionView();
+}));
 // invoice PDF attach runs: last run + invoices backing off / given up
 router.get(D2C_ROUTES.INVOICE_DOCS, ...viewer, send(() => invoiceDocsStatus()));
 // Put PDF now (2026-12-11): chosen inward POs (any maker, any date) -> 202 job; only where the attach is live
 router.post(D2C_ROUTES.INVOICE_PDFS, ...editor, send((req) => startPutPdfs(req.body, actor(req)), 202));
 // what the automatic jobs did (2026-12-10): invoice PDFs on / missing, same-city inward POs made by the tool / by hand / missed
 router.get(D2C_ROUTES.AUTO_REPORT, ...viewer, send((req) => autoReport(req.query.days)));
+
+// two live inward POs for one package + the setup check (2026-12-14)
+router.get(D2C_ROUTES.ALERTS, ...viewer, send(() => d2cAlerts()));
+// Fix now (2026-12-15): products missing from a vendor's list at a warehouse added + its refused inward POs retried (background)
+router.post(D2C_ROUTES.VENDOR_ITEMS_RUN, ...editor, send((req) => startVendorItemsRun(req.body, actor(req)), 202));
 
 router.get(D2C_ROUTES.ONE_EVENTS, ...viewer, send((req) => transferEvents(checkId(req.params.id))));
 router.get(D2C_ROUTES.ONE, ...viewer, send((req) => getTransfer(checkId(req.params.id))));

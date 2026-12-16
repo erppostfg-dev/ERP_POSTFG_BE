@@ -16,13 +16,17 @@ const P = D2C_INVOICE_DOCS.PATH;
 
 /** The saved login is missing or Uniware no longer takes it: someone must press Connect Uniware. */
 export class UniwareSessionStale extends Error {
-  constructor(message = 'the saved Uniware login expired: press Connect Uniware on D2C Transfers') {
+  /** obtainedAt of the saved login that was used (2026-12-14): only that login is marked stale, never a newer Connect. */
+  obtainedAt?: string | null;
+
+  constructor(message = 'the saved Uniware login expired: press Connect Uniware on D2C Transfers', obtainedAt?: string | null) {
     super(message);
     this.name = 'UniwareSessionStale';
+    this.obtainedAt = obtainedAt;
   }
 }
 
-/** Uniware answered 429. */
+/** Uniware answered 429 (or, at the document login, 5xx: busy, not a dead login). */
 export class UniwareDocsThrottled extends Error {}
 
 export interface DocCapability { identifier: string; token: string; checksum: string; docsHost: string }
@@ -35,6 +39,13 @@ export const tenantHost = (): string => new URL(tenantUrl()).host;
 const timeout = () => AbortSignal.timeout(D2C_INVOICE_DOCS.TIMEOUT_MS);
 const throttled = (status: number, step: string) => {
   if (status === 429) throw new UniwareDocsThrottled(`Uniware answered 429 at ${step}`);
+};
+
+/** What the HTTP status of a mint says before its body (pure, tested): 429 / 5xx busy, a redirect = the sign-in page. */
+export const mintStatusOf = (status: number): 'busy' | 'stale' | null => {
+  if (status === 429 || status >= 500) return 'busy';
+  if (status >= 300 && status < 400) return 'stale';
+  return null;
 };
 
 interface MintAnswer { successful?: boolean; token?: string; checksum?: string; url?: string; identifier?: string; errors?: { message?: string }[] }
@@ -65,9 +76,10 @@ export const mintWithCookie = async (cookie: string, identifier: string): Promis
     signal: timeout(),
     redirect: 'manual',
   });
-  throttled(res.status, 'document login');
+  const k = mintStatusOf(res.status);
+  if (k === 'busy') throw new UniwareDocsThrottled(`Uniware answered ${res.status} at document login`);
   // a redirect = sent to the sign-in page
-  if (res.status >= 300 && res.status < 400) throw new UniwareSessionStale();
+  if (k === 'stale') throw new UniwareSessionStale();
   return capabilityOf(res.status, await res.text(), identifier);
 };
 

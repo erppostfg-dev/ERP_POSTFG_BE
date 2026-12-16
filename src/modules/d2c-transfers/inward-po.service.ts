@@ -174,7 +174,7 @@ export const inwardReserveBlock = (f: InwardReserveFacts): string | null => {
   }
   if (!f.reference) return 'its transfer has no reference ID';
   if (!f.receiving) return 'no receiving facility for the transfer location: fill it in Masters';
-  if (!f.route || !f.route.vendorCode) return `vendor code missing on route ${f.sender ?? '-'} -> ${f.receiving}: fill it in Masters`;
+  if (!f.route || !f.route.vendorCode?.trim()) return `vendor code missing on route ${f.sender ?? '-'} -> ${f.receiving}: fill it in Masters`;
   if (!inwardItemsOf(i.skuQty).length) return 'nothing was dispatched on this invoice';
   const hold = repickHold(f.others);
   if (hold) return hold;
@@ -422,7 +422,9 @@ const handPosForCreate = async (invoiceId: string, lookup: HandPoLookup): Promis
   return lookup.fresh(receiving, matched);
 };
 
-const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }, hand: HandPo[] | null): Promise<Reserved | Linked> => {
+const reserve = async (
+  invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }, hand: HandPo[] | null, note?: string,
+): Promise<Reserved | Linked> => {
   const uid = await uidOfInvoice(invoiceId);
   return AppDataSource.transaction(async (m) => {
     const po = await lockTransfer(m, uid);
@@ -437,7 +439,9 @@ const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: 
     // an inward PO made by hand in Uniware: linked instead of a second one, or held (before the other blocks: a
     // cancelled sale order's hand-made PO is linked too)
     const fresh = all.find((x) => String(x.id) === String(invoiceId)) ?? inv;
-    if (hand && receiving && !inv.inwardPoCode && isWaitingPackage(fresh)) {
+    // also for a FAILED request (it holds our refused code; nothing exists in Uniware): a retry / Create again must not
+    // make a second PO next to one made by hand meanwhile (2026-12-15)
+    if (hand && receiving && (!inv.inwardPoCode || fresh.inwardPoState === R.FAILED) && isWaitingPackage(fresh)) {
       const d = (await handDecisionsOf(m, po, all, hand)).get(String(invoiceId));
       if (d?.kind === 'link') {
         await writeHandLink(m, po, all, fresh, d, receiving, by);
@@ -473,7 +477,7 @@ const reserve = async (invoiceId: string, by: Actor | null, dates: { receiveBy: 
     await m.getRepository(MasterPurchaseOrder).update({ uid }, { updatedAt: nowSeconds() });
     await writeLogs(m, [{
       uid, action: SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED, source: by ? SHIPMENT_LOG_SOURCE.TOOL_API : SHIPMENT_LOG_SOURCE.SYSTEM, field: 'inwardPoCode', oldValue: inv.inwardPoCode, newValue: code,
-      remark: receivingRemark(input.facility, `${no} | ${by ? '' : `${D2C_INWARD_PO.AUTO_REMARK} | `}${trim({ facility: input.facility, request: input })}`).slice(0, 4000),
+      remark: receivingRemark(input.facility, `${no} | ${note ? `${note} | ` : by ? '' : `${D2C_INWARD_PO.AUTO_REMARK} | `}${trim({ facility: input.facility, request: input })}`).slice(0, 4000),
     }], randomUUID(), by?.id ?? null);
     return { input, uid, transferCode: po.transferCode as string, invoiceNo: no };
   });
@@ -575,16 +579,18 @@ export const reconcileInwardPo = async (
 
 /**
  * One invoice: (inward PO made by hand in Uniware? -> linked / held) reserve -> call -> confirm (-> reconcile). Never
- * throws: the result says what happened. `lookup` = shared by a job / run (lists each facility's POs once).
+ * throws: the result says what happened. `lookup` = shared by a job / run (lists each facility's POs once). `o.remark`
+ * = the note on the request log row instead of the automatic one (the supplier lists step's retry, 2026-12-15).
  */
 export const createInwardFor = async (
   invoiceId: string, by: Actor | null, dates: { receiveBy: string; expiry: string }, api?: UniwarePoster, lookup?: HandPoLookup,
+  o: { remark?: string } = {},
 ): Promise<InwardResult> => {
   let r: Reserved;
   try {
     const hand = await handPosForCreate(invoiceId, lookup ?? new HandPoLookup(api ?? uniwareClient()));
     if (hand && 'skip' in hand) throw appError(ERROR_CODES.D2C_NOT_EDITABLE, `invoice ${invoiceId}`, hand.skip);
-    const got = await reserve(invoiceId, by, dates, hand ? hand.pos : null);
+    const got = await reserve(invoiceId, by, dates, hand ? hand.pos : null, o.remark);
     if ('linked' in got) {
       void flushChanges();
       return { invoiceId, uid: got.uid, transferCode: got.transferCode, invoiceNo: got.invoiceNo, outcome: 'linked', inwardPoCode: got.code, error: null };

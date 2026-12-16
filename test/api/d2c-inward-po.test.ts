@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { autoInwardCandidates } from '../../src/modules/d2c-transfers/auto-inward';
 import { addDays, todayIst } from '../../src/modules/d2c-transfers/reference';
 import { setUniwareClient } from '../../src/modules/d2c-transfers/uniware-transfers';
 import type { UniwareApi } from '../../src/modules/intransit/sources/uniware';
@@ -100,6 +101,19 @@ describe('invoice list', () => {
     const row = (await api().get(`${P}/invoices?tab=create_inward_po`).set('Cookie', admin.cookie).expect(200)).body.data[0];
     expect(row).toMatchObject({ vendorMissing: true, canCreate: false });
     expect(row.createBlockedBecause).toContain('vendor code missing on route');
+  });
+});
+
+describe('automatic inward PO: blocked by setup (2026-12-14)', () => {
+  it('a same-city package is a candidate until its route has no vendor code; then nothing is tried', async () => {
+    const { invoiceId } = await dispatched();
+    await rows("UPDATE master_facilities SET pickup_location = 'Mumbai' WHERE code = 'TEST_RECV'");
+    const pick = () => autoInwardCandidates({ since: null, scope: { sql: '', args: [] }, limit: 10 });
+    expect((await pick()).map((c) => c.id)).toEqual([invoiceId]);
+    await rows('UPDATE d2c_transfer_routes SET vendor_code = NULL WHERE id = ?', [routeId]);
+    expect(await pick()).toEqual([]);
+    await rows("UPDATE d2c_transfer_routes SET vendor_code = '  ' WHERE id = ?", [routeId]);
+    expect(await pick()).toEqual([]);
   });
 });
 

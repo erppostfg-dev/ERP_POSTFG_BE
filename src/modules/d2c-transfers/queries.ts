@@ -15,6 +15,7 @@ import { HandDecision, handPoDecisions, HandPo, HandTransfer, matchingPos, readH
 import { cancelBlock, gateError, gateOf, uniwareWritesAllowed } from './so.service';
 import { editToken, groupOfRemark, safeCell, sourceTag } from './stage';
 import { mrpOf } from './validate';
+import { routeVendorSql } from './setup-check';
 
 /*
  * Reads of D2C internal transfers (plan 1.3 / 8): the list per sub-tab with search + filters (sorted by priority, PO
@@ -551,9 +552,6 @@ const INVOICE_FROM = `FROM ${I} i JOIN ${P} p ON p.uid = i.po_uid
   LEFT JOIN ${TABLES.MASTER_FACILITIES} sf ON sf.id = p.facilityId
   LEFT JOIN ${TABLES.D2C_TRANSFER_ROUTES} tr ON tr.id = p.transferRouteId`;
 
-/** The route's vendor: the chosen route, else the only active route of the sender + location. */
-const ROUTE_VENDOR = `COALESCE(tr.vendor_code, (SELECT CASE WHEN COUNT(*) = 1 THEN MAX(r2.vendor_code) END FROM ${TABLES.D2C_TRANSFER_ROUTES} r2
-  WHERE r2.dispatch_facility_id = p.facilityId AND r2.location_id = p.locationId AND r2.is_active = 1))`;
 
 export interface D2cInvoiceItem {
   id: string; uid: string; transferCode: string; reference: string | null; soCode: string | null; stage: string | null; priority: string | null;
@@ -591,7 +589,7 @@ export const listInvoices = async (f: D2cFilters, p: Paging): Promise<{ items: D
   const [[{ total }], rows, settings] = await Promise.all([
     AppDataSource.query<{ total: string | number }[]>(`SELECT COUNT(*) total ${from} WHERE ${sql}`, w.params),
     AppDataSource.query<Record<string, unknown>[]>(
-      `SELECT i.*, p.uid, p.transferCode, p.poNumber, p.orderNo1, p.transferStage, p.transferPriority, p.facility, p.soState, p.uniwareStatus so_uniware_status, p.statusWarehouse pepims_wh, rf.code rcode, rf.pickup_location rcity, sf.pickup_location scity, ${ROUTE_VENDOR} vendor,
+      `SELECT i.*, p.uid, p.transferCode, p.poNumber, p.orderNo1, p.transferStage, p.transferPriority, p.facility, p.soState, p.uniwareStatus so_uniware_status, p.statusWarehouse pepims_wh, rf.code rcode, rf.pickup_location rcity, sf.pickup_location scity, ${routeVendorSql} vendor,
               (SELECT CONCAT(o.shipping_package_code, ' ', COALESCE(o.inward_po_code, '-')) FROM ${I} o WHERE o.po_uid = i.po_uid AND o.id <> i.id
                   AND o.package_status = '${D2C_PACKAGE_STATUS.CANCELLED}' AND o.inward_po_state IN ('${R.CREATED}', '${R.REQUESTED}', '${R.UNKNOWN}') LIMIT 1) held,
               EXISTS (SELECT 1 FROM ${LOGS} al WHERE al.shipment_uid = i.po_uid AND al.action = '${SHIPMENT_LOG_ACTION.INWARD_PO_REQUESTED}' AND al.new_value = i.inward_po_code

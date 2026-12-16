@@ -4,11 +4,12 @@ import { D2C_INWARD_PO, D2C_PACKAGE_STATUS, D2C_REQUEST_STATE, D2C_STAGE, D2C_SY
 import { LOG_SOURCE } from '../../constants/logging';
 import { log } from '../../utils/logger';
 import { sleep } from '../intransit/sources/http';
-import { currentLiveMode, LiveMode } from './auto-mode';
+import { currentLiveMode, facilityAllowed, LiveMode } from './auto-mode';
 import { HandPoLookup } from './hand-po';
 import { createInwardFor } from './inward-po.service';
 import { addDays, todayIst } from './reference';
 import { D2cSettings } from './settings';
+import { routeVendorSql } from './setup-check';
 import { UniwarePoster } from './uniware-transfers';
 
 /*
@@ -21,6 +22,9 @@ import { UniwarePoster } from './uniware-transfers';
  * first seen after SINCE of transfers whose SO was requested after SINCE. Anything else: a dry run, counted only.
  * Not automatic: a failed request (Ops press Create, same code), a transfer whose earlier package was cancelled with an
  * inward PO (re-pick: cancel that PO in Uniware first).
+ * Blocked by setup (2026-12-14): a package whose route has no vendor code is not a candidate (no Uniware call, no note
+ * each run; the automation report shows it as blocked); it comes back by itself at the first sync after the vendor code
+ * is filled in Masters > Transfer routes.
  */
 
 const R = D2C_REQUEST_STATE;
@@ -42,9 +46,8 @@ export interface AutoInwardCounts {
   notes: string[];
 }
 
-/** Is this receiving facility allowed ('*' = all)? */
-export const facilityAllowed = (code: string | null, allowed: string[]): boolean =>
-  !!code && (allowed.includes('*') || allowed.some((a) => a.toLowerCase() === code.toLowerCase()));
+/** Is this receiving facility allowed ('*' = all)? Kept in auto-mode.ts since 2026-12-15 (the supplier lists step uses it too). */
+export { facilityAllowed };
 
 /** The mode of the automatic step: the shared guard, then the Uniware write switches, SINCE and the allow-list. */
 export const autoInwardModeOf = (
@@ -70,8 +73,8 @@ const cityEq = `(LOWER(TRIM(COALESCE(sf.pickup_location, ''))) <> '' AND LOWER(T
 export interface AutoCandidate { id: string; receiving: string | null }
 
 /**
- * Invoices for an automatic inward PO: no inward PO yet, picklist made (not returned), same city, SO created and not
- * CANCELLED in Uniware, transfer not cancelled /
+ * Invoices for an automatic inward PO: no inward PO yet, picklist made (not returned), same city, route vendor code set,
+ * SO created and not CANCELLED in Uniware, transfer not cancelled /
  * closed, no earlier cancelled package holding an inward PO; first seen after `since` (when given). Oldest first.
  */
 export const autoInwardCandidates = async (o: { since: string | null; ids?: string[]; scope: { sql: string; args: unknown[] }; limit: number }): Promise<AutoCandidate[]> => {
@@ -85,7 +88,7 @@ export const autoInwardCandidates = async (o: { since: string | null; ids?: stri
        LEFT JOIN ${TABLES.MASTER_FACILITIES} sf ON sf.id = p.facilityId
       WHERE p.transferCode IS NOT NULL AND p.soState = ? AND p.transferStage NOT IN (?, ?)
         AND UPPER(TRIM(COALESCE(p.uniwareStatus, ''))) <> ?
-        AND i.inward_po_state IS NULL AND i.package_status IN (?) AND ${cityEq}
+        AND i.inward_po_state IS NULL AND i.package_status IN (?) AND ${cityEq} AND ${routeVendorSql} IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM ${TABLES.PO_INVOICES} o WHERE o.po_uid = i.po_uid AND o.id <> i.id AND o.package_status = ? AND o.inward_po_state IN (?, ?, ?))
         ${since ? 'AND i.created_at >= ? AND p.soRequestedAt >= ?' : ''}${ids ? ' AND p.uid IN (?)' : ''}${o.scope.sql}
       ORDER BY i.id LIMIT ?`,
