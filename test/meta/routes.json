@@ -158,6 +158,7 @@
   "GET /po-review/issues",
   "GET /po-review/issues/pos",
   "GET /po-review/live-state",
+  "GET /po-review/so-settings",
   "GET /po-review/uniware-outside",
   "GET /po-review/uniware-outside/:id/live",
   "GET /po-verify",
@@ -339,5 +340,6 @@
   "PUT /bulk-orders/settings/orgs/:orgId",
   "PUT /notices/settings",
   "PUT /po-overview/uniware-sync/settings",
+  "PUT /po-review/so-settings",
   "PUT /po-working/settings"
 ]
