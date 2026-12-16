@@ -99,6 +99,8 @@ export const TABLES = {
   NOTICES: 'notices',
   NOTICE_SEEN: 'notice_seen',
   NOTICE_READS: 'notice_reads',
+  // Web Push (2026-12-16, constants/notices.ts NOTICES.PUSH): one row per browser that turned on pop-ups with POST FG closed.
+  PUSH_SUBSCRIPTIONS: 'push_subscriptions',
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts): Marketing / Institutional orders, their lines, saved
   // delivery locations and the PO number counter (MKT-2026-0001 / INST-2026-0001).
   BULK_ORDERS: 'bulk_orders',
