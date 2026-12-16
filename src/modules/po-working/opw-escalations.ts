@@ -1,7 +1,7 @@
 import { AppDataSource } from '../../config/data-source';
 import { ERROR_CODES, errorMessage, OPW_CLASS, OPW_ENGINE, TABLES } from '../../constants';
 import { appError } from '../../utils/AppError';
-import { latestDoneRun, requestEngineRun } from './opw-engine.service';
+import { latestDoneRun, requestEngineRunSoon } from './opw-engine.service';
 import { currentEscalations } from './opw-final-read';
 import type { OpwActor } from './opw-masters.service';
 
@@ -47,6 +47,6 @@ export const escalatePo = async (body: unknown, by: OpwActor) => {
     await m.query(`INSERT INTO ${TABLES.OPW_PO_ESCALATIONS} (po_uid, po_number, escalated, note, is_current, user_id) VALUES (?, ?, ?, ?, 1, ?)`,
       [uid, poNumber.slice(0, 255), escalated ? 1 : 0, note, by.id]);
   });
-  requestEngineRun(OPW_ENGINE.TRIGGER.ESCALATION);
+  requestEngineRunSoon(OPW_ENGINE.TRIGGER.ESCALATION);
   return { uid, poNumber, escalated, changed: true };
 };

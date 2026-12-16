@@ -286,6 +286,17 @@ export const requestEngineRun = (trigger: string = OPW_ENGINE.TRIGGER.VIRTUAL_ST
     .finally(() => { if (again && !running) { again = false; requestEngineRun(trigger); } });
 };
 
+/**
+ * Tester 2026-12-16: a planner's quick edits (dates, escalations) wait OPW_ENGINE.EDIT_SETTLE_MS after the LAST one, then
+ * ONE run takes them all (was: a run per edit, each 4-12 s on the shared dev DB, slowing the next save).
+ */
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
+export const requestEngineRunSoon = (trigger: string): void => {
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => { settleTimer = null; requestEngineRun(trigger); }, OPW_ENGINE.EDIT_SETTLE_MS);
+  settleTimer.unref?.();
+};
+
 /** After a new stock load: run the engine (a failure is logged; the screen keeps the last good run). */
 export const runEngineAfterStock = (): void => {
   runEngineNow({ trigger: OPW_ENGINE.TRIGGER.AFTER_STOCK })

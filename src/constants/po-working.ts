@@ -395,6 +395,8 @@ export const OPW_ENGINE = {
   /** Runs (and their PO rows) older than this are removed at the next run (user 2026-12-07: kept 30 days). */
   KEEP_DAYS: 30,
   STATUS: { RUNNING: 'running', DONE: 'done', FAILED: 'failed' },
+  /** Tester 2026-12-16: quick edits (dates, escalations) wait this long after the last one, then one run takes them all. */
+  EDIT_SETTLE_MS: 3000,
   TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings', FINAL_ACTION: 'final_action', ESCALATION: 'escalation', DATE_EDIT: 'date_edit' },
   /** Step 6: a save to these masters runs the engine again (the rules it plans with); SKU remarks do not change the plan. */
   RERUN_MASTERS: ['channel-rules', 'warehouses', 'rate-cities', 'lanes', 'pincodes', 'cities', 'virtual-stock'] as readonly string[],

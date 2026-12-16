@@ -79,7 +79,8 @@ const setDate = (who: TestLogin, body: Record<string, unknown>) => api().post(`$
 const fieldsOf = (res: { body: { error: { details: { field: string }[] } } }) => res.body.error.details.map((d) => d.field).sort();
 /** Waits until at least `min` engine runs exist and none is running (the run starts in the background after a save). */
 const settle = async (min = 0) => {
-  for (let i = 0; i < 50; i++) {
+  // edits start their run OPW_ENGINE.EDIT_SETTLE_MS (3 s) after the last one: wait up to 15 s
+  for (let i = 0; i < 150; i++) {
     const all = await rows('SELECT status FROM opw_engine_runs');
     if (all.length >= min && all.every((r) => r.status !== 'running')) return;
     await new Promise((res) => setTimeout(res, 100));

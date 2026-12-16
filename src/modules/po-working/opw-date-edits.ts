@@ -3,7 +3,7 @@ import { ERROR_CODES, errorMessage, OPW_DATES, OPW_ENGINE, TABLES } from '../../
 import { appError } from '../../utils/AppError';
 import { istToday } from '../intransit/input-store';
 import { planDates } from './opw-dates';
-import { requestEngineRun } from './opw-engine.service';
+import { requestEngineRunSoon } from './opw-engine.service';
 import { currentDateEdits, currentEscalations, editInForce } from './opw-final-read';
 import type { OpwActor } from './opw-masters.service';
 import { listOpenPos } from './opw-open-pos';
@@ -59,7 +59,7 @@ export const saveDateEdit = async (body: unknown, by: OpwActor) => {
     await m.query(`INSERT INTO ${TABLES.OPW_PO_DATE_EDITS} (po_uid, po_number, field, date, deadline_at_edit, is_current, user_id) VALUES (?, ?, ?, ?, ?, 1, ?)`,
       [uid, po.poNumber.slice(0, 255), field, date, po.deadline, by.id]);
   });
-  requestEngineRun(OPW_ENGINE.TRIGGER.DATE_EDIT);
+  requestEngineRunSoon(OPW_ENGINE.TRIGGER.DATE_EDIT);
   return { uid, poNumber: po.poNumber, field, date, changed: true, plan: await plan() };
 };
 

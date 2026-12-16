@@ -100,7 +100,8 @@ const rule = (fields: Record<string, unknown>) =>
 const openPos = async () => (await api().get(`${V}/open-pos`).set('Cookie', viewer.cookie).expect(200)).body.data.rows as Row[];
 const fieldsOf = (res: { body: { error: { details: { field: string }[] } } }) => res.body.error.details.map((d) => d.field).sort();
 const settle = async (n: number) => {
-  for (let i = 0; i < 50; i++) {
+  // edits start their run OPW_ENGINE.EDIT_SETTLE_MS (3 s) after the last one: wait up to 15 s
+  for (let i = 0; i < 150; i++) {
     const all = await rows('SELECT status FROM opw_engine_runs');
     if (all.length >= n && all.every((r) => r.status !== 'running')) return;
     await new Promise((res) => setTimeout(res, 100));

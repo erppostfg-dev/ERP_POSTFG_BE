@@ -93,7 +93,7 @@ const hasStockTables = async (): Promise<boolean> => {
 };
 
 /** Open sale order lines of the current stock load per PO number x facility (empty = no load yet / step 2 tables missing). */
-const soLinesByPo = async (): Promise<{ dataDay: string | null; loadId: number | null; map: Map<string, NonNullable<OpenPoRow['uniware']>> }> => {
+const soLinesByPo = async (poNumbers?: string[]): Promise<{ dataDay: string | null; loadId: number | null; map: Map<string, NonNullable<OpenPoRow['uniware']>> }> => {
   const map = new Map<string, NonNullable<OpenPoRow['uniware']>>();
   if (!(await hasStockTables())) return { dataDay: null, loadId: null, map };
   const [load] = await AppDataSource.query<{ id: number; data_day: unknown }[]>(
@@ -102,7 +102,8 @@ const soLinesByPo = async (): Promise<{ dataDay: string | null; loadId: number |
   const rows = await AppDataSource.query<Raw[]>(
     `SELECT po_number, facility_code, COUNT(*) n, SUM(total_qty) total, SUM(allocated_qty) allocated, SUM(unallocated_qty) unallocated,
             SUM(in_process_qty) in_process, SUM(complete_qty) complete, SUM(cancelled_qty) cancelled
-       FROM ${TABLES.OPW_SO_LINES} WHERE load_id = ? GROUP BY po_number, facility_code`, [load.id]);
+       FROM ${TABLES.OPW_SO_LINES} WHERE load_id = ?${poNumbers ? ` AND po_number IN (${placeholders(poNumbers.length)})` : ''}
+      GROUP BY po_number, facility_code`, [load.id, ...(poNumbers ?? [])]);
   for (const r of rows) {
     map.set(`${txt(r.po_number)}\u0001${txt(r.facility_code)}`, {
       lines: num(r.n), total: num(r.total), allocated: num(r.allocated), unallocated: num(r.unallocated),
@@ -212,7 +213,8 @@ export const listOpenPos = async (onlyUids?: number[]) => {
   const pinMap = new Map(pins.map((r) => [txt(r.pincode), txt(r.rate_city)]));
   const cityMap = new Map(cities.map((r) => [txt(r.city).trim().toLowerCase(), txt(r.rate_city)]));
   const laneMap = new Map(lanes.map((r) => [`${num(r.facility_id)}\u0001${txt(r.rate_city).toLowerCase()}`, r]));
-  const so = await soLinesByPo();
+  // a few POs (a date save, a drawer): only their sale order lines (index load_id + po_number), not the whole load
+  const so = await soLinesByPo(onlyUids?.length ? (pos.length ? pos.map((p) => txt(p.poNumber)) : ['']) : undefined);
 
   const rows: OpenPoRow[] = pos.map((p) => {
     const poDate = day(p.poDate);
