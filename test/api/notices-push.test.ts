@@ -23,7 +23,9 @@ vi.mock('web-push', async (orig) => {
       ...real,
       sendNotification: vi.fn(async (sub: { endpoint: string }, body: string, opts: { urgency: string }) => {
         if (sub.endpoint.includes('gone')) throw Object.assign(new Error('Received unexpected response code'), { statusCode: 410 });
-        if (sub.endpoint.includes('flaky')) throw Object.assign(new Error('Received unexpected response code'), { statusCode: 500 });
+        if (sub.endpoint.includes('refused')) throw Object.assign(new Error('Received unexpected response code'), { statusCode: 403 });
+        if (sub.endpoint.includes('down')) throw Object.assign(new Error('Received unexpected response code'), { statusCode: 503 });
+        if (sub.endpoint.includes('net')) throw new Error('socket hang up');
         push.sent.push({ endpoint: sub.endpoint, payload: JSON.parse(body) as Record<string, unknown>, urgency: opts.urgency });
         return { statusCode: 201 };
       }),
@@ -149,9 +151,9 @@ describe('web push: sending', () => {
     expect(sentTo()).toEqual(['a', 'b', 'ops']);
   });
 
-  it('gone browser (410) = removed; failure = counted; another server\'s rows and inactive people are never used', async () => {
+  it('gone browser (410) = removed; refused (403) = counted; another server\'s rows and inactive people are never used', async () => {
     await on(b, 'gone').expect(201);
-    await on(b, 'flaky').expect(201);
+    await on(b, 'refused').expect(201);
     await on(b, 'ok').expect(201);
     await insert('push_subscriptions', { user_id: b.userId, app_key: 'otherserverkey00', endpoint_hash: 'h'.repeat(64), endpoint: 'https://push.example.test/other', p256dh: 'p', auth: 'a' });
     const off = await loginAs('viewer', { status: 'inactive' });
@@ -160,8 +162,8 @@ describe('web push: sending', () => {
     await pushesSettled();
     expect(sentTo()).toEqual(['ok']);
     const left = await rows<{ endpoint: string; fail_count: number; last_error: string | null }>('SELECT endpoint, fail_count, last_error FROM push_subscriptions ORDER BY id');
-    expect(left.map((r) => r.endpoint.split('/').pop())).toEqual(['flaky', 'ok', 'other', 'inactive']);
-    expect(left[0]).toMatchObject({ fail_count: 1, last_error: expect.stringContaining('500') });
+    expect(left.map((r) => r.endpoint.split('/').pop())).toEqual(['refused', 'ok', 'other', 'inactive']);
+    expect(left[0]).toMatchObject({ fail_count: 1, last_error: expect.stringContaining('403') });
   });
 
   it('the app\'s own notices push too; Test sends to my browsers only', async () => {
@@ -175,5 +177,50 @@ describe('web push: sending', () => {
     push.sent = [];
     expect((await api().post(`${P}/test`).set('Cookie', b.cookie).expect(200)).body.data).toEqual({ sent: 1 });
     expect(sentTo()).toEqual(['b']);
+  });
+});
+
+describe('web push: a problem stays in Web Push (user 2026-12-16: "only that part fails")', () => {
+  it('push service down / network error: the browser is kept, nothing counted, the notice is sent', async () => {
+    await on(b, 'down').expect(201);
+    await on(b, 'net').expect(201);
+    await on(b, 'ok').expect(201);
+    for (let i = 0; i < 6; i += 1) await notice(a, { to: b.userId, text: `n${i}` }).expect(201);
+    await pushesSettled();
+    const left = await rows<{ endpoint: string; fail_count: number }>('SELECT endpoint, fail_count FROM push_subscriptions ORDER BY id');
+    expect(left.map((r) => [r.endpoint.split('/').pop(), r.fail_count])).toEqual([['down', 0], ['net', 0], ['ok', 0]]);
+    expect(push.sent).toHaveLength(6);
+    expect(await count('notices')).toBe(6);
+  });
+
+  it('refused 5 times in a row = that browser removed (only it)', async () => {
+    await on(b, 'refused').expect(201);
+    await on(b, 'ok').expect(201);
+    for (let i = 0; i < 5; i += 1) await notice(a, { to: b.userId, text: `n${i}` }).expect(201);
+    await pushesSettled();
+    expect((await rows<{ endpoint: string }>('SELECT endpoint FROM push_subscriptions')).map((r) => r.endpoint.split('/').pop())).toEqual(['ok']);
+  });
+
+  it('wrong VAPID keys: Web Push OFF (nobody\'s browser removed), notices still sent', async () => {
+    await on(b, 'ok').expect(201);
+    process.env.VAPID_PUBLIC_KEY = 'not-a-key';
+    expect((await api().get(P).set('Cookie', b.cookie).expect(200)).body.data.enabled).toBe(false);
+    for (let i = 0; i < 6; i += 1) await notice(a, { to: b.userId, text: `n${i}` }).expect(201);
+    await pushesSettled();
+    expect(push.sent).toHaveLength(0);
+    expect(await count('push_subscriptions')).toBe(1);
+    expect(await count('notices')).toBe(6);
+  });
+
+  it('the push table missing (deploy before its migration) does not stop a notice', async () => {
+    await on(b, 'ok').expect(201);
+    await rows('RENAME TABLE push_subscriptions TO push_subscriptions_away');
+    try {
+      await notice(a, { to: b.userId, text: 'still sent' }).expect(201);
+      await pushesSettled();
+      expect(await count('notices')).toBe(1);
+    } finally {
+      await rows('RENAME TABLE push_subscriptions_away TO push_subscriptions');
+    }
   });
 });

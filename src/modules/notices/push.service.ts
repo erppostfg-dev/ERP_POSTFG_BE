@@ -22,6 +22,9 @@ const PUSH = NOTICES.PUSH;
 
 interface Keys { publicKey: string; privateKey: string; subject: string; appKey: string }
 
+/** The keys last checked (same text = same answer, no re-check per notice). */
+let checked: { text: string; keys: Keys | null } | null = null;
+
 const keys = (): Keys | null => {
   const publicKey = (process.env.VAPID_PUBLIC_KEY ?? '').trim();
   const privateKey = (process.env.VAPID_PRIVATE_KEY ?? '').trim();
@@ -29,8 +32,29 @@ const keys = (): Keys | null => {
   // the push services ask for a contact: mailto: or an https address (the app's own when VAPID_SUBJECT is not set)
   const own = (process.env.FRONTEND_ORIGIN ?? '').trim();
   const subject = (process.env.VAPID_SUBJECT ?? '').trim() || (own.startsWith('https://') ? own : 'mailto:postfg@localhost');
-  return { publicKey, privateKey, subject, appKey: crypto.createHash('sha256').update(publicKey).digest('hex').slice(0, PUSH.APP_KEY_LENGTH) };
+  const text = `${publicKey}|${privateKey}|${subject}`;
+  if (checked?.text === text) return checked.keys;
+  // wrong keys in SSM must not count as every browser failing (that would remove them all): checked once, off if wrong
+  let k: Keys | null = null;
+  try {
+    webpush.setVapidDetails(subject, publicKey, privateKey);
+    k = { publicKey, privateKey, subject, appKey: crypto.createHash('sha256').update(publicKey).digest('hex').slice(0, PUSH.APP_KEY_LENGTH) };
+  } catch (err) {
+    log.error(LOG_SOURCE.APP, `${LOG} VAPID keys refused, Web Push is OFF until they are fixed in the settings (npx web-push generate-vapid-keys): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  checked = { text, keys: k };
+  return k;
 };
+
+/** A DB write of the push bookkeeping: its failure is logged, never thrown (the other browsers still get theirs). */
+const quietly = async (what: string, fn: () => Promise<unknown>): Promise<void> => {
+  try {
+    await fn();
+  } catch (err) {
+    log.warn(LOG_SOURCE.APP, `${LOG} ${what} not saved: ${err instanceof Error ? err.message : String(err)}`);
+  }
+};
+const isDuplicate = (err: unknown) => (err as { code?: string }).code === 'ER_DUP_ENTRY' || (err as { driverError?: { code?: string } }).driverError?.code === 'ER_DUP_ENTRY';
 
 const hashOf = (endpoint: string) => crypto.createHash('sha256').update(endpoint).digest('hex');
 const repo = () => AppDataSource.getRepository(PushSubscription);
@@ -72,11 +96,19 @@ export const savePushSubscription = async (body: Record<string, unknown>, userId
   const endpointHash = hashOf(endpoint);
   const now = new Date();
   const ua = userAgent ? userAgent.slice(0, PUSH.USER_AGENT_MAX) : null;
+  const fields = { userId, appKey: k.appKey, endpoint, p256dh, auth, userAgent: ua, failCount: 0, lastError: null, updatedAt: now };
   const found = await repo().findOne({ select: ['id'], where: { endpointHash } });
   if (found) {
-    await repo().update({ id: found.id }, { userId, appKey: k.appKey, endpoint, p256dh, auth, userAgent: ua, failCount: 0, lastError: null, updatedAt: now });
+    await repo().update({ id: found.id }, fields);
   } else {
-    await repo().insert({ userId, appKey: k.appKey, endpointHash, endpoint, p256dh, auth, userAgent: ua, failCount: 0, lastError: null, createdAt: now, updatedAt: now });
+    try {
+      await repo().insert({ ...fields, endpointHash, createdAt: now });
+    } catch (err) {
+      // two tabs of the same browser turned it on at the same moment: the other one saved it first
+      if (!isDuplicate(err)) throw err;
+      await repo().update({ endpointHash }, fields);
+      return pushConfig(userId);
+    }
     const mine = await repo().find({ select: ['id'], where: { userId }, order: { updatedAt: 'DESC', id: 'DESC' } });
     if (mine.length > PUSH.PER_USER_MAX) await repo().delete(mine.slice(PUSH.PER_USER_MAX).map((r) => r.id));
   }
@@ -116,26 +148,37 @@ const targets = async (appKey: string, userIds?: number[]): Promise<Target[]> =>
   return raw.map((r) => ({ ...r, id: String(r.id), userId: Number(r.userId), failCount: Number(r.failCount), roles: r.roles ? r.roles.split(',') : [] }));
 };
 
-const send = async (k: Keys, list: Target[], payload: (t: Target) => PushPayload, urgent: boolean): Promise<{ sent: number; gone: number; failed: number }> => {
-  const out = { sent: 0, gone: 0, failed: 0 };
+/*
+ * What a push service answer means for the browser's row:
+ *   404 / 410            = the browser dropped it (turned off, reset, uninstalled): row removed
+ *   400 / 401 / 403 / 413 = this row is wrong for the service: counted, removed after FAIL_MAX
+ *   anything else (429 too many, 5xx, timeout, network) = the push service's trouble, not the browser's: logged only
+ */
+const FAULT_OF_ROW = [400, 401, 403, 413];
+
+const send = async (k: Keys, list: Target[], payload: (t: Target) => PushPayload, urgent: boolean): Promise<{ sent: number; gone: number; failed: number; skipped: number }> => {
+  const out = { sent: 0, gone: 0, failed: 0, skipped: 0 };
   for (let i = 0; i < list.length; i += PUSH.BATCH) {
     await Promise.all(list.slice(i, i + PUSH.BATCH).map(async (t) => {
       try {
         await webpush.sendNotification({ endpoint: t.endpoint, keys: { p256dh: t.p256dh, auth: t.auth } }, JSON.stringify(payload(t)), {
           vapidDetails: { subject: k.subject, publicKey: k.publicKey, privateKey: k.privateKey }, TTL: PUSH.TTL_SECONDS, urgency: urgent ? 'high' : 'normal',
+          timeout: PUSH.TIMEOUT_MS,
         });
         out.sent += 1;
-        if (t.failCount) await repo().update({ id: t.id }, { failCount: 0, lastError: null });
+        if (t.failCount) await quietly(`row ${t.id} reset`, () => repo().update({ id: t.id }, { failCount: 0, lastError: null }));
       } catch (err) {
         const status = (err as { statusCode?: number }).statusCode;
-        // 404 / 410 = the browser dropped it (turned off, reset, uninstalled): the row goes
-        if (status === 404 || status === 410 || t.failCount + 1 >= PUSH.FAIL_MAX) {
+        const why = `${status ?? ''} ${err instanceof Error ? err.message : String(err)}`.trim().slice(0, 300);
+        if (status === 404 || status === 410 || (status !== undefined && FAULT_OF_ROW.includes(status) && t.failCount + 1 >= PUSH.FAIL_MAX)) {
           out.gone += 1;
-          await repo().delete({ id: t.id });
-        } else {
+          await quietly(`row ${t.id} removal`, () => repo().delete({ id: t.id }));
+        } else if (status !== undefined && FAULT_OF_ROW.includes(status)) {
           out.failed += 1;
-          const why = `${status ?? ''} ${err instanceof Error ? err.message : String(err)}`.trim().slice(0, 300);
-          await repo().update({ id: t.id }, { failCount: t.failCount + 1, lastError: why });
+          await quietly(`row ${t.id} failure`, () => repo().update({ id: t.id }, { failCount: t.failCount + 1, lastError: why }));
+        } else {
+          out.skipped += 1;
+          log.warn(LOG_SOURCE.APP, `${LOG} push service did not take it for row ${t.id} (kept): ${why}`);
         }
       }
     }));
@@ -168,7 +211,7 @@ export const pushNotice = async (n: PushNotice): Promise<number> => {
       id: n.id, title: PUSH.TITLE(n.fromName, n.groupLabel, n.important), body: bodyOf(n.text, Boolean(n.mentions?.includes(t.userId))),
       link: n.link, important: n.important, from: n.fromUserId === NOTICES.SYSTEM_FROM ? null : { id: n.fromUserId, name: n.fromName },
     }), n.important);
-    log.info(LOG_SOURCE.APP, `${LOG} notice ${n.id}: ${r.sent} sent, ${r.gone} gone, ${r.failed} failed`);
+    log.info(LOG_SOURCE.APP, `${LOG} notice ${n.id}: ${r.sent} sent, ${r.gone} gone, ${r.failed} failed, ${r.skipped} push service trouble`);
     return r.sent;
   } catch (err) {
     log.warn(LOG_SOURCE.APP, `${LOG} notice ${n.id} not pushed: ${err instanceof Error ? err.message : String(err)}`);
@@ -179,7 +222,7 @@ export const pushNotice = async (n: PushNotice): Promise<number> => {
 const running = new Set<Promise<unknown>>();
 /** Push without making the sender wait (the notice is already saved). */
 export const pushInBackground = (n: PushNotice): void => {
-  const p: Promise<unknown> = pushNotice(n).finally(() => running.delete(p));
+  const p: Promise<unknown> = pushNotice(n).catch(() => 0).finally(() => running.delete(p));
   running.add(p);
 };
 /** Tests: wait for the background pushes. */
