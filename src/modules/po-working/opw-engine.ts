@@ -1,5 +1,6 @@
 import { OPW_CLASS, OPW_ENGINE, OPW_FINAL, OPW_OPEN, OPW_PACKAGES, OPW_PICKUP_MODE, type OpwClass, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
 import { modeReaching, planDates, type DateEdit, type DatePlan } from './opw-dates';
+import { outcomeOf, type PoOutcome } from './opw-outcome';
 import { addDays, daysBetween } from './opw-open-pos';
 
 /*
@@ -28,7 +29,9 @@ import { addDays, daysBetween } from './opw-open-pos';
  * partial allowed, no capacity limit, buffer / putaway 0, unknown PO type = B2B shelf life = the strict one).
  */
 
-export interface EngineLineIn { sku: string; ordered: number; done: number; cancelled: number; remaining: number; unitPrice: number }
+export interface EngineLineIn { sku: string; ordered: number; done: number; cancelled: number; remaining: number; unitPrice: number;
+  /** Rollout step C: MRP per unit (PO line GMV / qty, else the PEP SKU master); null / missing = unknown. */
+  mrp?: number | null }
 export interface EnginePoIn {
   uid: number; poNumber: string; warehouse: string | null; isMother: boolean;
   poType: string | null; priority: number | null; minFillPct: number | null; partialAllowed: boolean | null;
@@ -88,6 +91,8 @@ export interface EnginePoOut {
   poClass: OpwClass | null; classReason: string | null;
   /** Rollout step A: working / dispatch dates, mode, Critical reasons (null = not worked); deadline used for them. */
   dates: DatePlan | null; deadline: string | null;
+  /** Rollout step C: the ten outcome numbers (null = not worked: done / not a mother warehouse). */
+  outcome: PoOutcome | null;
   lines: LineOut[]; timeline: TimelinePoint[]; options: OptionOut[];
 }
 export interface EngineOut {
@@ -287,7 +292,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const remainingUnits = po.lines.reduce((a, l) => a + l.remaining, 0);
     const base = (tag: OpwTag, reasons: string[]): EnginePoOut => ({
       uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag, recommended: null, dispatchDay: null, mode: null, lastDispatch: lastDispatchOf(po), packDay: null,
-      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '', poClass: null, classReason: null, dates: null, deadline: po.deadline,
+      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '', poClass: null, classReason: null, dates: null, deadline: po.deadline, outcome: null,
       lines: po.lines.map((l) => ({ ...l, now: 0, coming: [], transfers: [], short: l.remaining })), timeline: [], options: [],
     });
     if (!po.warehouse || !po.isMother || !mothers.has(po.warehouse)) { results.push(base(T.NOT_MOTHER, ['The PO\'s warehouse is not a mother warehouse: B2B POs go from the mother warehouses only'])); continue; }
@@ -505,7 +510,8 @@ export const runEngine = (input: EngineIn): EngineOut => {
       remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: plan?.units ?? 0, sendValue: r2(plan?.value ?? 0),
       lossValue: r2(plan ? plan.loss! : lossOf(po, 0, 0)),
       fillPct: Math.round(fillOf(po, plan?.units ?? 0) * 10) / 10, missing: w.missing, defaulted: w.defaulted, reasons, capacityShort, rescued: rescued.has(po.uid), decision,
-      poClass: w.poClass, classReason: w.classReason, dates: w.dates, deadline: po.deadline, lines, timeline, options,
+      poClass: w.poClass, classReason: w.classReason, dates: w.dates, deadline: po.deadline,
+      outcome: outcomeOf(lines.map((l) => ({ ...l, mrp: l.mrp ?? null })), options, today), lines, timeline, options,
     });
   }
 
