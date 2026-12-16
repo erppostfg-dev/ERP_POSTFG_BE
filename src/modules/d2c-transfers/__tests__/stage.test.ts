@@ -92,28 +92,32 @@ describe('upload file', () => {
 
   it('the template: the new columns + sample rows dated today (dummy SKUs)', () => {
     const lines = templateCsv('2026-12-10').split('\r\n');
-    expect(lines[0]).toBe('Date,To,From,SKU,Qty,Priority,Remark,Separate');
-    expect(lines[1]).toBe('10-12-2026,Mumbai2,MUM_WAREHOUSE2,SAMPLE_SKU_1,24,P1,,No');
-    expect(lines[3]).toBe('10-12-2026,Mumbai2,MUM_WAREHOUSE2,SAMPLE_SKU_3,6,P1,,Yes');
-    expect(lines[4]).toBe('10-12-2026,Gurgaon3,GGN_WAREHOUSE,SAMPLE_SKU_4,30,P0,Urgent restock,No');
+    expect(lines[0]).toBe('Date,To,From,SKU,Qty,Priority,Remark,Separate,Channel');
+    expect(lines[1]).toBe('10-12-2026,Mumbai2,MUM_WAREHOUSE2,SAMPLE_SKU_1,24,P1,,No,McaffeineB2C');
+    expect(lines[3]).toBe('10-12-2026,Mumbai2,MUM_WAREHOUSE2,SAMPLE_SKU_3,6,P1,,Yes,McaffeineB2C');
+    expect(lines[4]).toBe('10-12-2026,Gurgaon3,GGN_WAREHOUSE,SAMPLE_SKU_4,30,P0,Urgent restock,No,McaffeineB2C');
+    expect(lines[5]).toBe('10-12-2026,Kolkata3,MUM_WAREHOUSE2,SAMPLE_SKU_5,8,P0,Urgent restock,1,KOL_WAREHOUSE');
     expect(lines).toHaveLength(8); // header + 6 rows + the final CRLF
     expect(lines[7]).toBe('');
     // the template reads back as rows
     expect(parseUpload(file(templateCsv('2026-12-10')))[2]).toMatchObject({ row: 4, poDate: '10-12-2026', location: 'Mumbai2', sender: 'MUM_WAREHOUSE2', skuCode: 'SAMPLE_SKU_3', separate: 'Yes' });
   });
 
-  it('reads the new columns (any case / punctuation, BOM, extra columns, "Seperate"); channel McaffeineB2C, PO Number never read', () => {
+  it('reads the new columns (any case / punctuation, BOM, extra columns, "Seperate"); Channel as written, PO Number never read', () => {
     const rows = parseUpload(file(`${String.fromCharCode(0xfeff)}date,TO,From,sku,Qty,Priority,Remark,Seperate,PO No,Channel,Extra\r\n10/12/2026,Mumbai2,MUM_WAREHOUSE2,MCAFF_A,10,P1,"Weekly, refill",1,MY-1,HYP_Website,zz\r\n`));
     expect(rows).toEqual([{
-      row: 2, channel: 'McaffeineB2C', location: 'Mumbai2', poDate: '10/12/2026', sender: 'MUM_WAREHOUSE2', priority: 'P1', group: '', poNumber: '', type: '',
+      row: 2, channel: 'HYP_Website', channelBlank: false, location: 'Mumbai2', poDate: '10/12/2026', sender: 'MUM_WAREHOUSE2', priority: 'P1', group: '', poNumber: '', type: '',
       expiry: '', skuCode: 'MCAFF_A', skuName: '', qty: '10', uniwareChannel: '', remarks: 'Weekly, refill', separate: '1',
     }]);
+    // no Channel column, or a blank cell: McaffeineB2C (or the warehouse channel that has To, at the check)
+    expect(parseUpload(file('Date,To,From,SKU,Qty,Channel\r\n10-12-2026,Mumbai2,MUM_WAREHOUSE2,MCAFF_A,1, \r\n'))[0]).toMatchObject({ channel: 'McaffeineB2C', channelBlank: true });
+    expect(parseUpload(file('Date,To,From,SKU,Qty\r\n10-12-2026,Mumbai2,MUM_WAREHOUSE2,MCAFF_A,1\r\n'))[0]).toMatchObject({ channel: 'McaffeineB2C', channelBlank: true });
   });
 
-  it('old-format files still read (PEPIMS columns + ours; Channel and PO Number not read)', () => {
+  it('old-format files still read (PEPIMS columns + ours; PO Number not read)', () => {
     const rows = parseUpload(file(`${HEAD},Extra\r\nMcaffeineB2C,Kolkata3,05-11-2026,PEP-77,1,"Scrub, 100g",MCAFF_A,X,10,1,1,MUM_WAREHOUSE2,P1,G1,Internal,2026-11-30,zz\r\n`));
     expect(rows).toEqual([{
-      row: 2, channel: 'McaffeineB2C', location: 'Kolkata3', poDate: '05-11-2026', sender: 'MUM_WAREHOUSE2', priority: 'P1', group: 'G1', poNumber: '', type: 'Internal',
+      row: 2, channel: 'McaffeineB2C', channelBlank: false, location: 'Kolkata3', poDate: '05-11-2026', sender: 'MUM_WAREHOUSE2', priority: 'P1', group: 'G1', poNumber: '', type: 'Internal',
       expiry: '2026-11-30', skuCode: 'MCAFF_A', skuName: 'Scrub, 100g', qty: '10', uniwareChannel: '', remarks: '', separate: '',
     }]);
     expect(parseUpload(file('Channel,Location,PO Date,SKU Code,Qty,Dispatch Location,uniware channel\nM,K,2026-11-05,A,1,W,D2C_TRANSFER_HYP_L\n'))[0].uniwareChannel).toBe('D2C_TRANSFER_HYP_L');

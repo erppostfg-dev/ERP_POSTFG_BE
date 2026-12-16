@@ -18,7 +18,7 @@ import { loadMasters, ProposedTransfer, RawRow, validateRows, ValidationOutcome 
 
 /*
  * Bulk upload of internal transfers (plan 5.1; PRD: .csv only, at most 2 MB / 5,000 rows, no partial imports):
- *   GET  /template          the columns (user, 2026-12-10): Date, To, From, SKU, Qty, Priority, Remark, Separate
+ *   GET  /template          the columns (user, 2026-12-10 / 12-16): Date, To, From, SKU, Qty, Priority, Remark, Separate, Channel
  *                           + sample rows dated today (dummy SKUs: cannot import)
  *   POST /uploads/preview   every row checked (validate.ts, upload mode), grouped into orders, with the reference IDs
  *                           the import would take now ("may change on save") and canImport
@@ -26,7 +26,8 @@ import { loadMasters, ProposedTransfer, RawRow, validateRows, ValidationOutcome 
  *                           (d2c-transfers/uploads/<yyyy>/<mm>/<batchId>-<name>.csv; S3 off -> no file, a warning),
  *                           then ONE transaction inserts every transfer as a draft (source bulk_csv, one batch id)
  * Orders: same To + From + Date + Priority + Remark = one order; each Separate Yes / 1 SKU = its own order.
- * Channel: always D2C_UPLOAD_CHANNEL (McaffeineB2C); a Channel column is not read. PO number: always generated (a PO
+ * Channel (2026-12-16): as written (a transfer channel of the settings); blank = D2C_UPLOAD_CHANNEL (McaffeineB2C), or
+ * the warehouse channel that has the To location. PO number: always generated (a PO
  * Number column is not read): <location PO prefix>|<DDMonYYYY>|<NN>|<first 2 letters / digits of Priority> (NN = that
  * location's serial of the day, shared with the Open Sale mail; never an existing PO number).
  * Old files (Location, PO Date, Dispatch Location, SKU Code, Group, Type, PO Expiry Date ...) still read.
@@ -70,7 +71,7 @@ export const parseUpload = (file: UploadFile | undefined): RawRow[] => {
   };
   return records.map((r, i) => ({
     row: i + 2,
-    channel: D2C_UPLOAD_CHANNEL, location: cell(r, 'location'), poDate: cell(r, 'poDate'), sender: cell(r, 'sender'),
+    channel: cell(r, 'channel').trim() || D2C_UPLOAD_CHANNEL, channelBlank: !cell(r, 'channel').trim(), location: cell(r, 'location'), poDate: cell(r, 'poDate'), sender: cell(r, 'sender'),
     priority: cell(r, 'priority'), group: cell(r, 'group'), poNumber: '', type: cell(r, 'type'), expiry: cell(r, 'expiry'),
     skuCode: cell(r, 'skuCode'), skuName: cell(r, 'skuName'), qty: cell(r, 'qty'), uniwareChannel: cell(r, 'uniwareChannel'),
     remarks: cell(r, 'remarks'), separate: cell(r, 'separate'),

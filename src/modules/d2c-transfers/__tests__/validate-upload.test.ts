@@ -195,6 +195,31 @@ describe('upload: To a warehouse of its own channel (2026-12-15)', () => {
   });
 });
 
+describe('upload: the Channel column (2026-12-16)', () => {
+  const withWarehouse = () => {
+    const base = masters();
+    return masters({
+      settings: { ...base.settings, channels: [...base.settings.channels, 'KOL_WAREHOUSE'] },
+      facilities: [...base.facilities, { id: 4, code: 'KOL_WAREHOUSE', name: 'Kolkata WH', isActive: true, allowTransfer: true, aliases: [] }],
+      locations: [...base.locations, { id: '30', channel: 'KOL_WAREHOUSE', code: 'Kolkata_MH', facilityId: 4, prefix: 'KOL_WH', isActive: true, channelCategory: 'D2C' }],
+      routes: [...base.routes, { id: 4, senderId: 1, locationId: '30', isActive: true, uniwareChannelCode: 'U', customerCode: 'C', vendorCode: 'V' }],
+    });
+  };
+  it('a filled Channel is used as written (any case)', () => {
+    expect(run([row({ channel: 'kol_warehouse', channelBlank: false, location: 'Kolkata_MH' })], withWarehouse()).transfers[0]).toMatchObject({ channel: 'KOL_WAREHOUSE' });
+  });
+  it('a filled McaffeineB2C is not switched to another channel', () => {
+    expect(errorsOf([row({ channel: 'McaffeineB2C', channelBlank: false, location: 'Kolkata_MH' })], withWarehouse()).join(' ')).toContain('is not a transfer location of McaffeineB2C');
+  });
+  it('an unknown Channel is an error naming the transfer channels', () => {
+    expect(errorsOf([row({ channel: 'Nykaa', channelBlank: false })], withWarehouse()).join(' ')).toContain('Nykaa is not a transfer channel');
+  });
+  it('blank: McaffeineB2C, or the warehouse channel that has To', () => {
+    expect(run([row({ channelBlank: true, location: 'Kolkata_MH' })], withWarehouse()).transfers[0]).toMatchObject({ channel: 'KOL_WAREHOUSE' });
+    expect(run([row({ channelBlank: true, location: 'Kolkata3' })], withWarehouse()).transfers[0]).toMatchObject({ channel: 'McaffeineB2C' });
+  });
+});
+
 describe('checks before the inward PO (2026-12-15)', () => {
   it('a warehouse with no city warns at upload: the inward PO would be blocked', () => {
     const base = masters();
