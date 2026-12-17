@@ -1,12 +1,18 @@
-import { Request, Router } from 'express';
+import { NextFunction, Request, Response, Router } from 'express';
 import {
-  ACCESS_LEVEL, DAY_PATTERN, ERROR_CODES, errorMessage, PAGE,
+  ACCESS_LEVEL, DAY_PATTERN, ERROR_CODES, errorMessage, PAGE, REPUNCH_COOLDOWN_DAYS, REPUNCH_ENGINE,
   D2C_REPUNCH_ROUTES as R, REPUNCH_FILTER_KEYS, REPUNCH_GRAINS, REPUNCH_LIMITS as L, REPUNCH_QUERY as Q, REPUNCH_SORTS,
   type RepunchFilterKey, type RepunchGrain,
 } from '../constants';
 import { allows, resolveAccess } from '../modules/auth/access.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
+import { env } from '../config/env';
 import { repunchExplorer, repunchMeta, repunchOrder, repunchSummary, type RepunchFilters } from '../modules/d2c-repunch/analytics';
+import { engineConfig, enqueueRun, getRun, listRuns, preflight, stopRun } from '../modules/d2c-repunch/engine';
+import { fillSharedDate, parsePairs } from '../modules/d2c-repunch/paste';
+import { parseCutoff } from '../modules/d2c-repunch/rules';
+import { issueTicket, TicketError, verifyTicket } from '../modules/d2c-repunch/ticket';
+import { repunchUcConfigured } from '../modules/d2c-repunch/uc-client';
 import { appError } from '../utils/AppError';
 
 /*
@@ -15,6 +21,14 @@ import { appError } from '../utils/AppError';
  *   GET /d2c-repunch/summary?from&to&grain=day|week|month&<filters>   everything the Analytics tabs draw (viewer of Analytics)
  *   GET /d2c-repunch/explorer?from&to&<filters>&search&page&size&sort&desc   one page of repunch rows (viewer of Explorer)
  *   GET /d2c-repunch/order/:code   one display order code: repunches, shipments, sheet + console history (viewer of Explorer)
+ * Engine (2026-12-17):
+ *   GET  /engine/config            reasons, cooldown, routes, login set?, create switch, firewall pause (viewer of Engine or Runs)
+ *   POST /engine/preflight         { pairs, listDate?, reason } -> per-code verdicts + a ticket for the codes that would be
+ *                                  punched (editor of Engine). Reads Uniware, writes nothing.
+ *   POST /engine/run               same body + ticket -> queued run (editor of Engine). 409 D2C_REPUNCH_CREATE_OFF while the
+ *                                  create switch is off; the ticket must cover exactly this list, reason, dates and person.
+ *   GET  /engine/runs, /engine/runs/:runId    runs + one run's per-code log (viewer of Runs or Engine)
+ *   POST /engine/runs/:runId/stop  stops before the next code (editor of Engine or Runs)
  * Filters (repeat for several; '(none)' = empty): channel, reason, courier, status, requester, state, suffix, source,
  * origin, origStatus.
  */
@@ -118,6 +132,103 @@ router.get(R.ORDER, ...explorer, async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// ── engine ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+type Level = (typeof ACCESS_LEVEL)[keyof typeof ACCESS_LEVEL];
+/** Any of these pages at this level (admin / developer pass through resolveAccess too). */
+const anyPage = (pages: string[], level: Level) => async (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    if (!req.auth) throw appError(ERROR_CODES.UNAUTHENTICATED);
+    const { id } = req.auth.user;
+    const levels = await Promise.all(pages.map((pg) => resolveAccess(id, req.auth?.roles ?? [], pg)));
+    if (!levels.some((l) => allows(l, level))) throw appError(ERROR_CODES.FORBIDDEN_PAGE, pages[0], level, levels[0]).withDetails({ page: pages[0], needed: level, have: levels[0] });
+    next();
+  } catch (err) { next(err); }
+};
+const engineView = [requireAuth, anyPage([PAGE.D2C_REPUNCH_ENGINE, PAGE.D2C_REPUNCH_RUNS], ACCESS_LEVEL.VIEWER)];
+const engineEdit = [requireAuth, requirePage(PAGE.D2C_REPUNCH_ENGINE, ACCESS_LEVEL.EDITOR)];
+const stopEdit = [requireAuth, anyPage([PAGE.D2C_REPUNCH_ENGINE, PAGE.D2C_REPUNCH_RUNS], ACCESS_LEVEL.EDITOR)];
+const NO_DATE_LINE = /have no date/;
+
+/** The paste + shared date + reason, checked; every code needs a list date (his engine tab's rule). */
+const readList = (req: Request) => {
+  const body = (req.body ?? {}) as { pairs?: unknown; listDate?: unknown; reason?: unknown; ticket?: unknown };
+  const problems: Problem[] = [];
+  const paste = parsePairs(typeof body.pairs === 'string' ? body.pairs : '');
+  const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+  if (!reason) problems.push(problem('reason', 'FIELD_REQUIRED', 'reason'));
+  else if (reason.length > REPUNCH_ENGINE.REASON_MAX) problems.push(problem('reason', 'FIELD_TOO_LONG', 'reason', REPUNCH_ENGINE.REASON_MAX));
+  if (!paste.codes.length) problems.push(problem('pairs', 'FIELD_REQUIRED', 'pairs'));
+  else if (paste.codes.length > REPUNCH_ENGINE.MAX_CODES) problems.push({ field: 'pairs', code: 'TOO_MANY', message: `At most ${REPUNCH_ENGINE.MAX_CODES} codes at a time: split the list` });
+  let errors = [...paste.errors];
+  const rawDate = typeof body.listDate === 'string' ? body.listDate.trim() : '';
+  if (rawDate) {
+    const shared = parseCutoff(rawDate);
+    if (shared === null) problems.push({ field: 'listDate', code: 'BAD_DATE', message: 'Could not read the date: use DD-MM-YYYY or YYYY-MM-DD' });
+    else { fillSharedDate(paste, shared); errors = errors.filter((e) => !NO_DATE_LINE.test(e)); }
+  }
+  const missing = paste.codes.filter((c) => paste.cutoffs.get(c) === null && !paste.badDates.has(c));
+  if (missing.length && !problems.some((p) => p.field === 'listDate')) {
+    problems.push({ field: 'listDate', code: 'DATE_NEEDED', message: `Every repunch needs the date of the list it came from: ${missing.length} code(s) have none, e.g. ${missing.slice(0, 5).join(', ')}` });
+  }
+  return { paste, reason, errors, problems, ticket: typeof body.ticket === 'string' ? body.ticket : '' };
+};
+
+router.get(R.ENGINE_CONFIG, ...engineView, async (_req, res, next) => {
+  try { res.json({ data: await engineConfig() }); } catch (err) { next(err); }
+});
+
+router.post(R.PREFLIGHT, ...engineEdit, async (req, res, next) => {
+  try {
+    const l = readList(req);
+    if (l.problems.length) throw fail(l.problems);
+    if (!repunchUcConfigured()) throw appError(ERROR_CODES.D2C_REPUNCH_NO_LOGIN);
+    const out = await preflight(l.paste.codes, REPUNCH_COOLDOWN_DAYS, l.paste.cutoffs);
+    const email = req.auth?.user.email ?? '';
+    const cut = new Map([...l.paste.cutoffs].filter(([c]) => out.eligible.includes(c)));
+    res.json({ data: { ...out, codes: l.paste.codes.length, dateErrors: l.errors, ticket: out.eligible.length ? issueTicket(out.eligible, l.reason, cut, email) : null, createEnabled: env.d2cRepunch.createEnabled } });
+  } catch (err) { next(err); }
+});
+
+router.post(R.RUN, ...engineEdit, async (req, res, next) => {
+  try {
+    const l = readList(req);
+    if (l.problems.length) throw fail(l.problems);
+    if (!env.d2cRepunch.createEnabled) throw appError(ERROR_CODES.D2C_REPUNCH_CREATE_OFF);
+    if (!repunchUcConfigured()) throw appError(ERROR_CODES.D2C_REPUNCH_NO_LOGIN);
+    const email = req.auth?.user.email ?? '';
+    const cut = new Map([...l.paste.cutoffs]);
+    try { verifyTicket(l.ticket, l.paste.codes, l.reason, cut, email); } catch (e) {
+      if (e instanceof TicketError) throw appError(ERROR_CODES.D2C_REPUNCH_TICKET, e.message);
+      throw e;
+    }
+    const runId = await enqueueRun({ codes: l.paste.codes, reason: l.reason, requestedBy: email, cooldownDays: REPUNCH_COOLDOWN_DAYS, cutoffs: cut });
+    res.status(202).json({ data: { runId, queued: l.paste.codes.length } });
+  } catch (err) { next(err); }
+});
+
+router.get(R.RUNS, ...engineView, async (_req, res, next) => {
+  try { res.json({ data: await listRuns() }); } catch (err) { next(err); }
+});
+
+router.get(R.RUN_ONE, ...engineView, async (req, res, next) => {
+  try {
+    const id = String(req.params.runId);
+    const run = await getRun(id);
+    if (!run) throw appError(ERROR_CODES.D2C_REPUNCH_RUN_NOT_FOUND, id);
+    res.json({ data: run });
+  } catch (err) { next(err); }
+});
+
+router.post(R.RUN_STOP, ...stopEdit, async (req, res, next) => {
+  try {
+    const id = String(req.params.runId);
+    if (!(await getRun(id))) throw appError(ERROR_CODES.D2C_REPUNCH_RUN_NOT_FOUND, id);
+    stopRun(id);
+    res.json({ data: { stopping: true } });
+  } catch (err) { next(err); }
 });
 
 export default router;

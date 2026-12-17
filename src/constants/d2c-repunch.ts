@@ -180,6 +180,12 @@ export const D2C_REPUNCH_ROUTES = {
   SUMMARY: '/summary',
   EXPLORER: '/explorer',
   ORDER: '/order/:code',
+  ENGINE_CONFIG: '/engine/config',
+  PREFLIGHT: '/engine/preflight',
+  RUN: '/engine/run',
+  RUNS: '/engine/runs',
+  RUN_ONE: '/engine/runs/:runId',
+  RUN_STOP: '/engine/runs/:runId/stop',
 } as const;
 
 export const REPUNCH_FILTERS = {
@@ -210,3 +216,64 @@ export const REPUNCH_LIMITS = { PAGE_SIZE: 100, MAX_PAGE_SIZE: 500, SEARCH_MAX: 
 export const REPUNCH_STATUS = { DELIVERED: 'Delivered', RTO: 'RTO', MOVING: ['In Transit', 'Pending'] } as const;
 /** Labels for empty values in the charts. */
 export const REPUNCH_EMPTY = { NO_AWB: '(no AWB)', NOT_FOUND: '(not found)', NONE: '(none)', NOT_CAPTURED: '(not captured)', UNKNOWN: '(unknown)', NO_ORIGINAL: '(no original found)', NO_NDR: '(no NDR recorded)' } as const;
+
+/*
+ * Engine (2026-12-17, port of his uc_client.py + repunch_worker.py). Uniware calls go one at a time, at most one every
+ * GAP_MS (his measured-safe ~85 / min, shared by preflight + runs). A 403 whose body is the firewall's page = a block:
+ * stop and pause 15 min, doubling to 60 min; a JSON 403 on saleorder/get = wrong Facility header, try the next.
+ */
+export const REPUNCH_UC_CLIENT = {
+  SEARCH: '/services/rest/v1/oms/saleOrder/search',
+  GET: '/services/rest/v1/oms/saleorder/get',
+  CREATE: '/services/rest/v1/oms/saleOrder/create',
+  GAP_MS: 700,
+  HTTP_TIMEOUT_MS: 90_000,
+  TOKEN_REFRESH_MS: 20 * 60_000,
+  WAF_PAUSE_MS: 15 * 60_000,
+  WAF_PAUSE_MAX_MS: 60 * 60_000,
+  RETRIES: 2,
+} as const;
+
+export const REPUNCH_ENGINE = {
+  /** Codes per preflight / run (his cap). */
+  MAX_CODES: 500,
+  /** Rounds of "code taken -> verify -> next suffix" on create (his 6) and field heals per round (his 4). */
+  CREATE_ROUNDS: 6,
+  HEAL_ROUNDS: 4,
+  /** Codes per IN (...) on our copies. */
+  CHUNK: 400,
+  /** Runs listed on the Run Monitor. */
+  RUNS_LIST: 40,
+  /** Worker log lines kept in memory for the Run Monitor. */
+  LOG_LINES: 200,
+  REASON_MAX: 100,
+} as const;
+
+export const REPUNCH_RUN_STATE = { QUEUED: 'queued', RUNNING: 'running', DONE: 'done', STOPPED: 'stopped', ERROR: 'error' } as const;
+export type RepunchRunState = (typeof REPUNCH_RUN_STATE)[keyof typeof REPUNCH_RUN_STATE];
+export const REPUNCH_RUN_KIND = { ENGINE: 'engine', RAPID: 'rapid' } as const;
+
+export const REPUNCH_ENGINE_TEXT = {
+  NO_LOGIN: 'The Uniware login for repunching is not set (D2C_REPUNCH_UNIWARE_* in SSM)',
+  CREATE_OFF: 'Creating repunches from POST FG is switched off until the old Repunch Console and the sheet stop. Checks still work.',
+  WAF: (s: number) => `Uniware's firewall blocked the calls: paused for ${Math.ceil(s / 60)} more minute(s)`,
+  NOT_FOUND: (code: string) => `no sale order found for ${code}`,
+  NEWER: (code: string, ch: string, when: string) => `${code} already exists on ${ch}, created ${when.slice(0, 16)}, after your date`,
+  NEWER_COPY: (code: string, when: string) => `${code} already repunched on ${when.slice(0, 16)}, after your date (from the night copy)`,
+  IN_FLIGHT: (code: string, days: number, status: string) => `${code} was repunched ${days.toFixed(1)} day(s) ago and is still ${status.toLowerCase()}`,
+  DELIVERED_COPY: (code: string, courier: string, status: string) => `already delivered: ${code} on ${courier}, courier status ${status} (from the night copy)`,
+  DELIVERED: (field: string, value: string) => `already delivered: ${field}=${value}`,
+  COOLDOWN_COPY: (days: number, code: string) => `repunched ${days.toFixed(1)} day(s) ago as ${code} (from the night copy)`,
+  COOLDOWN: (days: number, code: string, cd: number) => `repunched ${days.toFixed(1)} day(s) ago as ${code} (cooldown ${cd} d)`,
+  COOLDOWN_MINE: (code: string, when: string) => `POST FG punched ${code} at ${when}`,
+  MAX_SUFFIX: (code: string) => `base, _1 and _2 all exist for ${code}`,
+  UNKNOWN_CHANNEL: (ch: string, known: string) => `channel ${ch || '(none)'} is not in any routing list. Known: ${known}`,
+  BAD_DATE: 'could not read that date: use DD-MM-YYYY or YYYY-MM-DD',
+  CREATED: (so: string, ch: string) => `created ${so} on ${ch}`,
+  RECOVERED: (so: string) => `recovered: an earlier attempt did land as ${so}`,
+  TAKEN_RECENT: (so: string, days: number) => `${so} already exists, created ${days.toFixed(1)} day(s) ago`,
+  GAVE_UP: 'gave up after repeated duplicate escalation',
+  STOPPED: 'stopped by the user',
+  RESTARTED: 'the server restarted during this run: codes after the last logged one were not attempted',
+  REFUND_COPY_ONLY: 'Refund check used the night copy only (refunds since the last copy are not seen)',
+} as const;

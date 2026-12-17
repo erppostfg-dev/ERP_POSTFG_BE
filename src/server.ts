@@ -27,6 +27,7 @@ import { startDataSyncTimer } from './modules/pepims-sync/sync-runner';
 import { startUniwareSkuSyncTimer } from './modules/uniware-sku-sync/runner';
 import { startAnalyticsNightTimer } from './modules/analytics/night';
 import { startD2cRepunchCopyTimer } from './modules/d2c-repunch/copy.service';
+import { closeInterruptedRuns } from './modules/d2c-repunch/engine';
 import { resumeManualQueue } from './modules/manual-upload/manual-upload.service';
 import { recheckInReview } from './modules/po-review/recheck.service';
 import { holdForIntake, kickRelease } from './modules/po-intake-control/intake-release.service';
@@ -158,6 +159,9 @@ const start = async (): Promise<void> => {
   if (AppDataSource.isInitialized && !env.laptopMode) startAnalyticsNightTimer();
   // D2C Repunching night copy (2026-12-17): 03:00 IST, only with D2C_REPUNCH_COPY_ENABLED=true; not on a laptop.
   if (AppDataSource.isInitialized && !env.laptopMode) startD2cRepunchCopyTimer();
+  // D2C repunch runs left queued / running by the last stop (the queue lives in memory). Not on a laptop: the dev
+  // server's runs on the shared DB are not ours.
+  if (AppDataSource.isInitialized && !env.laptopMode) void closeInterruptedRuns().catch(() => undefined);
 
   // PO jobs worker (2026-10-26): with QUEUE_MODE=sqs + WORKER_IN_SERVER=true this process also takes the queued jobs;
   // otherwise the separate `npm run worker` does (EC2: its own pm2 process).

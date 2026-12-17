@@ -101,6 +101,10 @@ export const ERRORS = {
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts)
   BULK_ORDER_NOT_FOUND: define(404, (id: string) => `Bulk order ${id} not found`),
   D2C_REPUNCH_ORDER_NOT_FOUND: define(404, (code: string) => `No repunch or shipment found for ${code}`),
+  D2C_REPUNCH_CREATE_OFF: define(409, () => 'Creating repunches from POST FG is switched off until the old Repunch Console and the sheet stop'),
+  D2C_REPUNCH_NO_LOGIN: define(503, () => 'The Uniware login for repunching is not set'),
+  D2C_REPUNCH_TICKET: define(400, (why: string) => why),
+  D2C_REPUNCH_RUN_NOT_FOUND: define(404, (id: string) => `No repunch run ${id}`),
   STATE_NOT_IN_LIST: define(400, (field: string, typed: string) => `${field}: "${typed}" is not a state: pick the state from the list (e.g. Uttar Pradesh, not Noida)`),
   PINCODE_NOT_FOUND: define(404, (pin: string) => `Pincode ${pin} is not in our pincode list: type the city and state yourself`),
   BULK_TYPE_NOT_ALLOWED: define(403, (type: string, needed: string) => `You cannot ${needed} ${type} bulk orders: ask an admin for that role`),

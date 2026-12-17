@@ -440,6 +440,15 @@ export const env = {
       courierGroups: (process.env.D2C_REPUNCH_SRC_COURIER_GROUPS ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.COURIER_GROUPS,
       refunds: (process.env.D2C_REPUNCH_SRC_REFUNDS ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.REFUNDS,
     },
+    // Engine (2026-12-17): Abhiraj's Uniware login (SSM, never in chat / logs). Reads (search / get) need only these;
+    // CREATE also needs D2C_REPUNCH_CREATE_ENABLED=true and is never on a laptop (user: no real repunch from POST_FG
+    // until the old console + sheet are switched off).
+    uniware: {
+      baseUrl: (process.env.D2C_REPUNCH_UNIWARE_BASE_URL ?? '').trim(),
+      username: (process.env.D2C_REPUNCH_UNIWARE_USERNAME ?? '').trim(),
+      password: process.env.D2C_REPUNCH_UNIWARE_PASSWORD ?? '',
+    },
+    createEnabled: !laptopMode && flag('D2C_REPUNCH_CREATE_ENABLED'),
   },
   // Night insights for Operations Analytics (2026-12-15): ON unless ANALYTICS_NIGHT_ENABLED=false; never on a laptop.
   analyticsNight: { enabled: (process.env.ANALYTICS_NIGHT_ENABLED ?? '').trim().toLowerCase() !== 'false' },
