@@ -61,9 +61,11 @@ export const addDays = (d: string, n: number): string => {
 };
 
 /** The deadline in the agreed order. */
-export const deadlineOf = (p: { currentAppointment: string | null; firstAppointment: string | null; expiry: string | null; poDate: string | null; closingTatDays: number | null; assumeDays?: number | null }): { deadline: string | null; source: OpwDeadlineSource } => {
+export const deadlineOf = (p: { currentAppointment: string | null; firstAppointment: string | null; expiry: string | null; poDate: string | null; closingTatDays: number | null; assumeDays?: number | null; neededBy?: string | null }): { deadline: string | null; source: OpwDeadlineSource } => {
   if (p.currentAppointment) return { deadline: p.currentAppointment, source: D.APPOINTMENT };
   if (p.firstAppointment) return { deadline: p.firstAppointment, source: D.FIRST_APPOINTMENT };
+  // a bulk order (Marketing / Institutional): the 'needed by' date the requester gave in the portal (user 2026-12-17)
+  if (p.neededBy) return { deadline: p.neededBy, source: D.NEEDED_BY };
   // no appointment: projected from the PO date by the channel's days (an earlier expiry still wins: the PO closes first)
   if (p.poDate && p.assumeDays !== null && p.assumeDays !== undefined) {
     const projected = addDays(p.poDate, p.assumeDays);
@@ -120,13 +122,14 @@ const nameCity = (loc: string | null): string | null => {
 };
 
 /** Bulk POs (no location row): the order's own address, or the nth receiver's for '<order>-R<n>'. One query each table. */
-const bulkAddresses = async (poNumbers: string[]): Promise<Map<string, { pincode: string | null; city: string | null; pinCity: string | null }>> => {
-  const out = new Map<string, { pincode: string | null; city: string | null; pinCity: string | null }>();
+type BulkInfo = { pincode: string | null; city: string | null; pinCity: string | null; neededBy: string | null };
+const bulkAddresses = async (poNumbers: string[]): Promise<Map<string, BulkInfo>> => {
+  const out = new Map<string, BulkInfo>();
   if (!poNumbers.length) return out;
   const base = (n: string) => OPW_BULK_RECEIVER_SUFFIX.exec(n)?.[1] ?? n;
   const orders = [...new Set(poNumbers.map(base))];
   const rows = await AppDataSource.query<Raw[]>(
-    `SELECT b.po_number po, b.pincode opin, b.city ocity, r.pincode rpin, r.city rcity FROM ${TABLES.BULK_ORDERS} b
+    `SELECT b.po_number po, b.pincode opin, b.city ocity, b.needed_by neededBy, r.pincode rpin, r.city rcity FROM ${TABLES.BULK_ORDERS} b
        LEFT JOIN ${TABLES.BULK_ORDER_RECEIVERS} r ON r.order_id = b.id
       WHERE b.po_number IN (${placeholders(orders.length)}) ORDER BY b.id, r.id`, orders);
   const byOrder = new Map<string, Raw[]>();
@@ -138,7 +141,8 @@ const bulkAddresses = async (poNumbers: string[]): Promise<Map<string, { pincode
     const r = m ? list[Number(m[2]) - 1] : list[0];
     const pincode = str(m ? r?.rpin : r?.opin) ?? str(r?.rpin);
     const city = str(m ? r?.rcity : r?.ocity) ?? str(r?.rcity);
-    if (pincode || city) out.set(n, { pincode, city, pinCity: null });
+    const neededBy = day(r?.neededBy ?? list[0].neededBy);
+    if (pincode || city || neededBy) out.set(n, { pincode, city, pinCity: null, neededBy });
   }
   // the all-India pincode list's city for those pincodes (the typed city may be spelt another way)
   const pinList = [...new Set([...out.values()].map((v) => v.pincode).filter((v): v is string => !!v))];
@@ -247,7 +251,7 @@ export const listOpenPos = async (onlyUids?: number[]) => {
     const firstAppointment = day(p.firstAppointmentDateCOPT);
     const expiry = cleanExpiry(p.labelsLink);
     const assumeDays = p.assumeDays === null || p.assumeDays === undefined ? null : num(p.assumeDays);
-    const { deadline, source } = deadlineOf({ currentAppointment, firstAppointment, expiry, poDate, closingTatDays, assumeDays });
+    const { deadline, source } = deadlineOf({ currentAppointment, firstAppointment, expiry, poDate, closingTatDays, assumeDays, neededBy: ba?.neededBy ?? null });
     const delivery = pickup ? OPW_DELIVERY.PICKUP : OPW_DELIVERY.DROP_IN;
     const projectedNote = source === D.PROJECTED && deadline
       ? `Projected appointment ${deadline}: no appointment yet, so PO date + ${assumeDays} days (${txt(p.channel)}, ${delivery}). Ask COPT for the real date`

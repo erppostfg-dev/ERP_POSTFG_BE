@@ -120,3 +120,16 @@ describe('lanes of a child warehouse', () => {
     expect(r).toMatchObject({ warehouse: 'MUM_Warehouse2', rateCity: 'Mumbai', laneMode: 'PTL', laneDays: 3 });
   });
 });
+
+describe('bulk order deadline', () => {
+  it('a bulk order with no appointment takes the needed-by date from the portal', async () => {
+    await insert('bulk_orders', {
+      po_number: 'MKT-2026-0999', order_type: 'marketing', status: 'processing', ordered_by: 'a@mcaffeine.com', receiver_name: 'R', receiver_phone: '9999999999',
+      address_line: 'Street 1', city: 'Pune', state: 'Maharashtra', pincode: '411001', priority: 'normal', line_count: 1, total_units: 5, total_mrp: 500,
+      needed_by: addDays(today, 6),
+    });
+    await po('MKT-2026-0999', { channel: 'Bulk Marketing', poGroup: 'Marketing', locationId: null, labelsLink: addDays(today, 20) });
+    const [r] = (await list()).rows;
+    expect(r).toMatchObject({ deadline: addDays(today, 6), deadlineSource: 'needed_by' });
+  });
+});

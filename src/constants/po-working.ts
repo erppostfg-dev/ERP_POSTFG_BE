@@ -350,7 +350,7 @@ export const OPW_OPEN = {
   /** Planning statuses shown instead of the warehouse one (the PO is not being worked). */
   PLANNING_FIRST: ['Hold', 'Not Confirmed'],
   // projected (user 2026-12-15) = no appointment: PO date + the channel's 'days to assume' (the expiry wins when earlier)
-  DEADLINE: { APPOINTMENT: 'appointment', FIRST_APPOINTMENT: 'first_appointment', PROJECTED: 'projected', EXPIRY: 'expiry', CLOSING_TAT: 'closing_tat', NONE: 'none' },
+  DEADLINE: { APPOINTMENT: 'appointment', FIRST_APPOINTMENT: 'first_appointment', NEEDED_BY: 'needed_by', PROJECTED: 'projected', EXPIRY: 'expiry', CLOSING_TAT: 'closing_tat', NONE: 'none' },
   MODES: [
     { key: 'ptl', label: 'PTL', col: 'ptl_days' },
     { key: 'train', label: 'Train', col: 'train_days' },
