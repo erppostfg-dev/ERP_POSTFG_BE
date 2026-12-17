@@ -1,10 +1,10 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import {
-  ACCESS_LEVEL, DAY_PATTERN, ERROR_CODES, errorMessage, PAGE, REPUNCH_COOLDOWN_DAYS, REPUNCH_ENGINE,
+  ACCESS_LEVEL, CAPABILITY, DAY_PATTERN, ERROR_CODES, errorMessage, PAGE, REPUNCH_COOLDOWN_DAYS, REPUNCH_ENGINE, REPUNCH_RAPID_COOLDOWN_CHOICES, REPUNCH_RUN_KIND,
   D2C_REPUNCH_ROUTES as R, REPUNCH_FILTER_KEYS, REPUNCH_GRAINS, REPUNCH_LIMITS as L, REPUNCH_QUERY as Q, REPUNCH_SORTS,
   type RepunchFilterKey, type RepunchGrain,
 } from '../constants';
-import { allows, resolveAccess } from '../modules/auth/access.service';
+import { allows, hasCapability, resolveAccess } from '../modules/auth/access.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { env } from '../config/env';
 import { repunchExplorer, repunchMeta, repunchOrder, repunchSummary, type RepunchFilters } from '../modules/d2c-repunch/analytics';
@@ -29,6 +29,10 @@ import { appError } from '../utils/AppError';
  *                                  create switch is off; the ticket must cover exactly this list, reason, dates and person.
  *   GET  /engine/runs, /engine/runs/:runId    runs + one run's per-code log (viewer of Runs or Engine)
  *   POST /engine/runs/:runId/stop  stops before the next code (editor of Engine or Runs)
+ * Rapid (2026-12-17, his Rapid tab): POST /rapid/preflight + /rapid/run, same checks and ticket, but ONE required
+ * listDate for the whole paste (a line's own date is ignored) and cooldownDays one of 0 | 1 | 3 | 7 (0 = only "repunched
+ * recently" is dropped; delivered / refunded / newer-order / suffix / channel guards stay). Needs editor of Rapid AND the
+ * special permission d2c-repunch:rapid (admin / developer always). The cooldown is signed into the ticket.
  * Filters (repeat for several; '(none)' = empty): channel, reason, courier, status, requester, state, suffix, source,
  * origin, origStatus.
  */
@@ -153,10 +157,12 @@ const stopEdit = [requireAuth, anyPage([PAGE.D2C_REPUNCH_ENGINE, PAGE.D2C_REPUNC
 const NO_DATE_LINE = /have no date/;
 
 /** The paste + shared date + reason, checked; every code needs a list date (his engine tab's rule). */
-const readList = (req: Request) => {
-  const body = (req.body ?? {}) as { pairs?: unknown; listDate?: unknown; reason?: unknown; ticket?: unknown };
+const readList = (req: Request, rapid = false) => {
+  const body = (req.body ?? {}) as { pairs?: unknown; listDate?: unknown; reason?: unknown; ticket?: unknown; cooldownDays?: unknown };
   const problems: Problem[] = [];
-  const paste = parsePairs(typeof body.pairs === 'string' ? body.pairs : '');
+  // Rapid: codes only (first word of each line), every one takes the shared date.
+  const raw = typeof body.pairs === 'string' ? body.pairs : '';
+  const paste = parsePairs(rapid ? raw.split(/[\r\n]+/).map((l) => l.trim().split(/[\t,;]+|\s+/)[0] ?? '').join('\n') : raw);
   const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
   if (!reason) problems.push(problem('reason', 'FIELD_REQUIRED', 'reason'));
   else if (reason.length > REPUNCH_ENGINE.REASON_MAX) problems.push(problem('reason', 'FIELD_TOO_LONG', 'reason', REPUNCH_ENGINE.REASON_MAX));
@@ -173,41 +179,71 @@ const readList = (req: Request) => {
   if (missing.length && !problems.some((p) => p.field === 'listDate')) {
     problems.push({ field: 'listDate', code: 'DATE_NEEDED', message: `Every repunch needs the date of the list it came from: ${missing.length} code(s) have none, e.g. ${missing.slice(0, 5).join(', ')}` });
   }
-  return { paste, reason, errors, problems, ticket: typeof body.ticket === 'string' ? body.ticket : '' };
+  let cooldownDays: number = REPUNCH_COOLDOWN_DAYS;
+  if (rapid) {
+    if (!rawDate && !problems.some((p) => p.field === 'listDate')) problems.push(problem('listDate', 'FIELD_REQUIRED', 'listDate'));
+    const cd = Number(body.cooldownDays);
+    if (!(REPUNCH_RAPID_COOLDOWN_CHOICES as readonly number[]).includes(cd)) problems.push(problem('cooldownDays', 'FIELD_NOT_ONE_OF', 'cooldownDays', REPUNCH_RAPID_COOLDOWN_CHOICES.join(', ')));
+    else cooldownDays = cd;
+  }
+  // The ticket signs the cooldown too (Rapid only): checks at 3 days never authorise a run with none.
+  const signed = rapid ? `${reason}|rapid|cd=${cooldownDays}` : reason;
+  return { paste, reason, signed, cooldownDays, errors, problems, ticket: typeof body.ticket === 'string' ? body.ticket : '' };
 };
 
-router.get(R.ENGINE_CONFIG, ...engineView, async (_req, res, next) => {
-  try { res.json({ data: await engineConfig() }); } catch (err) { next(err); }
+/** Editor of the Rapid page AND the special permission (admin / developer pass both). */
+const canRapid = async (req: Request): Promise<boolean> => {
+  if (!req.auth) return false;
+  const { id } = req.auth.user;
+  const roles = req.auth.roles;
+  return allows(await resolveAccess(id, roles, PAGE.D2C_REPUNCH_RAPID), ACCESS_LEVEL.EDITOR) && (await hasCapability(id, roles, CAPABILITY.D2C_REPUNCH_RAPID));
+};
+const rapidOnly = async (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    if (!req.auth) throw appError(ERROR_CODES.UNAUTHENTICATED);
+    if (!(await canRapid(req))) throw appError(ERROR_CODES.D2C_REPUNCH_NOT_RAPID);
+    next();
+  } catch (err) { next(err); }
+};
+const rapidView = [requireAuth, anyPage([PAGE.D2C_REPUNCH_ENGINE, PAGE.D2C_REPUNCH_RUNS, PAGE.D2C_REPUNCH_RAPID], ACCESS_LEVEL.VIEWER)];
+
+router.get(R.ENGINE_CONFIG, ...rapidView, async (req, res, next) => {
+  try { res.json({ data: await engineConfig(await canRapid(req)) }); } catch (err) { next(err); }
 });
 
-router.post(R.PREFLIGHT, ...engineEdit, async (req, res, next) => {
+const doPreflight = (rapid: boolean) => async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const l = readList(req);
+    const l = readList(req, rapid);
     if (l.problems.length) throw fail(l.problems);
     if (!repunchUcConfigured()) throw appError(ERROR_CODES.D2C_REPUNCH_NO_LOGIN);
-    const out = await preflight(l.paste.codes, REPUNCH_COOLDOWN_DAYS, l.paste.cutoffs);
+    const out = await preflight(l.paste.codes, l.cooldownDays, l.paste.cutoffs);
     const email = req.auth?.user.email ?? '';
     const cut = new Map([...l.paste.cutoffs].filter(([c]) => out.eligible.includes(c)));
-    res.json({ data: { ...out, codes: l.paste.codes.length, dateErrors: l.errors, ticket: out.eligible.length ? issueTicket(out.eligible, l.reason, cut, email) : null, createEnabled: env.d2cRepunch.createEnabled } });
+    res.json({ data: { ...out, codes: l.paste.codes.length, cooldownDays: l.cooldownDays, dateErrors: l.errors, ticket: out.eligible.length ? issueTicket(out.eligible, l.signed, cut, email) : null, createEnabled: env.d2cRepunch.createEnabled } });
   } catch (err) { next(err); }
-});
+};
 
-router.post(R.RUN, ...engineEdit, async (req, res, next) => {
+const doRun = (rapid: boolean) => async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const l = readList(req);
+    const l = readList(req, rapid);
     if (l.problems.length) throw fail(l.problems);
     if (!env.d2cRepunch.createEnabled) throw appError(ERROR_CODES.D2C_REPUNCH_CREATE_OFF);
     if (!repunchUcConfigured()) throw appError(ERROR_CODES.D2C_REPUNCH_NO_LOGIN);
     const email = req.auth?.user.email ?? '';
     const cut = new Map([...l.paste.cutoffs]);
-    try { verifyTicket(l.ticket, l.paste.codes, l.reason, cut, email); } catch (e) {
+    try { verifyTicket(l.ticket, l.paste.codes, l.signed, cut, email); } catch (e) {
       if (e instanceof TicketError) throw appError(ERROR_CODES.D2C_REPUNCH_TICKET, e.message);
       throw e;
     }
-    const runId = await enqueueRun({ codes: l.paste.codes, reason: l.reason, requestedBy: email, cooldownDays: REPUNCH_COOLDOWN_DAYS, cutoffs: cut });
+    const runId = await enqueueRun({ codes: l.paste.codes, reason: l.reason, requestedBy: email, cooldownDays: l.cooldownDays, cutoffs: cut, kind: rapid ? REPUNCH_RUN_KIND.RAPID : REPUNCH_RUN_KIND.ENGINE });
     res.status(202).json({ data: { runId, queued: l.paste.codes.length } });
   } catch (err) { next(err); }
-});
+};
+
+router.post(R.PREFLIGHT, ...engineEdit, doPreflight(false));
+router.post(R.RUN, ...engineEdit, doRun(false));
+router.post(R.RAPID_PREFLIGHT, requireAuth, rapidOnly, doPreflight(true));
+router.post(R.RAPID_RUN, requireAuth, rapidOnly, doRun(true));
 
 router.get(R.RUNS, ...engineView, async (_req, res, next) => {
   try { res.json({ data: await listRuns() }); } catch (err) { next(err); }

@@ -3,7 +3,7 @@ import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
   REPUNCH_CHANNEL_ROUTES, REPUNCH_COOLDOWN_DAYS, REPUNCH_ENGINE as E, REPUNCH_ENGINE_TEXT as T, REPUNCH_IN_FLIGHT_DAYS,
-  REPUNCH_MAX_SUFFIX, REPUNCH_OUTCOME as O, REPUNCH_ROW_ORIGIN, REPUNCH_RUN_KIND, REPUNCH_RUN_STATE as S, REPUNCH_TICKET_TTL_SECONDS,
+  REPUNCH_MAX_SUFFIX, REPUNCH_OUTCOME as O, REPUNCH_RAPID_COOLDOWN_CHOICES, REPUNCH_ROW_ORIGIN, REPUNCH_RUN_KIND, REPUNCH_RUN_STATE as S, REPUNCH_TICKET_TTL_SECONDS,
   type RepunchOutcome,
 } from '../../constants/d2c-repunch';
 import { TABLES } from '../../constants/db';
@@ -380,7 +380,7 @@ export const getRun = async (runId: string) => {
   return { ...run, codes, attempts, workerLog: lines.slice(-60) };
 };
 
-export const engineConfig = async () => {
+export const engineConfig = async (rapidAllowed = false) => {
   const reasons = (await q<{ reason: string }>(`SELECT reason FROM \`${TABLES.D2C_REPUNCH_ORDERS}\` WHERE reason IS NOT NULL GROUP BY reason HAVING COUNT(*) >= 3 ORDER BY COUNT(*) DESC LIMIT 50`)).map((r) => r.reason);
   const ucReady = repunchUcConfigured();
   let wafWait = 0;
@@ -390,5 +390,6 @@ export const engineConfig = async () => {
     routes: REPUNCH_CHANNEL_ROUTES.map((r) => ({ target: r.target, sources: [...r.sources] })),
     uniwareLoginSet: ucReady, createEnabled: env.d2cRepunch.createEnabled, wafWaitSeconds: wafWait,
     queueDepth: queue.length + (working ? 1 : 0), ticketMinutes: REPUNCH_TICKET_TTL_SECONDS / 60,
+    rapidAllowed, rapidCooldownChoices: [...REPUNCH_RAPID_COOLDOWN_CHOICES],
   };
 };

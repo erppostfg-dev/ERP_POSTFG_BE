@@ -186,6 +186,8 @@ export const D2C_REPUNCH_ROUTES = {
   RUNS: '/engine/runs',
   RUN_ONE: '/engine/runs/:runId',
   RUN_STOP: '/engine/runs/:runId/stop',
+  RAPID_PREFLIGHT: '/rapid/preflight',
+  RAPID_RUN: '/rapid/run',
 } as const;
 
 export const REPUNCH_FILTERS = {
