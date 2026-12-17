@@ -120,7 +120,7 @@ describe('night copy', () => {
 
   it('copies repunches (export UNION tracking), courier rows, flattened shipments, refunds per key form, courier groups', async () => {
     const r = await copy();
-    expect(r).toMatchObject({ repunchesRead: 2, recovered: 1, ordersWritten: 3, refundKeys: 3, refundsBlocking: 1, invertedFixed: 1 });
+    expect(r).toMatchObject({ repunchesRead: 2, recovered: 1, ordersWritten: 3, refundKeys: 4, refundsBlocking: 1, invertedFixed: 1 });
     const one = await order('7001');
     expect(one).toMatchObject({ display_order_code: '7001', reason: 'Intransit_delay', requested_by: 'ops.person@mcaffeine.com', source: 'pipeline', suffix: 0, origin: 'sale_orders' });
     expect(Number(one.was_inverted)).toBe(1);
@@ -132,7 +132,8 @@ describe('night copy', () => {
     expect(await count('d2c_repunch_courier_groups')).toBe(2);
     const [state] = await rows<{ value: string | Record<string, unknown> }>('SELECT value FROM app_state WHERE state_key = ?', [D2C_REPUNCH_COPY.KEY]);
     const v = typeof state.value === 'string' ? JSON.parse(state.value) as Record<string, unknown> : state.value;
-    expect(String(v.newestOrderDate)).toContain('2026-11-21');
+    // The read-from date moves only on export rows (9009_1 of 21 Nov came from tracking: the export is read incrementally).
+    expect(String(v.newestOrderDate)).toContain('2026-11-20');
   });
 
   it('a re-run takes changes (new status, new courier row) and duplicates nothing', async () => {

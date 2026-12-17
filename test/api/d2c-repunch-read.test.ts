@@ -50,7 +50,7 @@ describe('meta + summary', () => {
     expect(body.data.span).toMatchObject({ min: '2026-11-20', max: '2026-12-02', rows: 3 });
     expect(body.data.options.channel).toEqual(['HYPHEN_D2C', 'MCAFFEINE_D2C']);
     expect(body.data.options.courier).toEqual(['Delhivery', 'Shadowfax']);
-    expect(body.data.copy).toEqual({ lastRunAt: null, newestOrderDate: null, error: null });
+    expect(body.data.copy).toEqual({ lastRunAt: null, newestOrderDate: null, error: null, health: null });
   });
 
   it('summary: KPIs, delivered rate over settled, breakdowns; filters narrow it', async () => {

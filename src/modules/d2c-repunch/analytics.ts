@@ -76,6 +76,8 @@ export const repunchMeta = () => kept('meta', async () => {
   };
 });
 
+const LABEL_COLS = new Set(['bucket', 'reason', 'courier', 'status', 'origin', 'orig', 'rp', 'requester', 'channel', 'shape', 'ndrReason', 'state']);
+
 /** Everything the Analytics tabs draw, for one filter set (his summary, one call). */
 export const repunchSummary = (f: RepunchFilters, grain: RepunchGrain) => kept(`summary:${grain}:${JSON.stringify(f)}`, async () => {
   const { sql: w, params: p } = whereOf(f);
@@ -110,7 +112,9 @@ export const repunchSummary = (f: RepunchFilters, grain: RepunchGrain) => kept(`
               COUNT(*) n FROM ${O}${w} GROUP BY 1 ORDER BY n DESC LIMIT ${L.NDR_TOP}`),
     q(`SELECT COALESCE(state, '${E.UNKNOWN}') state, COUNT(*) n, ${outcome} FROM ${O}${w} GROUP BY 1 ORDER BY n DESC LIMIT ${L.TOP_SHORT}`),
   ]);
-  const ints = (rows: Row[]) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([key, v]) => [key, typeof v === 'string' || v === null ? v : num(v)])));
+  // Counts / sums arrive as strings for BIGINT / DECIMAL (driver bigNumberStrings): every column is a number except the
+  // label columns (a bucket like 2026-11, a reason, a courier ...), which stay text.
+  const ints = (rows: Row[]) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([key, v]) => [key, LABEL_COLS.has(key) || v === null ? v : num(v)])));
   return {
     kpi: { ...kpi, settled, deliveredRate: settled ? kpi.delivered / settled : null, rtoRate: settled ? kpi.rto / settled : null },
     period: ints(period), periodReason: ints(periodReason), reason: ints(reason),

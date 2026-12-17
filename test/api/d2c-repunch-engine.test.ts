@@ -146,7 +146,7 @@ describe('run', () => {
     expect((await api().post('/api/v1/d2c-repunch/engine/runs/NOPE/stop').set('Cookie', me.cookie)).status).toBe(404);
   });
 
-  it('a "duplicate" answer is verified with get; not there = next suffix; a second check now sees the cooldown', async () => {
+  it('a "duplicate" answer is verified with get; not there = next suffix; a re-check skips it (newer order, or cooldown from our log)', async () => {
     const me = await loginAs('admin');
     sw.createEnabled = true;
     uc.createAnswers.push({ ok: false, fail: '{"errors":[{"code":"DUPLICATE_SALE_ORDER"}]}', parsed: null });
@@ -154,8 +154,13 @@ describe('run', () => {
     await run(me.cookie, { pairs: '2003 15-12-2026', reason: 'NDR', ticket: pf.ticket });
     await repunchWorkerIdle();
     expect(uc.created.map((p) => (p as { saleOrder: { code: string } }).saleOrder.code)).toEqual(['2003_1', '2003_2']);
+    // Same list date: the new 2003_2 is newer than the list (his order of checks: newer-order before cooldown).
     const again = (await preflight(me.cookie, { pairs: '2003 15-12-2026', reason: 'NDR' })).body.data;
-    expect(again.results[0].verdict).toBe('SKIPPED_COOLDOWN');
+    expect(again.results[0]).toMatchObject({ verdict: 'SKIPPED_NEWER_EXISTS' });
+    expect(String(again.results[0].detail)).toContain('2003_2');
+    // A later list date: no newer order, but our own log knows the create from minutes ago -> cooldown.
+    const later = (await preflight(me.cookie, { pairs: '2003 31-12-2099', reason: 'NDR' })).body.data;
+    expect(later.results[0].verdict).toBe('SKIPPED_COOLDOWN');
   });
 
   it('restart sweep closes our queued / running runs, never the console rows', async () => {

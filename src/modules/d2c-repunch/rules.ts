@@ -135,6 +135,8 @@ const ISO = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:(T| )(\d{1,2}):(\d{1,2}):(\d{1,2})(?
 /** -> epoch milliseconds, or null. A date / time without a zone is read as UTC (as his port). */
 export const parseTimestamp = (val: unknown): number | null => {
   if (!truthy(val)) return null;
+  // A DATETIME from our own DB (driver timezone 'Z'): its UTC fields ARE the stored wall clock, same as the text form.
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.getTime();
   if (typeof val === 'number') {
     if (val > 1e15) return null;
     return Math.trunc(val > 1e12 ? val : val * 1000);

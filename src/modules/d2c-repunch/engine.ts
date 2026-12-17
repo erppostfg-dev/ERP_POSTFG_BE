@@ -42,7 +42,7 @@ const IST_MS = 5.5 * 3_600_000;
 const istNowMs = () => Date.now() + IST_MS;
 const istNow = () => new Date(istNowMs()).toISOString().slice(0, 19).replace('T', ' ');
 const chunks = <X,>(xs: X[], n: number): X[][] => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
-const s = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+const s = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'string' ? v : typeof v === 'number' ? String(v) : v instanceof Date ? v.toISOString().slice(0, 19).replace('T', ' ') : '');
 const q = <R,>(sql: string, params: unknown[] = []): Promise<R[]> => AppDataSource.query<R[]>(sql, params);
 
 export const cleanCodes = (codes: readonly unknown[]): string[] => {

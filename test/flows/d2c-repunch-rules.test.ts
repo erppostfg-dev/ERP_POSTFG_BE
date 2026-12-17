@@ -149,6 +149,9 @@ describe('8. timestamps', () => {
   it('parses', () => {
     expect(parseTimestamp(1700000000000)).toBe(1700000000000);
     expect(parseTimestamp(1700000000)).toBe(1700000000000);
+    // A DATETIME read back from our DB arrives as a Date (driver timezone 'Z'): same ms as its text form.
+    expect(parseTimestamp(new Date(Date.UTC(2026, 10, 1, 10, 0)))).toBe(parseTimestamp('2026-11-01 10:00:00'));
+    expect(parseTimestamp(new Date('nope'))).toBeNull();
     expect(parseTimestamp(1e16)).toBeNull();
     expect(parseTimestamp('2026-12-02T19:01:45Z')).not.toBeNull();
     expect(parseTimestamp('2026-12-02 19:01:45')).not.toBeNull();
