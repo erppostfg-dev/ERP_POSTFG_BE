@@ -162,7 +162,7 @@ export const listOpenPos = async (onlyUids?: number[]) => {
   const pos = await AppDataSource.query<Raw[]>(
     `SELECT p.uid, p.poNumber, p.poDate, p.channel, p.poGroup, p.location, p.facility, p.statusPlanning, p.statusWarehouse,
             p.currentAppointmentDate, p.firstAppointmentDateCOPT, p.labelsLink, p.orderNo1, p.facilityId, p.pickListNo,
-            f.code facilityCode, (f.intransit_type = ? AND f.parent_facility_id IS NULL AND f.is_active = 1) isMother,
+            f.code facilityCode, f.parent_facility_id parentFacilityId, (f.intransit_type = ? AND f.parent_facility_id IS NULL AND f.is_active = 1) isMother,
             d.channel_location_code locCode, d.city, COALESCE(NULLIF(TRIM(d.consignee_pin_code), ''), TRIM(d.buyer_pin_code)) pin,
             r.po_type poType, r.priority, r.closing_tat_days closingTat, r.min_fill_pct minFill, r.partial_allowed partialAllowed,
             r.delivery_type deliveryType, r.assume_appointment_days assumeDays
@@ -233,7 +233,9 @@ export const listOpenPos = async (onlyUids?: number[]) => {
     const hit = tries.find(([v]) => !!v);
     const rateCity = hit?.[0] ?? null;
     const rateCityFrom = hit?.[1] ?? null;
-    const lane = rateCity && p.facilityId !== null ? laneMap.get(`${num(p.facilityId)}\u0001${rateCity.toLowerCase()}`) : undefined;
+    // a child warehouse in the same building (MUM_Warehouse2 under MUM_WAREHOUSE2, user 2026-12-17) ships on its mother's lanes
+    const laneOf = (id: unknown) => (rateCity && id !== null && id !== undefined ? laneMap.get(`${num(id)}\u0001${rateCity.toLowerCase()}`) : undefined);
+    const lane = laneOf(p.facilityId) ?? laneOf(p.parentFacilityId);
     const mode = lane ? OPW_OPEN.MODES.find((m) => lane[m.col] !== null && lane[m.col] !== undefined) : undefined;
     const laneDays = mode && lane ? num(lane[mode.col]) : null;
     const pickup = str(p.deliveryType) === OPW_DELIVERY.PICKUP;

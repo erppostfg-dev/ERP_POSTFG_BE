@@ -107,3 +107,16 @@ describe('deadline and critical dispatch', () => {
     expect(deadlineOf({ currentAppointment: null, firstAppointment: null, expiry: null, poDate: '2026-12-01', closingTatDays: 0 })).toEqual({ deadline: '2026-12-01', source: 'closing_tat' });
   });
 });
+
+describe('lanes of a child warehouse', () => {
+  it('a child warehouse with no lane of its own uses its mother warehouse lane (same building)', async () => {
+    const mother = await insert('master_facilities', { code: 'MUM_WAREHOUSE2', name: 'Bhiwandi', is_active: 1, source: 'manual', uniware_export: 0, intransit_type: 'MWH' });
+    const child = await insert('master_facilities', { code: 'MUM_Warehouse2', name: 'Bhiwandi child', is_active: 1, source: 'manual', uniware_export: 0, intransit_type: 'MWH', parent_facility_id: mother });
+    await insert('opw_rate_cities', { name: 'Mumbai' });
+    await insert('opw_pincode_rate_cities', { pincode: '400001', rate_city: 'Mumbai' });
+    await insert('opw_lanes', { facility_id: mother, rate_city: 'Mumbai', ptl_days: 3, train_days: null, ftl_days: null });
+    await po('CHILD', { facility: 'MUM_Warehouse2', facilityId: child });
+    const [r] = (await list()).rows;
+    expect(r).toMatchObject({ warehouse: 'MUM_Warehouse2', rateCity: 'Mumbai', laneMode: 'PTL', laneDays: 3 });
+  });
+});
