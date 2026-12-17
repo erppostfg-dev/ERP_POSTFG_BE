@@ -26,6 +26,7 @@ import { startSoCancel } from './modules/so-actions/so-cancel.service';
 import { startDataSyncTimer } from './modules/pepims-sync/sync-runner';
 import { startUniwareSkuSyncTimer } from './modules/uniware-sku-sync/runner';
 import { startAnalyticsNightTimer } from './modules/analytics/night';
+import { startD2cRepunchCopyTimer } from './modules/d2c-repunch/copy.service';
 import { resumeManualQueue } from './modules/manual-upload/manual-upload.service';
 import { recheckInReview } from './modules/po-review/recheck.service';
 import { holdForIntake, kickRelease } from './modules/po-intake-control/intake-release.service';
@@ -155,6 +156,8 @@ const start = async (): Promise<void> => {
   if (AppDataSource.isInitialized && !env.laptopMode) startUniwareSkuSyncTimer();
   // Operations Analytics night insights (2026-12-15): ~05:30 IST, reads POs, writes one app_state row; never on a laptop.
   if (AppDataSource.isInitialized && !env.laptopMode) startAnalyticsNightTimer();
+  // D2C Repunching night copy (2026-12-17): 03:00 IST, only with D2C_REPUNCH_COPY_ENABLED=true; not on a laptop.
+  if (AppDataSource.isInitialized && !env.laptopMode) startD2cRepunchCopyTimer();
 
   // PO jobs worker (2026-10-26): with QUEUE_MODE=sqs + WORKER_IN_SERVER=true this process also takes the queued jobs;
   // otherwise the separate `npm run worker` does (EC2: its own pm2 process).

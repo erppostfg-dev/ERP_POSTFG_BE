@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { CACHE } from '../constants/cache';
+import { D2C_REPUNCH_COPY } from '../constants/d2c-repunch';
 import { PEPIMS_DATABASE } from '../constants/db';
 import { ERROR_CODES } from '../constants/errors';
 import { GMAIL_PACE, GMAIL_SAFETY } from '../constants/gmail-intake';
@@ -427,6 +428,19 @@ export const env = {
   // IST) and writing at all, default OFF; mode: what the nightly run and Sync now do, report (default: report only,
   // nothing written) or apply. Writes only where the app's database is DATA_SYNC_TARGET_DB (prod); elsewhere (dev) only
   // report runs. prefgDb: Pre-FG's database, READ for the "missing in Pre-FG" list (empty = no Pre-FG list).
+  // D2C Repunching night copy (2026-12-17, constants/d2c-repunch.ts D2C_REPUNCH_COPY): OFF unless
+  // D2C_REPUNCH_COPY_ENABLED=true (needs SELECT on the 4 warehouse tables for our DB login); never on a laptop. The source
+  // tables (schema.table, same DB host + login) can be changed; tests point them at their own copy.
+  d2cRepunch: {
+    copyEnabled: (process.env.D2C_REPUNCH_COPY_ENABLED ?? '').trim().toLowerCase() === 'true',
+    since: (process.env.D2C_REPUNCH_COPY_SINCE ?? '').trim() || D2C_REPUNCH_COPY.DEFAULT_SINCE,
+    sources: {
+      saleOrders: (process.env.D2C_REPUNCH_SRC_SALE_ORDERS ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.SALE_ORDERS,
+      tracking: (process.env.D2C_REPUNCH_SRC_TRACKING ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.TRACKING,
+      courierGroups: (process.env.D2C_REPUNCH_SRC_COURIER_GROUPS ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.COURIER_GROUPS,
+      refunds: (process.env.D2C_REPUNCH_SRC_REFUNDS ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.REFUNDS,
+    },
+  },
   // Night insights for Operations Analytics (2026-12-15): ON unless ANALYTICS_NIGHT_ENABLED=false; never on a laptop.
   analyticsNight: { enabled: (process.env.ANALYTICS_NIGHT_ENABLED ?? '').trim().toLowerCase() !== 'false' },
   uniwareSkuSync: {

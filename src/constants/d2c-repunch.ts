@@ -123,3 +123,48 @@ export const REPUNCH_TEXT = {
   TICKET_OTHER_LIST: (n: number, signed: number | string) =>
     `These are not the orders the checks approved. ${n} code(s) were submitted; the checks covered ${signed}. Run the checks again for the list you want to repunch.`,
 } as const;
+
+/*
+ * Night copy (2026-12-17, user: the data lives in OUR DB). Port of his etl.py + backfill_from_sheet.py, but incremental
+ * (his rebuilt everything each time). Two warehouse traps it keeps: `Created` is the real repunch time but NOT indexed
+ * (filtering on it alone scans 69M rows and drops the connection), so every query filters on an indexed column (Order
+ * Date, Channel Name, Display Order Code); and the sale-order export lost ~36% of repunches that the courier tracking
+ * table still has, so the repunch list is the UNION of both.
+ */
+export const D2C_REPUNCH_COPY = {
+  /** app_state key: last run, the newest order date copied, counts, error. */
+  KEY: 'd2c-repunch-copy',
+  /** First run (no state): copy repunches with an order date from here (his config `since`). */
+  DEFAULT_SINCE: '2026-07-01',
+  /** Each night re-reads this many days before the newest order date already copied (late rows, status changes). */
+  OVERLAP_DAYS: 3,
+  /** Courier rows are re-read for repunches created in the last N days (their shipments still move). */
+  TRACKING_REFRESH_DAYS: 45,
+  /** Display codes per IN (...) lookup on the tracking table (idx on the display code). */
+  CHUNK: 800,
+  /** Rows per insert in our DB. */
+  WRITE_BATCH: 1000,
+  START_IST: { HOUR: 3, MINUTE: 0 },
+  END_HOUR_IST: 7,
+  CHECK_MS: 10 * 60_000,
+  /** Warehouse tables (schema.table on the same RDS host as POST_FG). */
+  SOURCES: {
+    SALE_ORDERS: 'mcaff_prod.uniware_api_sale_orders_all',
+    TRACKING: 'mcaff_prod.lmd_courier_tracking',
+    /** pep_ops copy (74 rows), NOT mcaff_custom's (38, misses every DND courier). */
+    COURIER_GROUPS: 'pep_ops.cost_courier_group_master',
+    /** No indexes on it: one full scan per night, never per order. */
+    REFUNDS: 'PEP_CLS.refund_all_brands',
+  },
+  /** A courier not in the master. */
+  UNMAPPED_GROUP: 'Unmapped',
+} as const;
+
+/** Where a repunch row came from: the sale-order export, or recovered from courier tracking. */
+export const REPUNCH_ORIGIN = { SALE_ORDERS: 'sale_orders', TRACKING: 'tracking' } as const;
+/** How it was punched: 'pipeline' = carries the sheet / console signature (a reason or a requester email), else 'other'. */
+export const REPUNCH_SOURCE = { PIPELINE: 'pipeline', OTHER: 'other' } as const;
+/** Who wrote an attempt / run row: imported from his console, or made here. */
+export const REPUNCH_ROW_ORIGIN = { CONSOLE: 'console', POSTFG: 'postfg' } as const;
+/** A reason is a short single token (Intransit_delay, NDR_delay ...); longer = Shopify cart metadata in Gift Message. */
+export const REPUNCH_REASON_MAX = 40;

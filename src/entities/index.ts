@@ -55,3 +55,4 @@ export * from './auth.entities';
 export * from './common.entities';
 export * from './uniware-sku-sync-run.entity';
 export * from './po-working.entities';
+export * from './d2c-repunch.entities';
