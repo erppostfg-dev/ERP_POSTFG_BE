@@ -14,6 +14,7 @@ import { appError } from '../utils/AppError';
 import { listChannelCustomers } from '../modules/masters/channel-customers.service';
 import { listChannelSkus } from '../modules/masters/channel-skus.service';
 import { listPepSkus } from '../modules/masters/pep-skus.service';
+import { discontinuedCsv, discontinuedOrders, setLifecycle } from '../modules/masters/sku-shared-fields';
 import { listChannelWarehouses, listPepWarehouses } from '../modules/masters/warehouses.service';
 import { editTransferRoute, listTransferRoutes } from '../modules/masters/transfer-routes.service';
 import { importRoutesUpload, previewRoutesUpload, routesTemplateCsv, UploadFile } from '../modules/masters/transfer-routes-upload';
@@ -24,6 +25,8 @@ import { testCodesOf } from '../modules/d2c-transfers/test-mode';
 /*
  * Masters routes: ALL master-data endpoints live here, one block per screen, each guarded by its own page key.
  *   GET /masters/pep-skus   every PEP SKU (master_skus), sorted by pep_code. Viewer on /masters/pep-skus.
+ *   POST /masters/pep-skus/:id/lifecycle        { status: continue | discontinued } (2026-12-17; shared, logged). Editor.
+ *   GET  /masters/pep-skus/discontinued-orders  ?from=&to=&format=csv: discontinued SKUs on channel POs. Viewer.
  *                           { data: PepSkuItem[], meta: { total } }
  *   GET /masters/channel-skus   every channel SKU mapping (master_channel_skus), sorted by channel, channel code.
  *                               Viewer on /masters/channel-skus. { data: ChannelSkuItem[], meta: { total } }
@@ -154,6 +157,15 @@ router.get(MASTER_ROUTES.CHANGES, requireAuth, requirePage(PAGE.MASTERS, ACCESS_
 });
 
 // ---- PEP SKU master ---------------------------------------------------------
+router.post(MASTER_ROUTES.PEP_SKU_LIFECYCLE, requireAuth, editorOf(PAGE.PEP_SKUS), ok((req) => setLifecycle(req.params.id, req.body, actor(req))));
+router.get(MASTER_ROUTES.DISCONTINUED_ORDERS, requireAuth, requirePage(PAGE.PEP_SKUS, ACCESS_LEVEL.VIEWER), (req, res, next) => {
+  discontinuedOrders(req.query as Record<string, unknown>).then((data) => {
+    if (req.query.format !== 'csv') return void res.json({ data });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="discontinued-skus-on-pos${data.from ? `-${data.from}` : ''}${data.to ? `-to-${data.to}` : ''}.csv"`);
+    res.send(discontinuedCsv(data.rows));
+  }).catch(next);
+});
 router.get(MASTER_ROUTES.PEP_SKUS, requireAuth, requirePage(PAGE.PEP_SKUS, ACCESS_LEVEL.VIEWER), async (_req, res, next) => {
   try {
     const items = await cached(CACHE_NS.MASTERS, 'pep-skus', listPepSkus);

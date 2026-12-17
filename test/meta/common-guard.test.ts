@@ -12,6 +12,12 @@ import { ROOT } from '../setup/load-env';
  */
 const DIR = path.join(ROOT, 'src/migrations');
 const REGISTRY = 'CommonRegistry';
+/**
+ * 2026-12-17: migrations allowed to add shared SKU fields to a schema's OWN common_skus (dev / test). Each must check
+ * TABLE_TYPE = 'BASE TABLE' first (a linked common_skus is a view: erp-common-db adds the columns in pep_erp).
+ */
+const SHARED_FIELD_MIGRATIONS = ['CommonSkuFields'];
+const isSharedFieldMigration = (f: string) => SHARED_FIELD_MIGRATIONS.some((n) => f.replace(/\.ts$/, '').endsWith(`-${n}`));
 /** ALTER TABLE `master_skus` DROP FOREIGN KEY ..., also as a TS migration writes it (with \` inside a template string). */
 const DROP_FK = /ALTER\s+TABLE\s+\\?`?(master_skus|master_facilities)\\?`?\s+DROP\s+FOREIGN\s+KEY/i;
 const stamp = (file: string): number => Number(/^(\d+)-/.exec(file)?.[1] ?? NaN);
@@ -32,7 +38,9 @@ describe('shared registry guard', () => {
     for (const f of after) {
       const text = fs.readFileSync(path.join(DIR, f), 'utf8');
       const hit = objects.exec(text);
-      if (hit) problems.push(`${f}: names ${hit[1]} (registry objects change only through erp-common-db)`);
+      if (isSharedFieldMigration(f)) {
+        if (!/TABLE_TYPE/.test(text) || !/BASE TABLE/.test(text)) problems.push(`${f}: a shared field migration must change only a BASE TABLE common_skus`);
+      } else if (hit) problems.push(`${f}: names ${hit[1]} (registry objects change only through erp-common-db)`);
       if (pepErp.test(text)) problems.push(`${f}: names pep_erp`);
       if (DROP_FK.test(text)) problems.push(`${f}: drops a foreign key of master_skus / master_facilities`);
     }

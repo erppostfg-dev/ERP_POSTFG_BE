@@ -38,6 +38,8 @@ export interface RawRow {
   /** File row (header = 1) or form line number. */
   row: number;
   channel: string;
+  /** Upload: the Channel cell was blank (channel = D2C_UPLOAD_CHANNEL, or the warehouse channel that has To). */
+  channelBlank?: boolean;
   location: string;
   /** Form: details_channels.id picked from the options (wins over `location`). */
   locationId?: string;
@@ -262,7 +264,7 @@ const locationsNamed = (text: string, channel: string, m: D2cMasters): LocationM
 };
 
 /**
- * Upload (2026-12-15): the CSV has no Channel column, every row is D2C_UPLOAD_CHANNEL. When To is not one of its
+ * Upload with a blank Channel (2026-12-15 / 12-16): the row is D2C_UPLOAD_CHANNEL. When To is not one of its
  * locations, the other transfer channel that has it is used (the warehouse channels KOL_WAREHOUSE, MUM_WAREHOUSE2,
  * GGN_WAREHOUSE carry the warehouse-to-warehouse locations). Matches in 2+ channels are narrowed to an active route from
  * the sender; still 2+ = null with a message naming them; none = null (the usual "not a transfer location" error).
@@ -323,8 +325,8 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
     else if (!res.sender.allowTransfer) err('sender', `Dispatch facility ${res.sender.code} is not allowed for internal transfers (Masters > Warehouses)`);
   }
 
-  // upload: To not a McaffeineB2C location -> the warehouse channel that has it (2026-12-15)
-  if (o.upload && res.channel && lower(res.channel) === lower(D2C_UPLOAD_CHANNEL)) {
+  // upload, Channel blank: To not a McaffeineB2C location -> the warehouse channel that has it (2026-12-15)
+  if (o.upload && r.channelBlank !== false && res.channel && lower(res.channel) === lower(D2C_UPLOAD_CHANNEL)) {
     const other = uploadChannelFor(r, res.sender, m);
     if (other.channel) res.channel = other.channel;
     else if (other.error) {
