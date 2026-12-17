@@ -10,6 +10,7 @@ import { istClock, readKey, saveKey } from '../pepims-sync/sync-runner';
 import { refundBlocks, refundKeyForms } from './refunds';
 import { bestSheetByCode, cleanCode, flattenShipments, isTargetChannel, splitReasonEmail, toDbDate, type TrackRow } from './copy-rows';
 import { suffixOf } from './rules';
+import { checkCopyHealth, type CopyHealth } from './health';
 
 /*
  * D2C Repunching night copy (2026-12-17, user: the warehouse data goes into OUR DB; port of his etl.py +
@@ -21,7 +22,7 @@ import { suffixOf } from './rules';
  */
 
 type Row = Record<string, unknown>;
-interface CopyState { lastRunAt?: string | null; lastDay?: string | null; newestOrderDate?: string | null; last?: CopyReport | null; error?: string | null }
+interface CopyState { lastRunAt?: string | null; lastDay?: string | null; newestOrderDate?: string | null; last?: CopyReport | null; error?: string | null; health?: CopyHealth | null }
 
 export interface CopyReport {
   apply: boolean; since: string; ms: number;
@@ -252,7 +253,10 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
     }
 
     r.ms = Date.now() - t0;
-    if (o.apply) await saveKey(C.KEY, { ...state, lastRunAt: new Date().toISOString(), newestOrderDate: newest, last: r, error: null });
+    // His verify_snapshot checks on what was just written (a failed check = a warning + a note on the pages, the copy stays).
+    const health = o.apply ? await checkCopyHealth().catch((e: unknown) => { logError(LOG_SOURCE.APP, '[d2c-repunch-copy] checks could not run', e); return null; }) : null;
+    if (health && !health.ok) log.warn(LOG_SOURCE.APP, '[d2c-repunch-copy] checks failed', { failed: health.checks.filter((c) => !c.ok).map((c) => `${c.label}: ${c.detail}`), fix: 'look at the warehouse source tables / the copy rules before trusting the pages' });
+    if (o.apply) await saveKey(C.KEY, { ...state, lastRunAt: new Date().toISOString(), newestOrderDate: newest, last: r, error: null, health });
     say(`[d2c-repunch-copy] read ${r.repunchesRead} + recovered ${r.recovered} repunches, ${r.trackingRows} courier rows for ${r.trackingCodes} codes, ${r.refunds} refunds -> ${r.refundKeys} keys, ${r.courierGroups} couriers in ${r.ms} ms`);
     log.info(LOG_SOURCE.APP, '[d2c-repunch-copy] done', { ...r, unmappedCouriers: r.unmappedCouriers.length });
     return r;

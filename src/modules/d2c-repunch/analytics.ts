@@ -5,6 +5,7 @@ import {
   REPUNCH_STATUS as ST, type RepunchFilterKey, type RepunchGrain,
 } from '../../constants/d2c-repunch';
 import { readKey } from '../pepims-sync/sync-runner';
+import type { CopyHealth } from './health';
 
 /*
  * D2C Repunching read pages (2026-12-17): port of his /api/meta, /api/summary, /api/explorer and /api/order, on OUR
@@ -63,10 +64,10 @@ export const repunchMeta = () => kept('meta', async () => {
     `SELECT DISTINCT ${col} v FROM ${O} WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' ORDER BY 1 LIMIT ${limit}`)).map((r) => String(r.v));
   const [span] = await AppDataSource.query<{ min: string | null; max: string | null; n: number }[]>(
     `SELECT DATE_FORMAT(MIN(created_at), '%Y-%m-%d') min, DATE_FORMAT(MAX(created_at), '%Y-%m-%d') max, COUNT(*) n FROM ${O}`);
-  const copy = await readKey<{ lastRunAt?: string; newestOrderDate?: string; error?: string | null }>(D2C_REPUNCH_COPY.KEY);
+  const copy = await readKey<{ lastRunAt?: string; newestOrderDate?: string; error?: string | null; health?: CopyHealth | null }>(D2C_REPUNCH_COPY.KEY);
   return {
     span: { min: span.min, max: span.max, rows: Number(span.n) },
-    copy: { lastRunAt: copy.lastRunAt ?? null, newestOrderDate: copy.newestOrderDate ?? null, error: copy.error ?? null },
+    copy: { lastRunAt: copy.lastRunAt ?? null, newestOrderDate: copy.newestOrderDate ?? null, error: copy.error ?? null, health: copy.health ?? null },
     options: {
       channel: await distinct('channel'), reason: await distinct('reason'), courier: await distinct('rp_courier_group'), status: await distinct('rp_status'),
       requester: await distinct('requested_by'), state: await distinct('state', 60), source: await distinct('source'), origin: await distinct('origin'),

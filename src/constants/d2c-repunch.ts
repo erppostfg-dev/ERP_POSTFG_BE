@@ -217,6 +217,16 @@ export const REPUNCH_LIMITS = { PAGE_SIZE: 100, MAX_PAGE_SIZE: 500, SEARCH_MAX: 
 
 /** courier_final_status values (the courier feed's own words). */
 export const REPUNCH_STATUS = { DELIVERED: 'Delivered', RTO: 'RTO', MOVING: ['In Transit', 'Pending'] } as const;
+/** Night-copy checks (his verify_snapshot.py thresholds; volume floors left out: our copy starts 1 Jul). */
+export const REPUNCH_COPY_HEALTH = {
+  MIN_COURIER_GROUPS: 8,
+  NO_AWB_PCT_MAX: 3,
+  DELIVERED_PCT_MIN: 60,
+  /** The delivered rate is judged only from this many Delivered + RTO repunches up. */
+  MIN_CLOSED: 500,
+  MIN_REASONS: 14,
+} as const;
+
 /** Labels for empty values in the charts. */
 export const REPUNCH_EMPTY = { NO_AWB: '(no AWB)', NOT_FOUND: '(not found)', NONE: '(none)', NOT_CAPTURED: '(not captured)', UNKNOWN: '(unknown)', NO_ORIGINAL: '(no original found)', NO_NDR: '(no NDR recorded)' } as const;
 
