@@ -224,6 +224,9 @@ export const ERRORS = {
   MASTER_ADD_NOT_ALLOWED: define(403, (who: string) => `Only ${who} can change this master`),
   MASTER_HISTORY_BAD_REQUEST: define(400, (what: string) => `Masters history: ${what}`),
   MASTER_ROW_NOT_FOUND: define(404, (type: string, id: string) => `No ${type} row ${id}`),
+  /** 2026-12-17: common_skus has no category / subcategory / lifecycle_status yet (prod: erp-common-db/14_add_sku_fields.cjs). */
+  SKU_SHARED_FIELDS_NOT_READY: define(409, () => 'Continue / Discontinued is not switched on yet: the shared SKU list does not have it (ask the ERP team)'),
+  SKU_NOT_LINKED: define(409, (code: string) => `${code} is not linked to the shared SKU list yet: it is linked by the next Uniware sync`),
   MASTER_EDIT_CONFLICT: define(409, () => 'Someone else changed this row while you were editing: reload it and save again'),
   // Masters bulk upload (2026-11-27)
   MASTER_BULK_NOT_SUPPORTED: define(400, (type: string, ok: string) => `Bulk upload is not available for "${type}" yet (now: ${ok})`),

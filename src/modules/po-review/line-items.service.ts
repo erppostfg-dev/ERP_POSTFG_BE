@@ -6,6 +6,7 @@ import { appError } from '../../utils/AppError';
 import { readS3Json } from '../email-intake/s3-mirror.service';
 import { verifyStates } from '../po-verify/po-verify.service';
 import { Num, ProcessedLine, ProcessedPo } from '../po-processing/common/processed-po';
+import { discontinuedCodes } from '../masters/sku-shared-fields';
 
 /*
  * Line items download (user, 2026-10-26): every line of the ticked processed POs, one row per line, for the screen to
@@ -52,6 +53,8 @@ export interface LineItemRow {
   /** True only when the PO was verified (Verify & approve); false otherwise (user, 2026-10-26: just True / False). */
   isVerified: boolean;
   s3Missing: boolean;
+  /** 2026-12-17: the SKU is Discontinued in the shared SKU list (a label only). */
+  discontinued: boolean;
 }
 
 const round2 = (x: number) => Math.round(x * 100) / 100;
@@ -102,6 +105,7 @@ export const lineItems = async (ids: string[]): Promise<LineItemRow[]> => {
 
   const ordered = ids.map((id) => ok.find((u) => String(u.id) === id)!);
   const verify = new Map((await verifyStates(ids)).items.map((v) => [v.uploadId, v.state === PO_VERIFY_STATE.VERIFIED]));
+  const discontinued = await discontinuedCodes();
   // The PO's own JSON from S3, a few at a time (the slow part).
   const files = await inBatches(ordered, LINE_ITEMS.S3_PARALLEL, (u) => {
     const m = masterOf.get(String(u.poUid));
@@ -148,6 +152,7 @@ export const lineItems = async (ids: string[]): Promise<LineItemRow[]> => {
         poValue: d.poValue,
         isVerified: verify.get(String(u.id)) ?? false,
         s3Missing: !po,
+        discontinued: !!d.skuCode && discontinued.has(d.skuCode.toLowerCase()),
       };
     });
   });

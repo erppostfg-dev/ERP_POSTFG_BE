@@ -1,10 +1,12 @@
 import { AppDataSource } from '../../config/data-source';
 import { MasterSku } from '../../entities';
+import { sharedFieldsById } from './sku-shared-fields';
 
 /*
  * GET /masters/pep-skus: every row of master_skus (about 900), sorted by pep_code. The page searches and filters in
  * the browser, so no paging yet. Values are sent as stored (no clean-up): an empty column comes back as null.
- * The page's category, sub-category, filling and recipe have no column in master_skus, so they are not sent.
+ * Category / subcategory (Pre-FG's, read-only here) and Continue / Discontinued come from the shared SKU list (common_skus,
+ * 2026-12-17; null / continue until its columns exist). Filling is not sent (2026-12-17, user: not needed in Post-FG).
  * Since 2026-10-28 every other column with data is sent too (user: "if data is present, show it"): the base SKU of a
  * variant, what expiry is counted from, and the In-transit report's fields.
  */
@@ -40,11 +42,18 @@ export interface PepSkuItem {
   intransitConsider: boolean;
   /** Shown in the Bulk Orders portal (2026-11-24). */
   bulkOrderable: boolean;
+  /** Shared list (2026-12-17): Pre-FG's category / subcategory (read-only here). */
+  category: string | null;
+  subcategory: string | null;
+  /** Shared list (2026-12-17): continue / discontinued (a label only). */
+  lifecycleStatus: 'continue' | 'discontinued';
 }
 
 export async function listPepSkus(): Promise<PepSkuItem[]> {
-  const rows = await AppDataSource.getRepository(MasterSku).find({ order: { pepCode: 'ASC' } });
-  return rows.map((r) => ({
+  const [rows, shared] = await Promise.all([AppDataSource.getRepository(MasterSku).find({ order: { pepCode: 'ASC' } }), sharedFieldsById()]);
+  return rows.map((r) => {
+    const f = r.commonSkuId !== null && r.commonSkuId !== undefined ? shared.get(Number(r.commonSkuId)) : undefined;
+    return {
     id: String(r.id),
     pepCode: r.pepCode,
     productName: r.productName,
@@ -69,5 +78,9 @@ export async function listPepSkus(): Promise<PepSkuItem[]> {
     intransitCogs: r.intransitCogs,
     intransitConsider: r.intransitConsider !== false,
     bulkOrderable: r.bulkOrderable === true,
-  }));
+    category: f?.category ?? null,
+    subcategory: f?.subcategory ?? null,
+    lifecycleStatus: f?.lifecycleStatus ?? 'continue',
+    };
+  });
 }

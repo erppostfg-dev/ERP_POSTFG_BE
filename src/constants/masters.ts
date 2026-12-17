@@ -6,6 +6,10 @@
 /** Paths inside the masters router (the full URL is /api/v1/masters/<path>). */
 export const MASTER_ROUTES = {
   PEP_SKUS: '/pep-skus',
+  /** 2026-12-17: POST { status: continue | discontinued } (shared common_skus.lifecycle_status, logged). */
+  PEP_SKU_LIFECYCLE: '/pep-skus/:id/lifecycle',
+  /** 2026-12-17: discontinued SKUs on channel POs (?from=&to= PO date, ?format=csv). */
+  DISCONTINUED_ORDERS: '/pep-skus/discontinued-orders',
   CHANNEL_SKUS: '/channel-skus',
   CHANNEL_CUSTOMERS: '/channel-customers',
   /** Warehouses = our facilities (page /masters/warehouses). */
