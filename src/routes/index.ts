@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { ANALYTICS_ROUTES, BULK_ORDERS, BULK_ORDERS_TEAM, CHANNEL_PULLS, CLIENT_ERRORS, FEEDBACK, INBOUND_ROUTES, MAIL_LISTS_ROUTES, MANUAL_UPLOAD, NOTICES, OPW_ROUTES, PO_INTAKE, PO_ISSUES, PO_VERIFY, PRICE_DIFFS } from '../constants';
+import { ANALYTICS_ROUTES, D2C_REPUNCH_ROUTES, BULK_ORDERS, BULK_ORDERS_TEAM, CHANNEL_PULLS, CLIENT_ERRORS, FEEDBACK, INBOUND_ROUTES, MAIL_LISTS_ROUTES, MANUAL_UPLOAD, NOTICES, OPW_ROUTES, PO_INTAKE, PO_ISSUES, PO_VERIFY, PRICE_DIFFS } from '../constants';
 import poVerifyGate from '../modules/po-verify/po-verify.gate';
 import adminRoutes from './admin.routes';
 import amazonInboundRoutes from './amazon-inbound.routes';
@@ -27,6 +27,7 @@ import poVerifyRoutes from './po-verify.routes';
 import clientErrorsRoutes from './client-errors.routes';
 import poWorkingRoutes from './po-working.routes';
 import analyticsRoutes from './analytics.routes';
+import d2cRepunchRoutes from './d2c-repunch.routes';
 
 const router = Router();
 
@@ -59,6 +60,7 @@ router.use(CLIENT_ERRORS.BASE, clientErrorsRoutes);
 router.use(NOTICES.BASE, noticesRoutes);
 router.use(OPW_ROUTES.BASE, poWorkingRoutes);
 router.use(ANALYTICS_ROUTES.BASE, analyticsRoutes);
+router.use(D2C_REPUNCH_ROUTES.BASE, d2cRepunchRoutes);
 // Bulk Orders portal (2026-11-11): its own frontend; access = the /bulk-orders pages.
 router.use(BULK_ORDERS.BASE, bulkOrdersRoutes);
 

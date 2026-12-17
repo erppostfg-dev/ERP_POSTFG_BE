@@ -168,3 +168,45 @@ export const REPUNCH_SOURCE = { PIPELINE: 'pipeline', OTHER: 'other' } as const;
 export const REPUNCH_ROW_ORIGIN = { CONSOLE: 'console', POSTFG: 'postfg' } as const;
 /** A reason is a short single token (Intransit_delay, NDR_delay ...); longer = Shopify cart metadata in Gift Message. */
 export const REPUNCH_REASON_MAX = 40;
+
+/*
+ * Read pages (2026-12-17, port of his /api/meta, /api/summary, /api/explorer, /api/order): Analytics + Explorer & Lookup
+ * read only OUR copies (d2c_repunch_*). Filters are a whitelist: a filter name only ever reaches SQL as one of these
+ * columns. Several values = ?reason=A&reason=B; '(none)' selects empty.
+ */
+export const D2C_REPUNCH_ROUTES = {
+  BASE: '/d2c-repunch',
+  META: '/meta',
+  SUMMARY: '/summary',
+  EXPLORER: '/explorer',
+  ORDER: '/order/:code',
+} as const;
+
+export const REPUNCH_FILTERS = {
+  channel: 'channel',
+  reason: 'reason',
+  courier: 'rp_courier_group',
+  status: 'rp_status',
+  requester: 'requested_by',
+  state: 'state',
+  suffix: 'suffix',
+  source: 'source',
+  origin: 'origin',
+  origStatus: 'orig_status',
+} as const;
+export type RepunchFilterKey = keyof typeof REPUNCH_FILTERS;
+export const REPUNCH_FILTER_KEYS = Object.keys(REPUNCH_FILTERS) as RepunchFilterKey[];
+export const REPUNCH_NONE = '(none)';
+
+export const REPUNCH_QUERY = { FROM: 'from', TO: 'to', GRAIN: 'grain', SEARCH: 'search', PAGE: 'page', SIZE: 'size', SORT: 'sort', DESC: 'desc' } as const;
+export const REPUNCH_GRAINS = ['day', 'week', 'month'] as const;
+export type RepunchGrain = (typeof REPUNCH_GRAINS)[number];
+/** MySQL DATE_FORMAT per grain (week = ISO year-week). */
+export const REPUNCH_GRAIN_FORMAT: Record<RepunchGrain, string> = { day: '%Y-%m-%d', week: '%x-W%v', month: '%Y-%m' };
+export const REPUNCH_SORTS = ['created_at', 'display_order_code', 'reason', 'rp_courier_group', 'rp_status', 'requested_by', 'channel', 'value'] as const;
+export const REPUNCH_LIMITS = { PAGE_SIZE: 100, MAX_PAGE_SIZE: 500, SEARCH_MAX: 80, OPTIONS: 400, TOP: 40, TOP_SHORT: 20, NDR_TOP: 15, CACHE_MS: 60_000 } as const;
+
+/** courier_final_status values (the courier feed's own words). */
+export const REPUNCH_STATUS = { DELIVERED: 'Delivered', RTO: 'RTO', MOVING: ['In Transit', 'Pending'] } as const;
+/** Labels for empty values in the charts. */
+export const REPUNCH_EMPTY = { NO_AWB: '(no AWB)', NOT_FOUND: '(not found)', NONE: '(none)', NOT_CAPTURED: '(not captured)', UNKNOWN: '(unknown)', NO_ORIGINAL: '(no original found)', NO_NDR: '(no NDR recorded)' } as const;

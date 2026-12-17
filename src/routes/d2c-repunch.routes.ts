@@ -1,0 +1,123 @@
+import { Request, Router } from 'express';
+import {
+  ACCESS_LEVEL, DAY_PATTERN, ERROR_CODES, errorMessage, PAGE,
+  D2C_REPUNCH_ROUTES as R, REPUNCH_FILTER_KEYS, REPUNCH_GRAINS, REPUNCH_LIMITS as L, REPUNCH_QUERY as Q, REPUNCH_SORTS,
+  type RepunchFilterKey, type RepunchGrain,
+} from '../constants';
+import { allows, resolveAccess } from '../modules/auth/access.service';
+import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
+import { repunchExplorer, repunchMeta, repunchOrder, repunchSummary, type RepunchFilters } from '../modules/d2c-repunch/analytics';
+import { appError } from '../utils/AppError';
+
+/*
+ * D2C Repunching read pages (2026-12-17), read only, on our copies (d2c_repunch_*).
+ *   GET /d2c-repunch/meta       dropdown values, date span, night copy state        (viewer of Analytics or Explorer)
+ *   GET /d2c-repunch/summary?from&to&grain=day|week|month&<filters>   everything the Analytics tabs draw (viewer of Analytics)
+ *   GET /d2c-repunch/explorer?from&to&<filters>&search&page&size&sort&desc   one page of repunch rows (viewer of Explorer)
+ *   GET /d2c-repunch/order/:code   one display order code: repunches, shipments, sheet + console history (viewer of Explorer)
+ * Filters (repeat for several; '(none)' = empty): channel, reason, courier, status, requester, state, suffix, source,
+ * origin, origStatus.
+ */
+
+const router = Router();
+const analytics = [requireAuth, requirePage(PAGE.D2C_REPUNCH_ANALYTICS, ACCESS_LEVEL.VIEWER)];
+const explorer = [requireAuth, requirePage(PAGE.D2C_REPUNCH_EXPLORER, ACCESS_LEVEL.VIEWER)];
+type Problem = { field: string; code: string; message: string };
+
+const text = (req: Request, name: string): string | undefined => {
+  const v = req.query[name];
+  const s = Array.isArray(v) ? v[0] : v;
+  return typeof s === 'string' && s.trim() ? s.trim() : undefined;
+};
+const list = (req: Request, name: string): string[] => {
+  const v = req.query[name];
+  const all = (Array.isArray(v) ? v : v === undefined ? [] : [v]).filter((x): x is string => typeof x === 'string');
+  return [...new Set(all.map((x) => x.trim()).filter(Boolean))].sort();
+};
+const fail = (problems: Problem[]) => appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+const problem = (field: string, code: keyof typeof ERROR_CODES, ...args: (string | number)[]): Problem =>
+  ({ field, code, message: errorMessage(ERROR_CODES[code], ...(args as [string])) });
+
+const parseFilters = (req: Request, problems: Problem[]): RepunchFilters => {
+  const day = (name: string) => {
+    const v = text(req, name);
+    if (v !== undefined && (!DAY_PATTERN.test(v) || Number.isNaN(Date.parse(v)))) { problems.push(problem(name, 'FIELD_NOT_DAY', name)); return undefined; }
+    return v;
+  };
+  const from = day(Q.FROM);
+  const to = day(Q.TO);
+  if (from && to && from > to) problems.push(problem(Q.FROM, 'FIELD_RANGE_REVERSED', Q.FROM, Q.TO));
+  const values: Partial<Record<RepunchFilterKey, string[]>> = {};
+  for (const key of REPUNCH_FILTER_KEYS) {
+    const vals = list(req, key).map((v) => v.slice(0, 200));
+    if (key === 'suffix' && vals.some((v) => !['0', '1', '2', '(none)'].includes(v))) problems.push(problem(key, 'FIELD_NOT_ONE_OF', key, '0, 1, 2, (none)'));
+    if (vals.length) values[key] = vals;
+  }
+  return { from, to, values };
+};
+
+router.get(R.META, requireAuth, async (req, res, next) => {
+  try {
+    // Either page is enough (the dropdowns serve both).
+    if (!req.auth) throw appError(ERROR_CODES.UNAUTHENTICATED);
+    const { id } = req.auth.user;
+    const levels = await Promise.all([PAGE.D2C_REPUNCH_ANALYTICS, PAGE.D2C_REPUNCH_EXPLORER].map((pg) => resolveAccess(id, req.auth?.roles ?? [], pg)));
+    if (!levels.some((l) => allows(l, ACCESS_LEVEL.VIEWER))) {
+      throw appError(ERROR_CODES.FORBIDDEN_PAGE, PAGE.D2C_REPUNCH_ANALYTICS, ACCESS_LEVEL.VIEWER, levels[0]).withDetails({ page: PAGE.D2C_REPUNCH_ANALYTICS, needed: ACCESS_LEVEL.VIEWER, have: levels[0] });
+    }
+    res.json({ data: await repunchMeta() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get(R.SUMMARY, ...analytics, async (req, res, next) => {
+  try {
+    const problems: Problem[] = [];
+    const f = parseFilters(req, problems);
+    const grain = (text(req, Q.GRAIN) ?? 'day') as RepunchGrain;
+    if (!REPUNCH_GRAINS.includes(grain)) problems.push(problem(Q.GRAIN, 'FIELD_NOT_ONE_OF', Q.GRAIN, REPUNCH_GRAINS.join(', ')));
+    if (problems.length) throw fail(problems);
+    res.json({ data: await repunchSummary(f, grain) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get(R.EXPLORER, ...explorer, async (req, res, next) => {
+  try {
+    const problems: Problem[] = [];
+    const f = parseFilters(req, problems);
+    const int = (name: string, dflt: number, min: number, max: number) => {
+      const v = text(req, name);
+      if (v === undefined) return dflt;
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < min || n > max) { problems.push(problem(name, 'FIELD_NOT_INT_RANGE', name, min, max)); return dflt; }
+      return n;
+    };
+    const page = int(Q.PAGE, 1, 1, 100_000);
+    const size = int(Q.SIZE, L.PAGE_SIZE, 1, L.MAX_PAGE_SIZE);
+    const sort = text(req, Q.SORT) ?? 'created_at';
+    if (!(REPUNCH_SORTS as readonly string[]).includes(sort)) problems.push(problem(Q.SORT, 'FIELD_NOT_ONE_OF', Q.SORT, REPUNCH_SORTS.join(', ')));
+    const search = text(req, Q.SEARCH);
+    if (search && search.length > L.SEARCH_MAX) problems.push(problem(Q.SEARCH, 'FIELD_TOO_LONG', Q.SEARCH, L.SEARCH_MAX));
+    if (problems.length) throw fail(problems);
+    res.json({ data: await repunchExplorer(f, { search, page, size, sort, desc: text(req, Q.DESC) !== 'false' }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get(R.ORDER, ...explorer, async (req, res, next) => {
+  try {
+    const code = String(req.params.code ?? '').trim();
+    if (!code || code.length > 80) throw fail([problem('code', 'FIELD_REQUIRED', 'code')]);
+    const found = await repunchOrder(code);
+    if (!found) throw appError(ERROR_CODES.D2C_REPUNCH_ORDER_NOT_FOUND, code);
+    res.json({ data: found });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;
