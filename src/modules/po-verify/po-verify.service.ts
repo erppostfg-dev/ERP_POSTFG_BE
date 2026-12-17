@@ -1,4 +1,4 @@
-import { In } from 'typeorm';
+import { EntityManager, In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
@@ -144,6 +144,14 @@ export interface VerifyStateItem {
 }
 
 /** Latest `verified` row of each (upload, current PO). */
+/** The current sale order code of these saved POs (orderNo1). */
+const codesOf = async (uids: string[], m: EntityManager = AppDataSource.manager): Promise<Map<string, string | null>> =>
+  uids.length
+    ? new Map((await m.getRepository(MasterPurchaseOrder).find({ select: ['uid', 'orderNo1'], where: { uid: In(uids) } })).map((o) => [String(o.uid), o.orderNo1 ?? null]))
+    : new Map();
+/** A verification row is for this code (rows without a code count, as before). */
+const sameCode = (v: Pick<PoVerification, 'saleOrderCode'>, code: string | null | undefined) => !v.saleOrderCode || v.saleOrderCode === (code ?? null);
+
 const verifiedRows = async (uploads: PoUpload[]): Promise<Map<string, PoVerification>> => {
   const uids = uploads.map((u) => u.poUid).filter((v): v is string => v !== null);
   if (!uids.length) return new Map();
@@ -151,9 +159,12 @@ const verifiedRows = async (uploads: PoUpload[]): Promise<Map<string, PoVerifica
     where: { poUid: In(uids), action: PO_VERIFY_ACTION.VERIFIED },
     order: { id: 'DESC' },
   });
+  // A verification counts for the sale order code it was done on (2026-11-03: a re-punch with edited lines keeps the
+  // saved PO but changes the code, so it must be checked again).
+  const codes = await codesOf(uids);
   const out = new Map<string, PoVerification>();
   for (const u of uploads) {
-    const r = rows.find((x) => String(x.uploadId) === String(u.id) && String(x.poUid) === String(u.poUid));
+    const r = rows.find((x) => String(x.uploadId) === String(u.id) && String(x.poUid) === String(u.poUid) && sameCode(x, codes.get(String(u.poUid))));
     if (r) out.set(String(u.id), r);
   }
   return out;
@@ -398,9 +409,9 @@ const checkable = (u: PoUpload | null, uploadId: string): PoUpload & { poUid: st
 export const verifyPo = async (uploadId: string, body: VerifyBody, by: Actor): Promise<{ state: PoVerifyState }> => {
   await AppDataSource.transaction(async (m) => {
     const u = checkable(await m.getRepository(PoUpload).findOne({ where: { id: uploadId }, lock: { mode: 'pessimistic_write' } }), uploadId);
-    const done = await m.getRepository(PoVerification).countBy({ uploadId: u.id, poUid: u.poUid, action: PO_VERIFY_ACTION.VERIFIED });
-    if (done) throw appError(ERROR_CODES.ALREADY_VERIFIED, uploadId);
     const so = (await m.getRepository(MasterPurchaseOrder).findOne({ select: ['orderNo1'], where: { uid: u.poUid } }))?.orderNo1 ?? null;
+    const done = await m.getRepository(PoVerification).find({ select: ['id', 'saleOrderCode'], where: { uploadId: u.id, poUid: u.poUid, action: PO_VERIFY_ACTION.VERIFIED } });
+    if (done.some((d) => sameCode(d, so))) throw appError(ERROR_CODES.ALREADY_VERIFIED, uploadId);
     await m.getRepository(PoVerification).insert({
       uploadId: u.id, poUid: u.poUid, saleOrderCode: so, action: PO_VERIFY_ACTION.VERIFIED, remark: body.remark ?? null,
       linesChecked: body.linesChecked ?? null, lineCount: body.lineCount ?? null, doneBy: by.id, doneAt: new Date(),
@@ -436,9 +447,10 @@ export const verifyMany = async (ids: string[], remark: string | undefined, by: 
     const byId = new Map(uploads.map((u) => [String(u.id), u]));
     const uids = uploads.map((u) => u.poUid).filter((v): v is string => !!v);
     const done = uids.length
-      ? await m.getRepository(PoVerification).find({ select: ['uploadId', 'poUid'], where: { poUid: In(uids), action: PO_VERIFY_ACTION.VERIFIED } })
+      ? await m.getRepository(PoVerification).find({ select: ['uploadId', 'poUid', 'saleOrderCode'], where: { poUid: In(uids), action: PO_VERIFY_ACTION.VERIFIED } })
       : [];
-    const isDone = new Set(done.map((d) => `${d.uploadId}:${d.poUid}`));
+    const codes = await codesOf(uids, m);
+    const isDone = new Set(done.filter((d) => sameCode(d, codes.get(String(d.poUid)))).map((d) => `${d.uploadId}:${d.poUid}`));
 
     const ready: (PoUpload & { poUid: string })[] = [];
     for (const id of want) {

@@ -250,6 +250,9 @@ export const BULK_EVENT = {
   SUBMITTED: 'submitted',
   /** The Verify step sent the sale order back (cancelled, kept): the order is approved again, to be processed again. */
   SENT_BACK: 'sent_back',
+  /** Cancel / re-punch from POST FG (2026-12-16): the sale order cancelled (changes: { code, status }), or re-punched under a new code (changes: { from, to }). */
+  SO_CANCELLED: 'so_cancelled',
+  SO_REPUNCHED: 'so_repunched',
 } as const;
 export type BulkEventAction = (typeof BULK_EVENT)[keyof typeof BULK_EVENT];
 

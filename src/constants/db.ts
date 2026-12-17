@@ -93,12 +93,15 @@ export const TABLES = {
   MARGIN_CHANGE_REQUESTS: 'margin_change_requests',
   // Create in Uniware (2026-11-09, constants/uniware-create.ts): one row per request to create a PO's sale order.
   UNIWARE_CREATES: 'uniware_creates',
+  UNIWARE_CANCELS: 'uniware_cancels',
   // POs punched in Uniware outside POST_FG (2026-11-25, constants/uniware-outside.ts): one row per match found.
   UNIWARE_OUTSIDE_ORDERS: 'uniware_outside_orders',
   // Notices (2026-11-10, constants/notices.ts): one-way notes in the bell, kept 2 days; seen = newest notice id per person.
   NOTICES: 'notices',
   NOTICE_SEEN: 'notice_seen',
   NOTICE_READS: 'notice_reads',
+  // Web Push (2026-12-16, constants/notices.ts NOTICES.PUSH): one row per browser that turned on pop-ups with POST FG closed.
+  PUSH_SUBSCRIPTIONS: 'push_subscriptions',
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts): Marketing / Institutional orders, their lines, saved
   // delivery locations and the PO number counter (MKT-2026-0001 / INST-2026-0001).
   BULK_ORDERS: 'bulk_orders',
