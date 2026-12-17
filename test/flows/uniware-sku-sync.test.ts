@@ -99,14 +99,14 @@ describe('Uniware SKU sync', () => {
       .toEqual({ product_name: 'Fixture Coffee Body Scrub 100g', brand_name: 'mCaffeine', mrp: '449.00', ean_code: '8900000000011', gst_tax_type: '18' });
     // c) blanks never clear
     expect(await one("SELECT product_name, mrp, ean_code, hsn_code, gst_tax_type, brand_name FROM master_skus WHERE pep_code = 'MCaf41'"))
-      .toEqual({ product_name: 'Kept Name', mrp: '299.00', ean_code: '8906000000031', hsn_code: '33049911', gst_tax_type: '05', brand_name: 'Fien' });
+      .toEqual({ product_name: 'Kept Name', mrp: '299.00', ean_code: '8906000000031', hsn_code: '33049911', gst_tax_type: '05', brand_name: 'mCaffeine' }); // brand = the code rule (2026-12-17), blanks kept
     expect(await one("SELECT is_active, ean_code FROM master_skus WHERE pep_code = 'MCaf42'")).toEqual({ is_active: 0, ean_code: '8900000000035' });
     expect(await one("SELECT is_active FROM master_skus WHERE pep_code = 'MCaf43'")).toEqual({ is_active: 1 });
     expect(await one("SELECT mrp FROM master_skus WHERE pep_code = 'MCaf44'")).toEqual({ mrp: '199.00' });
     expect(await one("SELECT brand_name, gst_tax_type FROM master_skus WHERE pep_code = 'HYPMUWB0004F0010'")).toEqual({ brand_name: 'Hyphen', gst_tax_type: '2.5' });
-    expect(await one("SELECT brand_name FROM master_skus WHERE pep_code = 'MCFMUBX0354F0050'")).toEqual({ brand_name: 'Fien' });
+    expect(await one("SELECT brand_name FROM master_skus WHERE pep_code = 'MCFMUBX0354F0050'")).toEqual({ brand_name: 'mCaffeine' }); // Fien in Uniware, mCaffeine by the code rule
     expect(await one("SELECT brand_name FROM master_skus WHERE pep_code = 'DNDMUBX0002F0250'")).toEqual({ brand_name: 'DND' });
-    expect(await one("SELECT brand_name FROM master_skus WHERE pep_code = 'MCFRAKHI001'")).toEqual({ brand_name: null });
+    expect(await one("SELECT brand_name FROM master_skus WHERE pep_code = 'MCFRAKHI001'")).toEqual({ brand_name: 'mCaffeine' }); // no brand in Uniware: the code rule still gives one
     expect(await one("SELECT product_type, is_active FROM master_skus WHERE pep_code = 'MCFCOMB0498F0004'")).toEqual({ product_type: 'Combo', is_active: 1 });
     expect(await count('master_skus', "pep_code = 'HYPMUBX009F010'")).toBe(0);
     expect(await one("SELECT product_name FROM master_skus WHERE pep_code = 'TEST_UNICOM1'")).toEqual({ product_name: 'Test' });
