@@ -66,12 +66,12 @@ describe('planSync', () => {
     const p = plan({
       items: [item('A1', { name: '', mrp: '', ean: '', hsn: '', gstCode: '', brand: '' })],
       registry: [reg(1, 'A1', { ean: '8906129573963', gstRate: 5 })],
-      skus: [sku('11', 'A1', { ean: '8906129573963', gstTaxType: '05', brand: 'Hyphen' })],
+      skus: [sku('11', 'A1', { ean: '8906129573963', gstTaxType: '05', brand: 'mCaffeine' })],
     });
     expect(p.registryUpdates).toEqual([]);
     expect(p.skuUpdates).toEqual([]);
     const kept = p.report.blankKept.items.map((b) => `${b.where}:${b.field}`).sort();
-    expect(kept).toEqual(['postfg:brand_name', 'postfg:ean_code', 'postfg:gst_tax_type', 'postfg:hsn_code', 'postfg:mrp', 'postfg:product_name',
+    expect(kept).toEqual(['postfg:ean_code', 'postfg:gst_tax_type', 'postfg:hsn_code', 'postfg:mrp', 'postfg:product_name',
       'registry:ean', 'registry:gst_rate', 'registry:hsn_code', 'registry:mrp', 'registry:product_name'].sort());
     expect(p.report.gstUnmapped.items).toEqual([{ code: 'A1', gstCode: '' }]);
     expect(p.report.brandUnmapped.items).toEqual([{ code: 'A1', brand: '' }]);
@@ -87,7 +87,7 @@ describe('planSync', () => {
       product_name: 'New name', mrp: 499, ean_code: '8906129573963', hsn_code: '33049991', gst_rate: 2.5, uniware_category: 'COMBO', uniware_brand: 'Hyphen',
     } }]);
     expect(p.skuUpdates[0].set).toEqual({
-      product_name: 'New name', mrp: 499, ean_code: '8906129573963', hsn_code: '33049991', gst_tax_type: '2.5', brand_name: 'Hyphen',
+      product_name: 'New name', mrp: 499, ean_code: '8906129573963', hsn_code: '33049991', gst_tax_type: '2.5', // brand_name: code rule, already mCaffeine
     });
     expect(p.linkCodes).toEqual(['A1']);
   });
@@ -135,11 +135,23 @@ describe('planSync', () => {
     expect(p.report.eanRejected.count).toBe(2);
   });
 
+  it('Post-FG brand = the code rule (owner 2026-12-17): HYP Hyphen, DND DND, else mCaffeine; Uniware brand only in the registry', () => {
+    const p = plan({
+      items: [item('HYPX1', { brand: 'mCaffeine' }), item('DNDX1', { brand: 'Drip N Dip' }), item('MCaf349', { brand: 'FIEN' }), item('NEW1', { brand: 'HYPHEN' })],
+      skus: [sku('21', 'HYPX1', { brand: 'mCaffeine' }), sku('22', 'DNDX1', { brand: 'Drip N Dip' }), sku('23', 'MCaf349', { brand: 'Fien' })],
+    });
+    const brandOf = (code: string) => p.skuUpdates.find((u) => u.code === code)?.set.brand_name;
+    expect(brandOf('HYPX1')).toBe('Hyphen');
+    expect(brandOf('DNDX1')).toBe('DND');
+    expect(brandOf('MCaf349')).toBe('mCaffeine');
+    expect(p.skuInserts.find((i) => i.code === 'NEW1')?.row.brand_name).toBe('mCaffeine');
+  });
+
   it('GST / brand unmapped: the rate and brand are kept, listed', () => {
     const p = plan({
       items: [item('A1', { gstCode: '28', brand: 'Unknownbrand' })],
       registry: [reg(1, 'A1', { gstRate: 12 })],
-      skus: [sku('11', 'A1', { gstTaxType: '12', brand: 'Fien' })],
+      skus: [sku('11', 'A1', { gstTaxType: '12', brand: 'mCaffeine' })],
     });
     expect(p.registryUpdates).toEqual([]);
     // an unmapped GST code and an unknown brand both keep the current values
