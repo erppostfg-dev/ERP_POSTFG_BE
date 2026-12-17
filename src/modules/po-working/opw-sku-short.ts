@@ -3,6 +3,7 @@ import { ERROR_CODES, OPW_ENGINE, OPW_SKU_SHORT, OPW_STOCK, TABLES, type OpwSkuW
 import { appError } from '../../utils/AppError';
 import { istToday } from '../intransit/input-store';
 import { virtualStockRows } from './opw-engine.service';
+import { coverDays, drrToday } from './opw-drr';
 import { addDays } from './opw-open-pos';
 
 /*
@@ -137,6 +138,7 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
     }
   }
 
+  const drr = await drrToday(today);
   const A = OPW_SKU_SHORT.ACTION;
   const rows = list.map((a) => {
     const k = k2(a.warehouse, a.sku);
@@ -159,6 +161,8 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
       latePurchase: lateP ? { units: lateP.units, codes: [...lateP.codes] } : null,
       virtualEntry: v ? { id: v.id, qty: v.qty, receivedBy: v.receivedBy, note: v.note, isActive: v.isActive, passed } : null,
       remark: remarks.get(k) ?? null, action,
+      // DRR (all channels) + how many days the shelf lasts at it (17 Dec, shown only; the engine does not use it)
+      ...(() => { const d = drr.skus.get(a.sku.toLowerCase()); return { drr: d?.drr ?? null, coverDays: coverDays(onShelf, d?.drr), drrChannels: d?.byChannel.slice(0, 6) ?? [] }; })(),
     };
   }).sort((x, y) => y.shortValue - x.shortValue || y.netShort - x.netShort || (x.firstDispatch ?? '9999').localeCompare(y.firstDispatch ?? '9999') || x.sku.localeCompare(y.sku));
 
@@ -172,6 +176,7 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
   return {
     ...base,
     run: { id: runId, runDay: day(run.run_day), dataDay },
+    drr: { from: drr.from, to: drr.to, days: drr.days, ok: drr.ok },
     counts: { all: byWindow.all.length, week: byWindow.week.length, next: byWindow.next.length },
     warehouses: [...whCount].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
     rows, shelf: shelfAll,

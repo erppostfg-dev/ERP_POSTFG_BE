@@ -41,3 +41,19 @@ describe('stale stock', () => {
     expect(await rows('SELECT id FROM notices')).toHaveLength(1);
   });
 });
+
+describe('DRR', () => {
+  it('merges Hyphen twins and sub-channels, leaves Meesho out, nets returns, divides by the days', async () => {
+    const { drrFromRows, drrChannel, coverDays } = await import('../../src/modules/po-working/opw-drr');
+    expect(drrChannel('Amazon-Now-HYPHEN')).toBe('Amazon');
+    expect(drrChannel('Flipkart Min')).toBe('Flipkart');
+    expect(drrChannel('Meesho-HYPHEN')).toBeNull();
+    const m = drrFromRows([
+      { sku: 'Mcaf1', channel: 'Blinkit', units: 70 }, { sku: 'Mcaf1', channel: 'Blinkit-Hyphen', units: 7 },
+      { sku: 'MCAF1', channel: 'Amazon-Now', units: 14 }, { sku: 'Mcaf1', channel: 'Amazon', units: -7 }, { sku: 'Mcaf1', channel: 'Meesho', units: 700 },
+    ], 7);
+    expect(m.get('mcaf1')).toMatchObject({ drr: 12, units: 84, byChannel: [{ channel: 'Blinkit', drr: 11 }, { channel: 'Amazon', drr: 1 }] });
+    expect(coverDays(60, 12)).toBe(5);
+    expect(coverDays(60, null)).toBeNull();
+  });
+});

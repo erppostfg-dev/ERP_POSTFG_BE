@@ -294,10 +294,10 @@ export const OPW_STOCK = {
   /**
    * Stale stock (user 2026-12-17, build what you recommend; files missed 29 Nov + 4-6 Dec): the newest loaded data day more
    * than this many days before today (IST) = the engine plans on old stock -> red note on the page + once a day a bell to
-   * the roles below.
+   * the roles below (Demand Planner added 17 Dec: they act on the plan).
    */
   STALE_AFTER_DAYS: 1,
-  STALE_TELL_ROLES: ['admin', 'developer'] as readonly string[],
+  STALE_TELL_ROLES: ['admin', 'developer', 'demand-planner'] as readonly string[],
   STALE_TOLD_KEY: 'opw-stock:stale-told',
   STALE_LINK: '/operations/po-working?tab=stock',
   STALE_TEXT: (day: string, days: number) => `Open PO Working is planning on old stock: the newest Uniware daily file is from ${day} (${days} days ago). Check the robot's daily Uniware export in S3.`,
@@ -678,3 +678,16 @@ export const OPW_PACKAGES = {
   DONE_REASON: 'Uniware shows it dispatched (Uniware sync): nothing left to send',
 } as const;
 export type OpwPackStage = (typeof OPW_PACKAGES.STAGE)[keyof typeof OPW_PACKAGES.STAGE];
+
+/**
+ * DRR first version (user 2026-12-17: the sales tables give the daily run rate, DRR of a day = last 7 days / 7). The _CM table
+ * holds every day since 1 Nov 2026 and is indexed on Order_Date; the history table (_Online, to 31 Oct, 60 M rows, no index)
+ * is never read at request time. Channel merges / left out = our decision, written in the PM file of 17 Dec.
+ */
+export const OPW_DRR = {
+  SOURCE: 'mcaff_custom.PR_DND_DoD_ProdDump_Online_CM',
+  DAYS: 7,
+  BRAND_SUFFIXES: ['-HYPHEN', '-DND'] as readonly string[],
+  CHANNEL_MERGE: { 'Amazon-Now': 'Amazon', 'Flipkart Min': 'Flipkart' } as Record<string, string>,
+  LEFT_OUT: ['Meesho'] as readonly string[],
+} as const;
