@@ -180,6 +180,7 @@ export const D2C_REPUNCH_ROUTES = {
   SUMMARY: '/summary',
   EXPLORER: '/explorer',
   ORDER: '/order/:code',
+  LOOKUP: '/lookup',
   ENGINE_CONFIG: '/engine/config',
   PREFLIGHT: '/engine/preflight',
   RUN: '/engine/run',
@@ -234,6 +235,16 @@ export const REPUNCH_UC_CLIENT = {
   WAF_PAUSE_MS: 15 * 60_000,
   WAF_PAUSE_MAX_MS: 60 * 60_000,
   RETRIES: 2,
+} as const;
+
+/** Bulk order lookup (his /api/details): copy answers any number up to MAX; Uniware asked only within the caps. */
+export const REPUNCH_LOOKUP = {
+  MAX_CODES: 2000,
+  /** Codes not in the copy, one search each (~0.7 s): 150 stays well inside the 3 min request limit. */
+  FILL_MAX: 150,
+  /** Live phone / name / address = search + get (the get cycles facilities, ~2.7 s an order measured by him). */
+  LIVE_MAX: 50,
+  CHUNK: 500,
 } as const;
 
 export const REPUNCH_ENGINE = {

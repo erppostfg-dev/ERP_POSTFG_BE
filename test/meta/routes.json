@@ -245,6 +245,7 @@
   "POST /d2c-repunch/engine/preflight",
   "POST /d2c-repunch/engine/run",
   "POST /d2c-repunch/engine/runs/:runId/stop",
+  "POST /d2c-repunch/lookup",
   "POST /d2c-repunch/rapid/preflight",
   "POST /d2c-repunch/rapid/run",
   "POST /d2c-transfers",

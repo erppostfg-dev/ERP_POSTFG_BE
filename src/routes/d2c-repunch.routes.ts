@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import {
-  ACCESS_LEVEL, CAPABILITY, DAY_PATTERN, ERROR_CODES, errorMessage, PAGE, REPUNCH_COOLDOWN_DAYS, REPUNCH_ENGINE, REPUNCH_RAPID_COOLDOWN_CHOICES, REPUNCH_RUN_KIND,
+  ACCESS_LEVEL, CAPABILITY, DAY_PATTERN, ERROR_CODES, errorMessage, PAGE, REPUNCH_COOLDOWN_DAYS, REPUNCH_ENGINE, REPUNCH_LOOKUP, REPUNCH_RAPID_COOLDOWN_CHOICES, REPUNCH_RUN_KIND,
   D2C_REPUNCH_ROUTES as R, REPUNCH_FILTER_KEYS, REPUNCH_GRAINS, REPUNCH_LIMITS as L, REPUNCH_QUERY as Q, REPUNCH_SORTS,
   type RepunchFilterKey, type RepunchGrain,
 } from '../constants';
@@ -8,11 +8,12 @@ import { allows, hasCapability, resolveAccess } from '../modules/auth/access.ser
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { env } from '../config/env';
 import { repunchExplorer, repunchMeta, repunchOrder, repunchSummary, type RepunchFilters } from '../modules/d2c-repunch/analytics';
-import { engineConfig, enqueueRun, getRun, listRuns, preflight, stopRun } from '../modules/d2c-repunch/engine';
+import { cleanCodes, engineConfig, enqueueRun, getRun, listRuns, preflight, stopRun } from '../modules/d2c-repunch/engine';
+import { bulkLookup } from '../modules/d2c-repunch/lookup';
 import { fillSharedDate, parsePairs } from '../modules/d2c-repunch/paste';
 import { parseCutoff } from '../modules/d2c-repunch/rules';
 import { issueTicket, TicketError, verifyTicket } from '../modules/d2c-repunch/ticket';
-import { repunchUcConfigured } from '../modules/d2c-repunch/uc-client';
+import { repunchUc, repunchUcConfigured } from '../modules/d2c-repunch/uc-client';
 import { appError } from '../utils/AppError';
 
 /*
@@ -133,6 +134,26 @@ router.get(R.ORDER, ...explorer, async (req, res, next) => {
     const found = await repunchOrder(code);
     if (!found) throw appError(ERROR_CODES.D2C_REPUNCH_ORDER_NOT_FOUND, code);
     res.json({ data: found });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/*
+ * POST /lookup (viewer of Explorer & Lookup): { codes: "one per line / comma", live?: false, fillMissing?: true } -> the
+ * Order_details fields for every code from the night copy; Uniware only for codes the copy lacks (fillMissing) or for
+ * all when live (phone / names / street), within REPUNCH_LOOKUP caps (over = copy only + liveError). Reads only.
+ */
+router.post(R.LOOKUP, ...explorer, async (req, res, next) => {
+  try {
+    const body = (req.body ?? {}) as { codes?: unknown; live?: unknown; fillMissing?: unknown };
+    const raw: unknown[] = typeof body.codes === 'string' ? body.codes.split(/[\r\n,;\t]+/) : Array.isArray(body.codes) ? body.codes : [];
+    const codes = cleanCodes(raw.map((c) => (typeof c === 'string' ? c.trim().split(/\s+/)[0] ?? '' : '')));
+    if (!codes.length) throw fail([problem('codes', 'FIELD_REQUIRED', 'codes')]);
+    if (codes.length > REPUNCH_LOOKUP.MAX_CODES || codes.some((c) => c.length > 80)) throw fail([problem('codes', 'FIELD_BAD_FORMAT', 'codes', `at most ${REPUNCH_LOOKUP.MAX_CODES} codes of up to 80 characters`)]);
+    const live = body.live === true;
+    const fillMissing = body.fillMissing !== false;
+    res.json({ data: await bulkLookup(codes, { live, fillMissing }, repunchUcConfigured() ? repunchUc() : null) });
   } catch (err) {
     next(err);
   }
