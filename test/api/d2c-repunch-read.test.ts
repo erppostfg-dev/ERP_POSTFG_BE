@@ -68,6 +68,22 @@ describe('meta + summary', () => {
     expect(dated.kpi.repunches).toBe(1);
   });
 
+  it('delivered twice: avoidable (original delivered before the repunch) vs race vs no date, by month, with value', async () => {
+    await ord('1010_1', '1010', { orig_status: 'Delivered', orig_delivered: '2026-11-18 09:00:00', created_at: '2026-11-20 10:00:00', value: 300 });
+    await ord('1011_1', '1011', { orig_status: 'Delivered', orig_delivered: '2026-11-22 09:00:00', created_at: '2026-11-20 10:00:00', source: 'other' });
+    await ord('1012_1', '1012', { orig_status: 'Delivered', orig_delivered: null });
+    await ord('1013_1', '1013', { orig_status: 'Delivered', orig_delivered: '2026-11-01 09:00:00', rp_status: 'RTO' });
+    const me = await loginAs('admin');
+    // Its own filter set: the summary is kept per filter set until the next night copy, so an earlier test's answer
+    // (same set, rows inserted after it) must not be reused.
+    const t = (await api().get('/api/v1/d2c-repunch/summary?grain=month&from=2026-11-02').set('Cookie', me.cookie)).body.data.deliveredTwice;
+    const by = Object.fromEntries(t.kinds.map((k: { kind: string; n: number }) => [k.kind, k]));
+    expect(by.avoidable).toMatchObject({ n: 1, value: 300, pipeline: 1 });
+    expect(by.race).toMatchObject({ n: 1, pipeline: 0 });
+    expect(by.no_date).toMatchObject({ n: 1 });
+    expect(t.avoidableByMonth).toEqual([{ bucket: '2026-11', n: 1 }]);
+  });
+
   it('bad values are refused together', async () => {
     const me = await loginAs('admin');
     const r = await api().get('/api/v1/d2c-repunch/summary?grain=year&from=2026-13-01&suffix=7').set('Cookie', me.cookie);

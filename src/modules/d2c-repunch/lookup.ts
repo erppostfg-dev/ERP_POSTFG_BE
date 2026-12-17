@@ -17,14 +17,14 @@ import type { RepunchUc } from './uc-client';
 type Obj = Record<string, unknown>;
 type Row = Record<string, unknown>;
 
-export const LOOKUP_FIELDS = [
+const LOOKUP_FIELDS = [
   'order_code', 'is_repunched', 'latest_so_code', 'channel', 'order_time', 'phone_number', 'customer_name',
   'shipping_address_name', 'shipping_address', 'status',
 ] as const;
 export type LookupField = (typeof LOOKUP_FIELDS)[number];
 export type LookupRecord = Record<LookupField, string>;
 /** Fields the warehouse does not hold: only a live fetch fills them. */
-export const LIVE_ONLY: readonly LookupField[] = ['phone_number', 'customer_name', 'shipping_address', 'shipping_address_name'];
+const LIVE_ONLY: readonly LookupField[] = ['phone_number', 'customer_name', 'shipping_address', 'shipping_address_name'];
 
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string => {
@@ -41,7 +41,7 @@ const when = (v: unknown): string => {
 };
 
 /** The copy's answer for each code (same order as given) + the codes it has nothing for. */
-export const fromCopy = async (codes: string[]): Promise<{ records: Map<string, LookupRecord>; missing: string[] }> => {
+const fromCopy = async (codes: string[]): Promise<{ records: Map<string, LookupRecord>; missing: string[] }> => {
   const orders = new Map<string, Row[]>();
   const ships = new Map<string, Row[]>();
   for (let i = 0; i < codes.length; i += REPUNCH_LOOKUP.CHUNK) {
@@ -91,7 +91,7 @@ const newestFirst = (els: Obj[]) =>
   });
 
 /** The delivery address of a saleorder/get DTO: the SHIPPING entry, else the one items / packages point at, else 2nd / 1st. */
-export const shippingAddressOf = (dto: Obj): Obj | null => {
+const shippingAddressOf = (dto: Obj): Obj | null => {
   const addrs = (Array.isArray(dto.addresses) ? dto.addresses : []).filter(isObj);
   if (!addrs.length) return null;
   const typed = addrs.find((a) => firstStr(a.addressType, a.type).toUpperCase() === 'SHIPPING');
@@ -113,7 +113,7 @@ const billingAddressOf = (dto: Obj): Obj | null => {
  * (the get cycles facilities, so it can cost several calls). Judges "repunched" from EVERY version found, not only the
  * newest (a cross-channel repunch reuses the base code).
  */
-export const fromUniware = async (uc: RepunchUc, code: string, deep: boolean): Promise<{ rec: LookupRecord; error: string | null }> => {
+const fromUniware = async (uc: RepunchUc, code: string, deep: boolean): Promise<{ rec: LookupRecord; error: string | null }> => {
   const rec = blank(code);
   const els = (await uc.search(code)).filter(isObj);
   const anyD2c = els.some((e) => isD2c(firstStr(e.channel, e.channelCode, e.channelName)));

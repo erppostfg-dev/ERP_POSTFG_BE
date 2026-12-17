@@ -22,7 +22,7 @@ export interface RepunchFilters {
 }
 
 /** WHERE + params; filter keys map to whitelisted columns only, '(none)' = empty. Dates on created_at (index-friendly). */
-export const whereOf = (f: RepunchFilters): { sql: string; params: unknown[] } => {
+const whereOf = (f: RepunchFilters): { sql: string; params: unknown[] } => {
   const cl: string[] = [];
   const params: unknown[] = [];
   if (f.from) { cl.push('created_at >= ?'); params.push(`${f.from} 00:00:00`); }
@@ -76,7 +76,7 @@ export const repunchMeta = () => kept('meta', async () => {
   };
 });
 
-const LABEL_COLS = new Set(['bucket', 'reason', 'courier', 'status', 'origin', 'orig', 'rp', 'requester', 'channel', 'shape', 'ndrReason', 'state']);
+const LABEL_COLS = new Set(['kind', 'bucket', 'reason', 'courier', 'status', 'origin', 'orig', 'rp', 'requester', 'channel', 'shape', 'ndrReason', 'state']);
 
 /** Everything the Analytics tabs draw, for one filter set (his summary, one call). */
 export const repunchSummary = (f: RepunchFilters, grain: RepunchGrain) => kept(`summary:${grain}:${JSON.stringify(f)}`, async () => {
@@ -114,12 +114,21 @@ export const repunchSummary = (f: RepunchFilters, grain: RepunchGrain) => kept(`
   ]);
   // Counts / sums arrive as strings for BIGINT / DECIMAL (driver bigNumberStrings): every column is a number except the
   // label columns (a bucket like 2026-11, a reason, a courier ...), which stay text.
+  // Delivered twice (his FINDINGS 1a): original AND repunch delivered. Avoidable = the original was delivered BEFORE the
+  // repunch was created (the check should have stopped it); race = delivered after (it really was undelivered); no date.
+  const both = `${w ? `${w} AND` : ' WHERE'} orig_status = '${ST.DELIVERED}' AND rp_status = '${ST.DELIVERED}'`;
+  const kindSql = `CASE WHEN orig_delivered IS NULL OR created_at IS NULL THEN 'no_date' WHEN orig_delivered < created_at THEN 'avoidable' ELSE 'race' END`;
+  const [twiceKinds, twiceMonths] = await Promise.all([
+    q(`SELECT ${kindSql} kind, COUNT(*) n, COALESCE(SUM(value), 0) value, SUM(source = 'pipeline') pipeline FROM ${O}${both} GROUP BY 1`),
+    q(`SELECT DATE_FORMAT(created_at, '%Y-%m') bucket, COUNT(*) n FROM ${O}${both} AND orig_delivered < created_at GROUP BY 1 ORDER BY 1`),
+  ]);
   const ints = (rows: Row[]) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([key, v]) => [key, LABEL_COLS.has(key) || v === null ? v : num(v)])));
   return {
     kpi: { ...kpi, settled, deliveredRate: settled ? kpi.delivered / settled : null, rtoRate: settled ? kpi.rto / settled : null },
     period: ints(period), periodReason: ints(periodReason), reason: ints(reason),
     courier: ints(courier).map((c) => ({ ...c, days: c.days === null || c.days === undefined ? null : Math.round(Number(c.days) * 10) / 10 })),
     statusByCourierRp: ints(statusByCourierRp), statusByCourierOrig: ints(statusByCourierOrig), origin: ints(origin), statusRp: ints(statusRp),
+    deliveredTwice: { kinds: ints(twiceKinds), avoidableByMonth: ints(twiceMonths) },
     statusOrig: ints(statusOrig), matrix: ints(matrix), requester: ints(requester), channel: ints(channel), suffix: ints(suffix), ndr: ints(ndr), state: ints(state),
   };
 });

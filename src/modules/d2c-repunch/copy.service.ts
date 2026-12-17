@@ -273,8 +273,6 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
   }
 };
 
-/** The copy's state for the pages: last run, newest order date, counts, error. */
-export const readCopyState = () => readKey<CopyState>(C.KEY);
 
 /** Due = switch on, 03:00-07:00 IST, not done this IST day. The day is marked first (no re-run loop after a crash). */
 export const runCopyIfDue = async (now = new Date()): Promise<CopyReport | null> => {

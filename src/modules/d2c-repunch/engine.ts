@@ -59,7 +59,7 @@ export interface PrescreenStats { checked: number; skipped: number; delivered: n
 /** Delivered only when BOTH tests agree (his measurement: they disagree on 1.3%); anything unsure goes to Uniware. */
 const copyDelivered = (r: CopyRow) => (r.rp_status ?? '').trim().toLowerCase() === 'delivered' && isDeliveredStatus(r.rp_courier_status);
 
-export const prescreen = async (codes: string[], cooldownDays: number, cutoffs: Cutoffs): Promise<{ out: Map<string, Verdict>; stats: PrescreenStats }> => {
+const prescreen = async (codes: string[], cooldownDays: number, cutoffs: Cutoffs): Promise<{ out: Map<string, Verdict>; stats: PrescreenStats }> => {
   const out = new Map<string, Verdict>();
   const stats: PrescreenStats = { checked: codes.length, skipped: 0, delivered: 0, cooldown: 0, maxSuffix: 0, unknownChannel: 0, newerExists: 0, inFlight: 0 };
   const rows = new Map<string, CopyRow[]>();
@@ -98,7 +98,7 @@ export const prescreen = async (codes: string[], cooldownDays: number, cutoffs: 
 
 // ── 2. refunds (our copy) ───────────────────────────────────────────────────────────────────────────────────────────
 
-export const refundMap = async (codes: string[]): Promise<Map<string, RefundRow>> => {
+const refundMap = async (codes: string[]): Promise<Map<string, RefundRow>> => {
   const found = new Map<string, RefundRow>();
   for (const part of chunks(codes, E.CHUNK)) {
     const rows = await q<RefundRow & { lookup_key: string }>(`SELECT lookup_key, status, refund_type, amount, refunded_at, is_chargeback
@@ -127,7 +127,7 @@ const recentAttempt = async (code: string, days: number): Promise<{ new_so_code:
   return r ?? null;
 };
 
-export const inspect = async (uc: RepunchUc, code: string, cooldownDays: number, refunds: Map<string, RefundRow>, cutoffMs: number | null): Promise<Inspection> => {
+const inspect = async (uc: RepunchUc, code: string, cooldownDays: number, refunds: Map<string, RefundRow>, cutoffMs: number | null): Promise<Inspection> => {
   const out: Inspection = { code, codes: [], channelFrom: null, channelTo: null, sameChannel: false, originalSo: null, nextSo: null, dto: null, verdict: null, detail: null, evidence: null, refund: null, newer: null };
   const end = (verdict: RepunchOutcome, detail: string) => { out.verdict = verdict; out.detail = detail; return out; };
   const rf = refunds.get(code);
@@ -342,7 +342,7 @@ const pump = async () => {
   } finally { working = false; }
 };
 
-export const newRunId = () => `${istNow().replace(/[-: ]/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex')}`;
+const newRunId = () => `${istNow().replace(/[-: ]/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex')}`;
 
 export const enqueueRun = async (o: { codes: string[]; reason: string; requestedBy: string; cooldownDays: number; cutoffs: Map<string, number | null>; kind?: string }): Promise<string> => {
   const runId = newRunId();
