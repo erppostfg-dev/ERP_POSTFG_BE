@@ -1,0 +1,125 @@
+/*
+ * D2C Repunching (2026-12-17, PM Aadya): Abhiraj's Python Repunch Console rebuilt inside POST_FG. A D2C order that did
+ * not reach the customer (RTO, lost, damaged) gets a NEW Uniware sale order on the brand's D2C channel, with the SAME
+ * display order code; only the sale order code takes _1 / _2.
+ *
+ * The values below are copied 1:1 from his repunch_rules.py / refund_check.py / ticket.py (a port of the Apps Script
+ * v5.2). Each exists because something went wrong in production (his DOCUMENTATION.md section 5.2): read the comment
+ * before changing one. The rules themselves: modules/d2c-repunch/rules.ts.
+ */
+
+/** Base code, then _1, then _2: three attempts at most. */
+export const REPUNCH_MAX_SUFFIX = 2;
+
+/** Only when neither the item nor the order carries one (Uniware: shippingMethodCode can not be empty, code 1001). */
+export const REPUNCH_DEFAULT_SHIPPING_METHOD = 'STD';
+
+/** Engine cooldown: an order repunched in the last N days is skipped. Rapid may lower it or set 0 (= off). */
+export const REPUNCH_COOLDOWN_DAYS = 3;
+
+/** Rapid's cooldown choices (days; 0 = no cooldown). */
+export const REPUNCH_RAPID_COOLDOWN_CHOICES = [0, 1, 3, 7] as const;
+
+/**
+ * In-flight guard (skip while the previous repunch is still moving, for N days). Built in his console, left OFF by
+ * decision (0). The statuses that count as "still moving" when it is on.
+ */
+export const REPUNCH_IN_FLIGHT_DAYS = 0;
+export const REPUNCH_IN_FLIGHT_STATUSES: readonly string[] = ['in transit', 'pending'];
+
+/** The three D2C channels a repunch is created on (= the definition of a repunch in the data: no flag anywhere). */
+export const REPUNCH_TARGET = {
+  MCAFFEINE: 'MCAFFEINE_D2C',
+  HYPHEN: 'HYPHEN_D2C',
+  DND: 'DND_D2C',
+} as const;
+export type RepunchTarget = (typeof REPUNCH_TARGET)[keyof typeof REPUNCH_TARGET];
+export const REPUNCH_TARGETS: readonly RepunchTarget[] = Object.values(REPUNCH_TARGET);
+
+/**
+ * Source channel -> D2C target. NEVER guess: an unknown channel is an error (the old code sent every unknown channel to
+ * MCAFFEINE_D2C, so a DND order would have been repunched into the wrong brand). Matched case-insensitively.
+ */
+export const REPUNCH_CHANNEL_ROUTES: readonly { target: RepunchTarget; sources: readonly string[] }[] = [
+  { target: REPUNCH_TARGET.MCAFFEINE, sources: ['SHOPIFY', 'FIEN_SHOPIFY', 'HYPD', 'COMPENSATION', 'MCaf_Shopify.in', 'MCAFF_TEST'] },
+  { target: REPUNCH_TARGET.HYPHEN, sources: ['HYP_SHOPIFY', 'HYPD_HYPHEN', 'HYP_COMPENSATION', 'HYP_SHOPIFY_IN'] },
+  { target: REPUNCH_TARGET.DND, sources: ['DND_COMPENSATION', 'DND_MARKETING', 'DND_SHOPIFY'] },
+];
+
+/** Facilities tried in turn for saleorder/get (a JSON 403 = wrong Facility header, try the next). Never sent on create. */
+export const REPUNCH_FACILITY_CODES: readonly string[] = [
+  'HYP_SRKOL', 'HYP_SRBGLR', 'mCaff_Mumbai2', 'mCaff_Gurgaon3', 'HYP_AHMD', 'HYP_SRLOK2', 'HYP_SRGWHT', 'Omnivio_Noida1', 'HYP_DLNAG',
+];
+
+/** Every result a code can end with (a fixed set, so every chart groups cleanly). */
+export const REPUNCH_OUTCOME = {
+  WILL_PUNCH: 'WILL_PUNCH',
+  SUCCESS: 'SUCCESS',
+  SKIPPED_DELIVERED: 'SKIPPED_DELIVERED',
+  SKIPPED_COOLDOWN: 'SKIPPED_COOLDOWN',
+  SKIPPED_REFUNDED: 'SKIPPED_REFUNDED',
+  SKIPPED_DUPLICATE_ROW: 'SKIPPED_DUPLICATE_ROW',
+  SKIPPED_MAX_SUFFIX: 'SKIPPED_MAX_SUFFIX',
+  SKIPPED_NO_ORDER: 'SKIPPED_NO_ORDER',
+  SKIPPED_UNKNOWN_CHANNEL: 'SKIPPED_UNKNOWN_CHANNEL',
+  SKIPPED_NEWER_EXISTS: 'SKIPPED_NEWER_EXISTS',
+  SKIPPED_BAD_DATE: 'SKIPPED_BAD_DATE',
+  SKIPPED_IN_FLIGHT: 'SKIPPED_IN_FLIGHT',
+  FAILED: 'FAILED',
+  BLOCKED_WAF: 'BLOCKED_WAF',
+} as const;
+export type RepunchOutcome = (typeof REPUNCH_OUTCOME)[keyof typeof REPUNCH_OUTCOME];
+export const REPUNCH_OUTCOMES: readonly RepunchOutcome[] = Object.values(REPUNCH_OUTCOME);
+
+/**
+ * "Delivered" is NOT a substring test: a bare "DELIVER" match called 15 of 34 real courier statuses delivered
+ * (UNDELIVERED, RTO_DELIVERED, DELIVERY_FAILED, OUT_FOR_DELIVERY ...), i.e. exactly the orders that need a repunch.
+ * These markers are checked FIRST; any of them = not delivered.
+ */
+export const REPUNCH_NOT_DELIVERED_MARKERS: readonly string[] = [
+  'UNDELIVER', 'UN_DELIVER', 'NOT_DELIVER', 'NON_DELIVER', 'FAIL', 'RTO', 'RETURN', 'REVERSE', 'CANCEL', 'REFUS', 'REJECT',
+  'LOST', 'DAMAG', 'DESTROY', 'MISROUTE', 'PENDING', 'ATTEMPT', 'SCHEDUL', 'OUT_FOR', 'IN_TRANSIT', 'INTRANSIT',
+];
+
+/** Only these named fields of a Uniware order / package are read for delivered evidence (never "any key with status"). */
+export const REPUNCH_STATUS_FIELDS: readonly string[] = [
+  'shippingCourierStatus', 'shipping_courier_status', 'courierStatus', 'deliveryStatus', 'shippingPackageStatus', 'statusCode', 'status', 'packageStatus',
+];
+
+/** Created-time keys in the order they are trusted. */
+export const REPUNCH_CREATED_KEYS: readonly string[] = [
+  'created', 'createdDate', 'created_time', 'createdTime', 'uniware_created_time', 'uniwareCreatedTime', 'createDateTime',
+  'createdDateTime', 'createdAt', 'orderDate', 'displayOrderDateTime', 'orderDateTime',
+];
+
+/**
+ * Refunds (PEP_CLS.refund_all_brands.platform_order_number): the brand prefix is kept or dropped depending on the brand
+ * (measured over 400 Completed refunds each: MCaff only stripped, HYP only as-is, Fien BOTH), so every form is indexed.
+ */
+export const REPUNCH_REFUND_BRAND_PREFIXES: readonly string[] = ['MCaff', 'HYP', 'Fien'];
+/** Completed = the money went back; Initiated = a refund is in flight (blocks too). Failed / Rejected never block. */
+export const REPUNCH_REFUND_BLOCKING: readonly string[] = ['completed', 'initiated'];
+
+/** A Precheck ticket is permission to punch THIS list NOW: 30 minutes. */
+export const REPUNCH_TICKET_TTL_SECONDS = 30 * 60;
+
+/** Uniware error markers. */
+export const REPUNCH_UC = {
+  DUPLICATE: ['DUPLICATE_SALE_ORDER', 'Duplicate request for saleOrder'],
+  MISSING_REQUIRED: 'MISSING_REQUIRED_PARAMETERS',
+  /** A 403 body with one of these is the firewall (stop), not Uniware's own JSON (wrong facility, try another). */
+  WAF_MARKERS: ['Error403', '<script', '<html', '<!DOCTYPE'],
+} as const;
+
+/** Paste errors / ticket refusals shown to the operator (same words as his console). */
+export const REPUNCH_TEXT = {
+  BAD_DATE: (code: string, raw: string) => `${code}: could not read the date "${raw.slice(0, 24)}"`,
+  NO_DATE: (n: number) => `${n} line(s) have no date: set one in "Date for lines without one", or put a date on each line`,
+  TICKET_MISSING: 'This run has no checks ticket: run the checks first, then repunch from the same screen',
+  TICKET_INVALID: 'The checks ticket is not valid: run the checks again',
+  TICKET_UNREADABLE: 'The checks ticket could not be read: run the checks again',
+  TICKET_EXPIRED: (minutes: number) => `The checks have expired (they are good for ${minutes} minutes): run them again`,
+  TICKET_OTHER_PERSON: (by: string, who: string) => `These checks were run by ${by}, not ${who}: run them yourself before repunching`,
+  TICKET_OTHER_LIST: (n: number, signed: number | string) =>
+    `These are not the orders the checks approved. ${n} code(s) were submitted; the checks covered ${signed}. Run the checks again for the list you want to repunch.`,
+} as const;
