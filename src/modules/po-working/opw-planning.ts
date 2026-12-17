@@ -112,9 +112,9 @@ export const savePlanningSettings = async (body: unknown, by: OpwActor) => {
 
 // ---- who hears it ----------------------------------------------------------------------------------------------------
 
-const peopleWithRoles = async (roles: string[]): Promise<number[]> => {
+export const peopleWithRoles = async (roles: readonly string[]): Promise<number[]> => {
   if (!roles.length) return [];
-  const ids = [...new Set((await AppDataSource.getRepository(UserRole).find({ select: { userId: true }, where: { role: In(roles) } })).map((r) => r.userId))];
+  const ids = [...new Set((await AppDataSource.getRepository(UserRole).find({ select: { userId: true }, where: { role: In([...roles]) } })).map((r) => r.userId))];
   if (!ids.length) return [];
   return (await AppDataSource.getRepository(User).find({ select: { id: true }, where: { id: In(ids), status: USER_STATUS.ACTIVE } })).map((u) => u.id);
 };

@@ -291,6 +291,16 @@ export const OPW_STOCK = {
   SHORT_MONTHS: 6,
   /** The server looks for newer files this often (not on a laptop). */
   CHECK_MINUTES: 60,
+  /**
+   * Stale stock (user 2026-12-17, build what you recommend; files missed 29 Nov + 4-6 Dec): the newest loaded data day more
+   * than this many days before today (IST) = the engine plans on old stock -> red note on the page + once a day a bell to
+   * the roles below.
+   */
+  STALE_AFTER_DAYS: 1,
+  STALE_TELL_ROLES: ['admin', 'developer'] as readonly string[],
+  STALE_TOLD_KEY: 'opw-stock:stale-told',
+  STALE_LINK: '/operations/po-working?tab=stock',
+  STALE_TEXT: (day: string, days: number) => `Open PO Working is planning on old stock: the newest Uniware daily file is from ${day} (${days} days ago). Check the robot's daily Uniware export in S3.`,
   /** Rows written per INSERT. */
   INSERT_CHUNK: 1000,
   /** Load status. */

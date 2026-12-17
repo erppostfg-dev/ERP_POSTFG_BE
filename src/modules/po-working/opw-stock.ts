@@ -1,5 +1,6 @@
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
+import { AppState } from '../../entities';
 import { ERROR_CODES, OPW_STOCK, OPW_STOCK_COLUMNS, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { appError } from '../../utils/AppError';
@@ -8,6 +9,8 @@ import { eachCsvRow } from '../intransit/io';
 import { istToday } from '../intransit/input-store';
 import { readOpwSettings } from './opw-settings.service';
 import { runEngineAfterStock } from './opw-engine.service';
+import { peopleWithRoles } from './opw-planning';
+import { sendSystemNotices } from '../notices/notices.service';
 import { OpwDailyFile, OpwStockSource, s3StockSource } from './opw-stock-source';
 
 /*
@@ -415,6 +418,30 @@ export const refreshStock = async (by: OpwStockActor) => {
   return { loadId: r.loadId, dataDay: r.dataDay, counts: r.counts };
 };
 
+/** Days between the newest loaded data day and today (IST); null = nothing loaded yet. */
+export const stockAgeDays = (dataDay: string | null, today: string): number | null =>
+  dataDay ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${dataDay}T00:00:00Z`)) / 86_400_000) : null;
+
+/** Once a day (IST): stock older than STALE_AFTER_DAYS -> a bell to the STALE_TELL_ROLES. Never throws. */
+export const tellIfStale = async (today: string = istToday()): Promise<boolean> => {
+  try {
+    const [good] = await AppDataSource.query<LoadRow[]>(`SELECT data_day FROM ${TABLES.OPW_STOCK_LOADS} WHERE status = ? ORDER BY id DESC LIMIT 1`, [OPW_STOCK.STATUS.LOADED]);
+    const dataDay = good ? dayText(good.data_day) : null;
+    const age = stockAgeDays(dataDay, today);
+    if (!dataDay || age === null || age <= OPW_STOCK.STALE_AFTER_DAYS) return false;
+    const repo = AppDataSource.getRepository(AppState);
+    const told = await repo.findOneBy({ key: OPW_STOCK.STALE_TOLD_KEY });
+    if ((told?.value as { day?: string } | undefined)?.day === today) return false;
+    await sendSystemNotices(await peopleWithRoles(OPW_STOCK.STALE_TELL_ROLES), OPW_STOCK.STALE_TEXT(dataDay, age), OPW_STOCK.STALE_LINK);
+    await repo.save({ key: OPW_STOCK.STALE_TOLD_KEY, value: { day: today, dataDay } });
+    log.warn(LOG_SOURCE.APP, `${LOG} stock is ${age} days old (data day ${dataDay}): told ${OPW_STOCK.STALE_TELL_ROLES.join(' / ')}`);
+    return true;
+  } catch (e) {
+    log.warn(LOG_SOURCE.APP, `${LOG} stale stock check failed`, { error: e instanceof Error ? e.message : String(e) });
+    return false;
+  }
+};
+
 let timer: NodeJS.Timeout | undefined;
 /** server.ts: every CHECK_MINUTES look for newer files and load them (not on a laptop). First look after 2 minutes. */
 export const startOpwStockCheck = (): { stop: () => void } => {
@@ -426,7 +453,7 @@ export const startOpwStockCheck = (): { stop: () => void } => {
         runEngineAfterStock();
       })
       .catch((e: unknown) => log.warn(LOG_SOURCE.APP, `${LOG} timer: not loaded (the screen keeps the last good load; next try in ${OPW_STOCK.CHECK_MINUTES} min)`, { error: e instanceof Error ? e.message : String(e) }))
-      .finally(() => { timer = setTimeout(tick, OPW_STOCK.CHECK_MINUTES * 60_000); });
+      .finally(() => { void tellIfStale(); timer = setTimeout(tick, OPW_STOCK.CHECK_MINUTES * 60_000); });
   };
   timer = setTimeout(tick, 2 * 60_000);
   log.info(LOG_SOURCE.APP, `${LOG} timer on (every ${OPW_STOCK.CHECK_MINUTES} min)`);
