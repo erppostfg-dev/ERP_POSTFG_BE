@@ -8,6 +8,8 @@ import { refusalMessages, UniwarePoster } from './uniware-client';
 
 export interface SoDetailItem {
   code: string; itemSku: string; statusCode: string;
+  /** The shipping package the item is in (null = in none yet; OPW picklists, 2026-12-17). */
+  packageCode?: string | null;
   /** Uniware gave the quantities (false on a cancelled SO, seen live: counts null; then the status decides). */
   counted: boolean;
   total: number; cancelled: number; completed: number; sellingPrice: number | null;
@@ -37,7 +39,7 @@ export const soDetailOf = (dto: Record<string, unknown>): SoDetail => {
   const items: SoDetailItem[] = ((dto.saleOrderItems as Record<string, unknown>[] | undefined) ?? []).map((i) => {
     const counted = numOrNull(i.totalQuantity) !== null;
     return {
-      code: str(i.code), itemSku: str(i.itemSku), statusCode: str(i.statusCode).toUpperCase(), counted,
+      code: str(i.code), itemSku: str(i.itemSku), statusCode: str(i.statusCode).toUpperCase(), packageCode: strOrNull(i.shippingPackageCode), counted,
       total: counted ? int(i.totalQuantity) : 0, cancelled: counted ? int(i.cancelledQuantity) : 0, completed: int(i.completedQuantity),
       sellingPrice: numOrNull(i.sellingPrice),
     };

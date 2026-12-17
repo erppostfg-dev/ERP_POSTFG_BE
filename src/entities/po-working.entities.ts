@@ -967,3 +967,50 @@ export class OpwMfgRequest {
   @Column({ name: 'replied_at', type: 'datetime', precision: 6, nullable: true })
   repliedAt: Date | null;
 }
+
+/** One "Create picklist in Uniware" press (rollout item 9, 2026-12-17; migration OpwPicklists). Never deleted. */
+@Entity({ name: TABLES.OPW_PICKLISTS })
+@Index('idx_opw_picklists_wh', ['facilityCode', 'createdAt'])
+export class OpwPicklist {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** The Uniware facility (the POs' warehouse; one picklist = one facility). */
+  @Column({ name: 'facility_code', type: 'varchar', length: 100 })
+  facilityCode: string;
+
+  /** INVOICING | STAGING | STAGING_TO_INVOICING (the setting at the time). */
+  @Column({ name: 'destination', type: 'varchar', length: 30 })
+  destination: string;
+
+  /** running | created | failed */
+  @Column({ name: 'status', type: 'varchar', length: 20, default: 'running' })
+  status: string;
+
+  @Column({ name: 'po_uids', type: 'json' })
+  poUids: number[];
+
+  /** Per PO: sale order, state, packages used / made, skipped reason. */
+  @Column({ name: 'lines', type: 'json', nullable: true })
+  lines: unknown[] | null;
+
+  /** The shipping package codes sent in the picklist call. */
+  @Column({ name: 'package_codes', type: 'json', nullable: true })
+  packageCodes: string[] | null;
+
+  /** Uniware's picklist code (picklist.code). */
+  @Column({ name: 'picklist_code', type: 'varchar', length: 100, nullable: true })
+  picklistCode: string | null;
+
+  @Column({ name: 'error', type: 'varchar', length: 2000, nullable: true })
+  error: string | null;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'finished_at', type: 'datetime', precision: 6, nullable: true })
+  finishedAt: Date | null;
+}

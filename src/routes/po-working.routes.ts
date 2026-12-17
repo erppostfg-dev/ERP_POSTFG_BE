@@ -1,5 +1,6 @@
 import { cancelMfgRequest, createMfgRequest, listMfgRequests } from '../modules/po-working/opw-mfg-requests';
 import { listTransfers } from '../modules/po-working/opw-transfers';
+import { createPicklist, picklistOverview, previewPicklist, savePicklistSettings } from '../modules/po-working/opw-picklist';
 import { planningSettings, replyMfgRequest, savePlanningSettings, sendPlanningNow } from '../modules/po-working/opw-planning';
 import { NextFunction, Request, Response, Router } from 'express';
 import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, PAGE } from '../constants';
@@ -53,6 +54,10 @@ import { appError } from '../utils/AppError';
  *   GET   /planning/settings              admin / developer -> { settings, defaults, placeholders, waiting }
  *   PUT   /planning/settings              admin / developer: any of { emails, to, cc, subject, body, mode, times, planningRoles, replyRoles }
  *   POST  /planning/send                  editor -> { sent, units } the requests not emailed yet, in one email now (409 OPW_PLANNING_EMAILS_OFF / _NO_TO)
+ *   GET   /picklists                      viewer -> { enabled, settings, destinations, runs } (item 9: picklists in Uniware)
+ *   POST  /picklists/preview              viewer: { poUids } -> per PO ready / needs a package / skipped + why (reads Uniware only)
+ *   POST  /picklists                      'Open PO Working: picklists in Uniware' + switch OPW_PICKLIST_ENABLED: { poUids } -> { run }
+ *   PUT   /picklists/settings             admin / developer: { destination?, maxPos? }
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
  * Step 10 (2026-12-07): rules = the special permission "Open PO Working: rules & masters" (po-working:rules; admin /
  * developer always): PUT /settings and every /masters/:type write except virtual-stock / sku-remarks (= editor).
@@ -86,6 +91,13 @@ const rules = [requireAuth, requireRules];
 const requireUserAdmin = (req: Request, _res: Response, next: NextFunction) =>
   next(isAdmin(req) ? undefined : appError(ERROR_CODES.NOT_A_USER_ADMIN, USER_ADMIN_ROLES.join(' / ')));
 const userAdmin = [requireAuth, requireUserAdmin];
+const requirePicklist = (req: Request, _res: Response, next: NextFunction) => {
+  if (!req.auth) return next(appError(ERROR_CODES.UNAUTHENTICATED));
+  hasCapability(req.auth.user.id, req.auth.roles, CAPABILITY.OPW_PICKLIST)
+    .then((ok) => next(ok ? undefined : appError(ERROR_CODES.OPW_PICKLIST_NOT_ALLOWED)))
+    .catch(next);
+};
+const picklist = [requireAuth, requirePicklist];
 const masterEdit = [requireAuth, requireMasterEdit];
 const actor = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email });
 const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: Request, res: Response, next: NextFunction) => {
@@ -118,6 +130,10 @@ router.post(OPW_ROUTES.MFG_REQUEST_REPLY, ...editor, answer((req) => replyMfgReq
 router.get(OPW_ROUTES.PLANNING_SETTINGS, ...userAdmin, answer(() => planningSettings()));
 router.put(OPW_ROUTES.PLANNING_SETTINGS, ...userAdmin, answer((req) => savePlanningSettings(req.body, actor(req))));
 router.post(OPW_ROUTES.PLANNING_SEND, ...editor, answer((req) => sendPlanningNow(actor(req))));
+router.get(OPW_ROUTES.PICKLISTS, ...viewer, answer(() => picklistOverview()));
+router.post(OPW_ROUTES.PICKLIST_PREVIEW, ...viewer, answer((req) => previewPicklist(req.body)));
+router.post(OPW_ROUTES.PICKLISTS, ...picklist, answer((req) => createPicklist(req.body, actor(req)), 201));
+router.put(OPW_ROUTES.PICKLIST_SETTINGS, ...userAdmin, answer((req) => savePicklistSettings(req.body, actor(req))));
 // step 7: final actions (a decision record only: never Uniware / PO tables)
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));

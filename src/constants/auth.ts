@@ -110,6 +110,11 @@ export const CAPABILITY = {
    * editor of the page keeps final actions, Refresh, stock refresh, virtual stock and SKU remarks. Admin / developer always.
    */
   OPW_RULES: 'po-working:rules',
+  /**
+   * Open PO Working rollout item 9 (2026-12-17, user: "do the picklist part, create shipment + create picklist"): create
+   * shipping packages + a picklist in Uniware for ticked POs (behind OPW_PICKLIST_ENABLED too). Admin / developer always.
+   */
+  OPW_PICKLIST: 'po-working:picklist',
 } as const;
 // v2 piece 5b (2026-11-24): the role bulk-finance has BULK_PAYMENT_VERIFY on (migration BulkFinance): invoices, payment
 // links, verify payments, verify customer GSTINs.
@@ -139,6 +144,11 @@ export const CAPABILITIES: readonly { key: Capability; label: string; descriptio
     key: CAPABILITY.OPW_RULES,
     label: 'Open PO Working: rules & masters',
     description: 'Change the channel rules, warehouse capacity, lanes / TAT and settings the recommendations are worked out with. Final actions and virtual stock need only Editor on Open PO Working.',
+  },
+  {
+    key: CAPABILITY.OPW_PICKLIST,
+    label: 'Open PO Working: picklists in Uniware',
+    description: 'Create shipping packages and a picklist in Uniware for the POs ticked on Open PO Working (only when the server switch OPW_PICKLIST_ENABLED is on). Preview needs only View.',
   },
 ];
 export const CAPABILITY_SECTION = 'Special permissions';

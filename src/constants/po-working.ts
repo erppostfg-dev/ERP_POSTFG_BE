@@ -202,6 +202,10 @@ export const OPW_ROUTES = {
   /** Planning email: settings (admin / developer, Users & Roles > Settings > Open PO Working) + send the waiting ones now. */
   PLANNING_SETTINGS: '/planning/settings',
   PLANNING_SEND: '/planning/send',
+  /** Item 9: picklists in Uniware (preview reads only; create writes shipping packages + a picklist). */
+  PICKLISTS: '/picklists',
+  PICKLIST_PREVIEW: '/picklists/preview',
+  PICKLIST_SETTINGS: '/picklists/settings',
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
   FINAL_PO: '/final-actions/pos/:uid',
@@ -485,6 +489,45 @@ export const OPW_PLANNING = {
     PLANNED: (qty: number, date: string) => `${qty} unit${qty === 1 ? '' : 's'} by ${date}`,
     CANNOT: 'cannot make it',
   },
+} as const;
+
+/**
+ * Rollout item 9 (2026-12-17, user: "do the picklist part by looking at create shipment and create picklist in the
+ * Uniware API"). Uniware docs: shippingPackage/create { saleOrderCode, saleOrderItemCodes[] } -> shippingPackageCode;
+ * picker/picklist/manual/create { shippingPackageCodes[], destination INVOICING | STAGING } or
+ * picker/picklist/staging/manual/create { shippingPackageCodes[] } (staging to invoicing) -> picklist { code, status }.
+ * Facility header = the PO's warehouse. Settings (destination, max POs) in app_state, admin / developer.
+ */
+export const OPW_PICKLIST = {
+  PATH: {
+    CREATE_PACKAGE: '/services/rest/v1/oms/shippingPackage/create',
+    PICKLIST: '/services/rest/v1/oms/picker/picklist/manual/create',
+    PICKLIST_STAGING: '/services/rest/v1/oms/picker/picklist/staging/manual/create',
+  },
+  SETTINGS_KEY: 'opw-picklist:settings',
+  DESTINATION: { INVOICING: 'INVOICING', STAGING: 'STAGING', STAGING_TO_INVOICING: 'STAGING_TO_INVOICING' },
+  DEFAULTS: { destination: 'INVOICING' as 'INVOICING' | 'STAGING' | 'STAGING_TO_INVOICING', maxPos: 30 },
+  MAX_POS_LIMIT: 100,
+  /** A shipping package in this status can go into a picklist. */
+  PACKAGE_READY: 'CREATED',
+  /** Package statuses that mean picking has started or is done (the PO is skipped). */
+  PACKAGE_PICKED: ['PICKING', 'PICKED', 'PACKED', 'READY_TO_SHIP', 'MANIFESTED', 'DISPATCHED', 'SHIPPED', 'DELIVERED'] as readonly string[],
+  /** Sale order item status of allocated stock not yet in a shipping package. */
+  ITEM_ALLOCATED: 'FULFILLABLE',
+  STATUS: { RUNNING: 'running', CREATED: 'created', FAILED: 'failed' },
+  /** What the preview says per PO. */
+  STATE: {
+    READY: 'ready', NEEDS_PACKAGE: 'needs_package', PICKED: 'picked', NOT_ALLOCATED: 'not_allocated', NOT_IN_UNIWARE: 'not_in_uniware',
+    NO_CODE: 'no_code', OTHER_WAREHOUSE: 'other_warehouse', ERROR: 'error',
+  },
+  REASON: {
+    picked: (codes: string) => `Picking already started in Uniware (${codes})`,
+    not_allocated: 'No stock allocated to this sale order in Uniware yet',
+    not_in_uniware: 'The sale order is not in Uniware',
+    no_code: 'No sale order code on this PO',
+    other_warehouse: (wh: string, first: string) => `Another warehouse (${wh}): one picklist is for one warehouse (${first})`,
+  },
+  LIST_MAX: 100,
 } as const;
 
 export const OPW_TRANSFERS = {
