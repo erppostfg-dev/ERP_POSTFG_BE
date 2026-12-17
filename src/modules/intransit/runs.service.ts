@@ -35,6 +35,7 @@ import {
   D2C_TRANSFERS_CONNECTOR,
   D2C_TRANSFERS_FILE,
   QC_REPORT_NAME,
+  QC_SHEETS_WARNING,
 } from '../../constants';
 import { IntransitRun } from '../../entities';
 import { appError } from '../../utils/AppError';
@@ -82,7 +83,7 @@ import { fetchPortals, portalJobTimeoutMs } from './qc/portals/fetch';
 import { robotsAllowed } from './qc/portals/guard';
 import type { PortalJobResult } from './qc/portals/types';
 import type { QcResult } from './qc/pipeline';
-import { publishQcReport, storeQcRunJson } from './qc/store';
+import { publishQcReport, publishQcSheets, storeQcRunJson } from './qc/store';
 
 /*
  * In-transit Stock jobs (2026-10-15, user): report builds and connector fetches, recorded in intransit_runs.
@@ -1003,7 +1004,8 @@ const execute = async (id: string): Promise<void> => {
       const dir = stored ? jobDir(id) : runDir(id);
       const result = await buildQc({
         run, dir, log: onLog, setStep, signal,
-        worker: async (settings) => (await runInWorker({ kind: 'qc-report', settings }, env.intransit.runTimeoutMs, onLog, signal)) as QcResult,
+        // sheets: the dashboard's sheets too (2026-12-13), saved beside the workbook below
+        worker: async (settings) => (await runInWorker({ kind: 'qc-report', settings, sheets: true }, env.intransit.runTimeoutMs, onLog, signal)) as QcResult,
         // a build for today exports Export-B2B / Inventory Snapshot from Uniware now (user, 2026-12-10)
         uniware: uniwareConfig,
         // the portal robots (R2, 2026-12-03): each portal a short worker job holding its portal lock; waits between
@@ -1022,7 +1024,14 @@ const execute = async (id: string): Promise<void> => {
       if (stored) {
         await setStep(INTRANSIT_STEP.SAVING);
         reportPath = `s3:${await storeOrKeep('the build', () => publishQcReport(run, result.reportPath as string))}`;
-        onLog('saved to S3');
+        // the dashboard's sheets beside it (2026-12-13); a problem here never fails the build (a warning)
+        const sheets = await publishQcSheets(run, dir).catch((err: unknown) => {
+          const why = err instanceof Error ? err.message : String(err);
+          result.warnings.push(`${QC_SHEETS_WARNING}: ${why}`);
+          onLog(`sheets: NOT saved to S3 - ${why}`);
+          return 0;
+        });
+        onLog(`saved to S3${sheets ? ` (+ ${sheets} dashboard sheet(s))` : ''}`);
       }
       setOption('step', INTRANSIT_STEP.DONE);
       await flushAll();

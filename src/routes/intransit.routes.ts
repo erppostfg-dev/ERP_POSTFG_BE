@@ -20,6 +20,8 @@ import { getSnapshot, snapshotFile } from '../modules/intransit/snapshot.service
 import { runMail, runMailWithFiles } from '../modules/intransit/wh-summary-mail';
 import { sendNow } from '../modules/mail/mail-lists.service';
 import { addFacility, getFacilityCheck, ignoreFacility, stopFacility } from '../modules/intransit/facility-check.service';
+import { brandsCsv, etagMatches } from '../modules/intransit/dashboard/brands';
+import { dashDay, dashTrend, trendDays } from '../modules/intransit/dashboard/service';
 import { appError } from '../utils/AppError';
 import { createGunzip, createGzip } from 'zlib';
 
@@ -127,6 +129,23 @@ import { createGunzip, createGzip } from 'zlib';
  *                                          asOf, builtAt, channels } }
  *   GET /runs/:id/mail and POST /runs/:id/mail/send work for QC builds too: the channel table and a link to the B2B page,
  *   no attachments, sent to the "B2B daily report" list (2026-12-10)
+ *   A QC build from 2026-12-13 also saves Sheet35(2), Code_Mapping and PO_Not_Found_in_Export_B2B as sheets/*.csv.gz
+ *   beside its workbook: GET /runs/:id/sheets/:sheet/table|download and /snapshot/file?key= serve them
+ * The Dashboard pill (2026-12-13; viewer of In-transit Stock; nothing new stored on a build, the day = the as-of day;
+ * the final build of a day = succeeded, not deleted, own scope first, the highest id):
+ *   GET    /intransit/dashboard/trend?days=  days 1..90 (default 30), up to today: { data: { from, to, markers [{ day, kind,
+ *                                          text }], days [{ day, b2c { runId, units, gmv, cogs, byWh [{ wh, units, gmv,
+ *                                          cogs }], unsyncedUnits | null, issues { sheet: rows } } | null, b2b { runId, units,
+ *                                          gmv, cogs, soh, totalIntransit, flow | null, byChannel [{ channel, units, gmv,
+ *                                          cogs, soh, totalIntransit }], issues } | null }] } }. B2C from 2026-11-02, B2B
+ *                                          from 2026-12-02; a day with no final build = null (a gap)
+ *   GET    /intransit/dashboard/day?date=   the newest final build on or before the day (90 days back), per report:
+ *                                          { data: { requested, b2c { shown { day, runId, finishedAt } | null, latestMissing,
+ *                                          summary, whSummary, whSummaryUnsynced, sheetRows, warnings, inputsEarlier,
+ *                                          fetchedErrors }, b2b { shown, latestMissing, channels, sheetRows, inputsUsed,
+ *                                          portals [{ portal, report, status }], warnings, files [{ name, key, etag, size }] } } }
+ *   GET    /intransit/dashboard/brands      text/csv "SKU Code,Brand,Brand from" (master | code | unknown) from master_skus,
+ *                                          SKU codes lower case; ETag (If-None-Match -> 304), gzip when accepted
  * Downloads (inputs/:name/download, runs/:id/files/:name/download, runs/:id/report, periods/download) take ?link=1:
  * when the file is in S3 the answer is { data: { url, name } }, a 5-minute S3 link the browser downloads from directly
  * (2026-10-29); otherwise the file itself as before. Sheet CSVs (runs/:id/sheets/:sheet/download) always stream: the
@@ -543,6 +562,47 @@ router.get(INTRANSIT_ROUTES.QC_RUNS, ...viewer, async (_req, res, next) => {
 router.get(INTRANSIT_ROUTES.QC_STOCK, ...reportReader, async (req, res, next) => {
   try {
     res.json({ data: await qcStock(req.query.day) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---- the Dashboard (2026-12-13) ----
+
+router.get(INTRANSIT_ROUTES.DASHBOARD_TREND, ...viewer, async (req, res, next) => {
+  try {
+    const days = trendDays(req.query.days);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ data: await dashTrend(days) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get(INTRANSIT_ROUTES.DASHBOARD_DAY, ...viewer, async (req, res, next) => {
+  try {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ data: await dashDay(req.query.date) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get(INTRANSIT_ROUTES.DASHBOARD_BRANDS, ...viewer, async (req, res, next) => {
+  try {
+    const b = await brandsCsv();
+    res.setHeader('Cache-Control', 'private, no-cache');
+    res.setHeader('ETag', `"${b.etag}"`);
+    if (etagMatches(req.header('if-none-match') ?? undefined, b.etag)) {
+      res.status(304).end();
+      return;
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    if (/\bgzip\b/.test(req.header('accept-encoding') ?? '')) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.end(b.gz);
+    } else res.end(b.csv);
   } catch (err) {
     next(err);
   }
