@@ -133,3 +133,15 @@ describe('bulk order deadline', () => {
     expect(r).toMatchObject({ deadline: addDays(today, 6), deadlineSource: 'needed_by' });
   });
 });
+
+describe('rate city by the pincode state', () => {
+  it('a pincode in no master falls back to its state as a row of the Cities master', async () => {
+    await insert('opw_rate_cities', { name: 'Rest of East' });
+    await insert('opw_city_rate_cities', { city: 'Odisha', rate_city: 'Rest of East' });
+    await insert('master_pincodes', { pincode: '751001', city: 'Bhubaneswar', state: 'Odisha' });
+    const loc = await insert('details_channels', { channel_id: m.channelId, channel_name: 'BigBasket', channel_location_code: 'BBSR_1', consignee_pin_code: '751001', is_active: 1 });
+    await po('STATE', { locationId: loc });
+    const [r] = (await list()).rows;
+    expect(r).toMatchObject({ rateCity: 'Rest of East', rateCityFrom: 'Pincode state' });
+  });
+});

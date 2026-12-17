@@ -217,6 +217,15 @@ export const listOpenPos = async (onlyUids?: number[]) => {
   const pinMap = new Map(pins.map((r) => [txt(r.pincode), txt(r.rate_city)]));
   const cityMap = new Map(cities.map((r) => [txt(r.city).trim().toLowerCase(), txt(r.rate_city)]));
   const laneMap = new Map(lanes.map((r) => [`${num(r.facility_id)}\u0001${txt(r.rate_city).toLowerCase()}`, r]));
+  // the state of every pincode in play (all-India pincode list), for the last try: the state as a row of the Cities master
+  const allPins = [...new Set([...pos.map((p) => str(p.pin)), ...[...bulkAddr.values()].map((b) => b.pincode)].filter((v): v is string => !!v))];
+  const stateOfPin = new Map<string, string>();
+  for (let i = 0; i < allPins.length; i += OPW_OPEN.IN_CHUNK) {
+    const part = allPins.slice(i, i + OPW_OPEN.IN_CHUNK);
+    for (const r of await AppDataSource.query<Raw[]>(`SELECT pincode, state FROM ${TABLES.MASTER_PINCODES} WHERE pincode IN (${placeholders(part.length)})`, part)) {
+      if (str(r.state)) stateOfPin.set(txt(r.pincode), txt(r.state));
+    }
+  }
   // a few POs (a date save, a drawer): only their sale order lines (index load_id + po_number), not the whole load
   const so = await soLinesByPo(onlyUids?.length ? (pos.length ? pos.map((p) => txt(p.poNumber)) : ['']) : undefined);
 
@@ -233,6 +242,7 @@ export const listOpenPos = async (onlyUids?: number[]) => {
       [ba?.pincode && pinMap.get(ba.pincode), F.ORDER_PINCODE], [ba?.city && (cityMap.get(ba.city.toLowerCase()) ?? rateByName.get(ba.city.toLowerCase())), F.ORDER_CITY],
       [ba?.pinCity && (cityMap.get(ba.pinCity.toLowerCase()) ?? rateByName.get(ba.pinCity.toLowerCase())), F.ORDER_PINCODE],
       [byName && (cityMap.get(byName) ?? rateByName.get(byName)), F.LOCATION_NAME],
+      [(() => { const st = stateOfPin.get(pin ?? ba?.pincode ?? ''); return st ? cityMap.get(st.toLowerCase()) : undefined; })(), F.STATE],
     ];
     const hit = tries.find(([v]) => !!v);
     const rateCity = hit?.[0] ?? null;

@@ -347,6 +347,8 @@ export const OPW_STOCK_COLUMNS = {
  */
 export const OPW_RATE_CITY_FROM = {
   PINCODE: 'Location pincode', CITY: 'Location city', ORDER_PINCODE: 'Order pincode', ORDER_CITY: 'Order city', LOCATION_NAME: 'Location name',
+  /** 2026-12-17: last try = the pincode's state (all-India pincode list) as a row of the Cities master (e.g. Odisha -> Rest of East). */
+  STATE: 'Pincode state',
 } as const;
 /** Bulk PO numbers: <order no.> or <order no.>-R<n> (one sale order per receiver, n = the nth receiver). */
 export const OPW_BULK_RECEIVER_SUFFIX = /^(.*)-R(\d+)$/;
