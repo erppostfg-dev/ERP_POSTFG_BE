@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../../src/config/env';
-import { setPoUniwareClient, type UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
-import { classifySaleOrder } from '../../src/modules/po-working/opw-picklist';
+import { setPoUniwareClient, UniwareHttpError, type UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
+import { classifySaleOrder, uniwareProblem } from '../../src/modules/po-working/opw-picklist';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, insert, resetDb, rows } from '../helpers/db';
 import { covers } from '../helpers/routes';
@@ -23,6 +23,7 @@ type Call = { path: string; payload: Record<string, unknown>; facility?: string 
 let calls: Call[];
 let orders: Record<string, Record<string, unknown> | null>;
 let failPicklist: boolean;
+let readStatus: number | null;
 let admin: TestLogin;
 let viewer: TestLogin;
 
@@ -32,6 +33,7 @@ const fake: UniwarePoster = {
     const p = payload as Record<string, unknown>;
     calls.push({ path, payload: p, facility });
     if (path === GET_SO) {
+      if (readStatus) throw new UniwareHttpError(readStatus, `${readStatus} from ${path}: <html>denied</html>`);
       const so = orders[String(p.code)];
       if (!so) throw new Error(`${path} refused: ${JSON.stringify([{ message: 'INVALID_SALE_ORDER_CODE' }])}`);
       return { saleOrderDTO: so } as unknown as T;
@@ -46,7 +48,7 @@ const po = (poNumber: string, code: string | null, facility = 'MUM_WAREHOUSE2') 
 
 beforeEach(async () => {
   await resetDb();
-  calls = []; failPicklist = false;
+  calls = []; failPicklist = false; readStatus = null;
   orders = {
     'erp_ready': { code: 'erp_ready', status: 'PROCESSING', saleOrderItems: [item('i1', 'FULFILLABLE', 'SP9')], shippingPackages: [{ code: 'SP9', status: 'CREATED' }] },
     'erp_loose': { code: 'erp_loose', status: 'PROCESSING', saleOrderItems: [item('i2', 'FULFILLABLE'), item('i3', 'UNFULFILLABLE')], shippingPackages: [] },
@@ -142,5 +144,32 @@ describe('settings', () => {
     const ok = await api().put(`${V}/picklists/settings`).set('Cookie', admin.cookie).send({ maxPos: 2 }).expect(200);
     expect(ok.body.data).toMatchObject({ destination: 'INVOICING', maxPos: 2 });
     await api().post(`${V}/picklists/preview`).set('Cookie', viewer.cookie).send({ poUids: [1, 2, 3] }).expect(400);
+  });
+});
+
+describe('Uniware errors in plain words', () => {
+  it('says what was tried, why and what to do', () => {
+    expect(uniwareProblem(new UniwareHttpError(403, '403 from x: <html/>'), 'picklist')).toMatch(/did not let our login create the picklist \(HTTP 403\).*Uniware admin/);
+    expect(uniwareProblem(new UniwareHttpError(429, '429'), 'package')).toMatch(/too many calls/);
+    expect(uniwareProblem(new UniwareHttpError(502, '502'), 'read')).toMatch(/error of its own while trying to read the sale order \(HTTP 502\)/);
+    expect(uniwareProblem(new UniwareHttpError(401, 'Uniware login failed, 401: bad'), 'read')).toMatch(/Uniware login failed/);
+    expect(uniwareProblem(new Error(`/p refused: ${JSON.stringify([{ message: 'Package not in CREATED state' }])}`), 'picklist')).toBe('Uniware refused to create the picklist: Package not in CREATED state');
+    expect(uniwareProblem(new Error('The operation was aborted due to timeout'), 'package')).toMatch(/did not answer in time/);
+  });
+  it('a read refused by Uniware shows as one plain line per PO (no HTML)', async () => {
+    readStatus = 403;
+    const id = await po('P1', 'erp_ready');
+    const res = await api().post(`${V}/picklists/preview`).set('Cookie', viewer.cookie).send({ poUids: [id] }).expect(200);
+    const row = (res.body.data.rows as { state: string; reason: string }[])[0];
+    expect(row.state).toBe('error');
+    expect(row.reason).toMatch(/did not let our login read the sale order \(HTTP 403\)/);
+    expect(row.reason).not.toContain('<');
+  });
+  it('picklist refused after a package was made: the message says the package exists', async () => {
+    env.opwPicklist.enabled = true; failPicklist = true;
+    const id = await po('P2', 'erp_loose');
+    const res = await api().post(`${V}/picklists`).set('Cookie', admin.cookie).send({ poUids: [id] }).expect(201);
+    expect(res.body.data.run.status).toBe('failed');
+    expect(res.body.data.run.error).toMatch(/Uniware refused to create the picklist: NOT_ALLOWED.*SP-erp_loose were made in Uniware/);
   });
 });

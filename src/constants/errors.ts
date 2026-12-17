@@ -244,6 +244,7 @@ export const ERRORS = {
   OPW_PICKLIST_OFF: define(409, () => 'Creating picklists in Uniware is switched off on this server (OPW_PICKLIST_ENABLED)'),
   OPW_PICKLIST_NOT_ALLOWED: define(403, () => 'Only people with "Open PO Working: picklists in Uniware" (admin, developer, or a role it is switched on for) can create picklists'),
   OPW_PICKLIST_NOTHING: define(409, () => 'None of the ticked POs has a shipping package that can go into a picklist (see the preview)'),
+  OPW_PICKLIST_NO_UNIWARE: define(503, () => 'Uniware is not set up on this server (UNIWARE_TENANT / UNIWARE_USERNAME / UNIWARE_PASSWORD): tell the developer'),
   OPW_PICKLIST_BUSY: define(409, (wh: string) => `A picklist for ${wh} is being created right now: wait for it to finish`),
   OPW_PLANNING_NO_TO: define(409, () => 'No planning team email set: add the To addresses in Users & Roles > Settings > Open PO Working'),
   OPW_PLANNING_EMAILS_OFF: define(409, () => 'Planning emails are switched off in Users & Roles > Settings > Open PO Working'),

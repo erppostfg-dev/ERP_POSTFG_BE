@@ -528,6 +528,21 @@ export const OPW_PICKLIST = {
     other_warehouse: (wh: string, first: string) => `Another warehouse (${wh}): one picklist is for one warehouse (${first})`,
   },
   LIST_MAX: 100,
+  /** Plain words for a Uniware failure (user 2026-12-17: "proper error handling in the FE"): what we tried + why + what to do. */
+  STEP: { read: 'read the sale order', package: 'create the shipping package', picklist: 'create the picklist' },
+  PROBLEM: {
+    forbidden: (step: string, status: number) => `Uniware did not let our login ${step} (HTTP ${status}). Ask the Uniware admin to give our Uniware user this permission for this warehouse.`,
+    notFound: (step: string) => `Uniware does not know this call (${step}, HTTP 404). Tell the developer: the Uniware API path may have changed.`,
+    busy: (step: string) => `Uniware is getting too many calls right now (${step}). Wait a minute and press again.`,
+    server: (step: string, status: number) => `Uniware had an error of its own while trying to ${step} (HTTP ${status}). Try again in a few minutes; if it stays, tell the developer.`,
+    http: (step: string, status: number) => `Uniware answered HTTP ${status} while trying to ${step}.`,
+    noAnswer: (step: string) => `Uniware did not answer in time while trying to ${step}. Check in Uniware whether it was done before pressing again.`,
+    login: 'Our Uniware login failed (user name / password on the server). Tell the developer.',
+    refused: (step: string, why: string) => `Uniware refused to ${step}: ${why}`,
+    packagesMade: (codes: string) => `Shipping package(s) ${codes} were made in Uniware, the picklist was not. Press again: they are picked up as ready.`,
+    noCode: 'Uniware answered OK but sent no picklist code: check Fulfillment > Picklists in Uniware.',
+    someLeftOut: (n: number) => `${n} PO(s) were left out because their shipping package could not be made (see the list).`,
+  },
 } as const;
 
 export const OPW_TRANSFERS = {
