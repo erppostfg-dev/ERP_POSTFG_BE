@@ -33,6 +33,12 @@ export const forgetSharedFieldsReady = (): void => {
 
 export interface SharedFields { category: string | null; subcategory: string | null; lifecycleStatus: SkuLifecycle }
 
+/** common_sku_id -> Uniware's brand as the shared list keeps it (uniware_brand; the tools use the code's brand). */
+export const uniwareBrandById = async (): Promise<Map<number, string | null>> => {
+  const rows = await AppDataSource.query<{ id: string | number; uniware_brand: string | null }[]>(`SELECT id, uniware_brand FROM ${TABLES.COMMON_SKUS}`);
+  return new Map(rows.map((r) => [Number(r.id), r.uniware_brand]));
+};
+
 /** common_sku_id -> its shared fields (empty map until the columns exist). */
 export const sharedFieldsById = async (): Promise<Map<number, SharedFields>> => {
   if (!(await sharedFieldsReady())) return new Map();

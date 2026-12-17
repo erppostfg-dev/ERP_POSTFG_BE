@@ -1,7 +1,7 @@
 import { AppDataSource } from '../../config/data-source';
 import { MasterSku } from '../../entities';
 import { brandMismatch } from './brand-code-rule';
-import { sharedFieldsById } from './sku-shared-fields';
+import { sharedFieldsById, uniwareBrandById } from './sku-shared-fields';
 
 /*
  * GET /masters/pep-skus: every row of master_skus (about 900), sorted by pep_code. The page searches and filters in
@@ -48,12 +48,16 @@ export interface PepSkuItem {
   subcategory: string | null;
   /** Shared list (2026-12-17): continue / discontinued (a label only). */
   lifecycleStatus: 'continue' | 'discontinued';
-  /** 2026-12-17: the brand the code implies (HYP Hyphen, DND DND, else mCaffeine) when the Uniware brand differs; null = fine. */
+  /** 2026-12-17: Uniware's own brand (shared uniware_brand); `brand` is the tool's, from the code rule. */
+  uniwareBrand: string | null;
+  /** 2026-12-17: the brand the code implies (HYP Hyphen, DND DND, else mCaffeine) when Uniware's brand differs; null = fine. */
   brandCodeSays: string | null;
 }
 
 export async function listPepSkus(): Promise<PepSkuItem[]> {
-  const [rows, shared] = await Promise.all([AppDataSource.getRepository(MasterSku).find({ order: { pepCode: 'ASC' } }), sharedFieldsById()]);
+  const [rows, shared, uniwareBrands] = await Promise.all([
+    AppDataSource.getRepository(MasterSku).find({ order: { pepCode: 'ASC' } }), sharedFieldsById(), uniwareBrandById(),
+  ]);
   return rows.map((r) => {
     const f = r.commonSkuId !== null && r.commonSkuId !== undefined ? shared.get(Number(r.commonSkuId)) : undefined;
     return {
@@ -84,7 +88,8 @@ export async function listPepSkus(): Promise<PepSkuItem[]> {
     category: f?.category ?? null,
     subcategory: f?.subcategory ?? null,
     lifecycleStatus: f?.lifecycleStatus ?? 'continue',
-    brandCodeSays: brandMismatch(r.pepCode, r.brandName),
+    uniwareBrand: r.commonSkuId !== null && r.commonSkuId !== undefined ? uniwareBrands.get(Number(r.commonSkuId)) ?? null : null,
+    brandCodeSays: brandMismatch(r.pepCode, r.commonSkuId !== null && r.commonSkuId !== undefined ? uniwareBrands.get(Number(r.commonSkuId)) ?? null : null),
     };
   });
 }

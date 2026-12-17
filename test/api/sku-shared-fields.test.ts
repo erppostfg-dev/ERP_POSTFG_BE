@@ -48,9 +48,10 @@ describe('brand vs code (2026-12-17)', () => {
     expect(brandMismatch('MCaf349', 'Fien')).toBe('mCaffeine');
     expect(brandMismatch('MCaf349', '0')).toBeNull();
     expect(await listed()).toMatchObject({ brandCodeSays: null }); // MCAFF_TEST_001, mCaffeine
-    await rows("UPDATE master_skus SET brand_name = 'Hyphen' WHERE id = ?", [m.pepSkuId]);
+    // Uniware says Hyphen (the shared uniware_brand); the tool keeps the code's brand
+    await rows("UPDATE common_skus SET uniware_brand = 'Hyphen' WHERE id = ?", [await commonId()]);
     await forgetMasters();
-    expect(await listed()).toMatchObject({ brandCodeSays: 'mCaffeine' });
+    expect(await listed()).toMatchObject({ brand: 'mCaffeine', uniwareBrand: 'Hyphen', brandCodeSays: 'mCaffeine' });
   });
 });
 
