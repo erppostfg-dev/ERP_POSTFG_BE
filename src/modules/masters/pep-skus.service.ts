@@ -1,5 +1,6 @@
 import { AppDataSource } from '../../config/data-source';
 import { MasterSku } from '../../entities';
+import { brandMismatch } from './brand-code-rule';
 import { sharedFieldsById } from './sku-shared-fields';
 
 /*
@@ -47,6 +48,8 @@ export interface PepSkuItem {
   subcategory: string | null;
   /** Shared list (2026-12-17): continue / discontinued (a label only). */
   lifecycleStatus: 'continue' | 'discontinued';
+  /** 2026-12-17: the brand the code implies (HYP Hyphen, DND DND, else mCaffeine) when the Uniware brand differs; null = fine. */
+  brandCodeSays: string | null;
 }
 
 export async function listPepSkus(): Promise<PepSkuItem[]> {
@@ -81,6 +84,7 @@ export async function listPepSkus(): Promise<PepSkuItem[]> {
     category: f?.category ?? null,
     subcategory: f?.subcategory ?? null,
     lifecycleStatus: f?.lifecycleStatus ?? 'continue',
+    brandCodeSays: brandMismatch(r.pepCode, r.brandName),
     };
   });
 }
