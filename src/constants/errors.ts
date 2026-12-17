@@ -241,6 +241,8 @@ export const ERRORS = {
   OPW_RUN_CHANGED: define(409, (po: string) => `The engine ran again since you opened PO ${po} and its recommendation may have changed: look again, then take the action`),
   OPW_MFG_NOT_FOUND: define(404, (id: string) => `Manufacturer request ${id} was not found`),
   OPW_MFG_CLOSED: define(409, (id: string) => `Manufacturer request ${id} is already cancelled`),
+  OPW_PLANNING_NO_TO: define(409, () => 'No planning team email set: add the To addresses in Users & Roles > Settings > Open PO Working'),
+  OPW_PLANNING_EMAILS_OFF: define(409, () => 'Planning emails are switched off in Users & Roles > Settings > Open PO Working'),
   OPW_FINAL_NOT_ALLOWED: define(400, (po: string, why: string) => `PO ${po}: ${why}`),
   USER_ID_NOT_FOUND: define(404, (id: string) => `No user ${id}`),
   // --- Feedback (2026-10-29, constants/feedback.ts) ---

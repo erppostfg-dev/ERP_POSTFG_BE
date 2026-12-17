@@ -53,11 +53,11 @@ describe('manufacturer requests', () => {
   it('access, field checks, nothing written on a refusal', async () => {
     await api().get(`${V}/mfg-requests`).expect(401);
     expect((await api().get(`${V}/mfg-requests?warehouse=MUM_WAREHOUSE2&sku=${m.pepCode}`).set('Cookie', viewer.cookie).expect(200)).body.data)
-      .toMatchObject({ requests: [], manufacturers: [], putawayDays: 0 });
+      .toMatchObject({ requests: [], putawayDays: 0 });
     await api().post(`${V}/mfg-requests`).set('Cookie', viewer.cookie).send({}).expect(403);
     const res = await api().post(`${V}/mfg-requests`).set('Cookie', admin.cookie)
-      .send({ warehouse: 'NOPE', sku: 'NOPE', qty: 0, neededBy: at(-1), manufacturer: '', poUids: [] }).expect(400);
-    expect(res.body.error.details.map((d: { field: string }) => d.field).sort()).toEqual(['manufacturer', 'neededBy', 'poUids', 'qty', 'sku', 'warehouse']);
+      .send({ warehouse: 'NOPE', sku: 'NOPE', qty: 0, neededBy: at(-1), poUids: [] }).expect(400);
+    expect(res.body.error.details.map((d: { field: string }) => d.field).sort()).toEqual(['neededBy', 'poUids', 'qty', 'sku', 'warehouse']);
     await api().post(`${V}/mfg-requests`).set('Cookie', admin.cookie)
       .send({ warehouse: 'MUM_WAREHOUSE2', sku: m.pepCode, qty: 5, neededBy: at(3), manufacturer: 'Acme', poUids: [999999] }).expect(400);
     expect(await count('opw_mfg_requests')).toBe(0);
@@ -81,7 +81,6 @@ describe('manufacturer requests', () => {
     expect((await rows('SELECT trigger_source FROM opw_engine_runs ORDER BY id')).map((r) => r.trigger_source)).toEqual(['button', 'mfg_request']);
     const list = (await api().get(`${V}/mfg-requests?warehouse=MUM_WAREHOUSE2&sku=${m.pepCode}`).set('Cookie', viewer.cookie).expect(200)).body.data;
     expect(list.requests).toHaveLength(1);
-    expect(list.manufacturers).toEqual(['Acme Labs']);
 
     await api().post(`${V}/mfg-requests/${created.id}/cancel`).set('Cookie', viewer.cookie).expect(403);
     expect((await api().post(`${V}/mfg-requests/${created.id}/cancel`).set('Cookie', admin.cookie).expect(200)).body.data.request.status).toBe('cancelled');

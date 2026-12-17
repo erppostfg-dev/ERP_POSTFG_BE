@@ -896,6 +896,7 @@ export class OpwTransferDay {
 /** Rollout item 7 (2026-12-16): short qty of ticked POs sent to a manufacturer; engine counts it while 'requested'. */
 @Entity({ name: TABLES.OPW_MFG_REQUESTS })
 @Index('idx_opw_mfg_requests_wh_sku', ['facilityCode', 'skuCode', 'status'])
+@Index('idx_opw_mfg_requests_mail', ['status', 'mailedAt'])
 export class OpwMfgRequest {
   @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
   id: number;
@@ -914,9 +915,9 @@ export class OpwMfgRequest {
   @Column({ name: 'needed_by', type: 'date' })
   neededBy: string;
 
-  /** Typed (or picked from earlier requests) until the PreFG manufacturer list is linked. */
-  @Column({ name: 'manufacturer', type: 'varchar', length: 255 })
-  manufacturer: string;
+  /** Old requests only (2026-12-17: the planning team picks the manufacturer; new requests leave it empty). */
+  @Column({ name: 'manufacturer', type: 'varchar', length: 255, nullable: true })
+  manufacturer: string | null;
 
   /** master_purchase_orders.uid of the POs it covers. */
   @Column({ name: 'po_uids', type: 'json' })
@@ -940,4 +941,29 @@ export class OpwMfgRequest {
 
   @Column({ name: 'cancelled_by', type: 'int', nullable: true })
   cancelledBy: number | null;
+
+  /** 2026-12-17: when it went to the planning team by email (one email per request or in a summary); null = not yet. */
+  @Column({ name: 'mailed_at', type: 'datetime', precision: 6, nullable: true })
+  mailedAt: Date | null;
+
+  /** The planning team's answer in POST_FG: planned | cannot (null = no answer yet). */
+  @Column({ name: 'planning_status', type: 'varchar', length: 20, nullable: true })
+  planningStatus: string | null;
+
+  /** Planned: the day the stock reaches the warehouse (the engine counts it then, instead of needed-by). */
+  @Column({ name: 'planned_date', type: 'date', nullable: true })
+  plannedDate: string | null;
+
+  /** Planned: units (the engine counts these instead of qty). */
+  @Column({ name: 'planned_qty', type: 'int', nullable: true })
+  plannedQty: number | null;
+
+  @Column({ name: 'planning_note', type: 'varchar', length: 500, nullable: true })
+  planningNote: string | null;
+
+  @Column({ name: 'replied_by', type: 'int', nullable: true })
+  repliedBy: number | null;
+
+  @Column({ name: 'replied_at', type: 'datetime', precision: 6, nullable: true })
+  repliedAt: Date | null;
 }

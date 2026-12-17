@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { ERROR_CODES, OPW_ENGINE, OPW_MFG, OPW_OPEN, OPW_STOCK, TABLES } from '../../constants';
+import { ERROR_CODES, OPW_ENGINE, OPW_MFG, OPW_OPEN, OPW_PLANNING, OPW_STOCK, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
@@ -52,15 +52,23 @@ export const virtualStockRows = async (): Promise<{ id: number; warehouse: strin
   return rows.map((r) => ({ id: num(r.id), warehouse: txt(r.w), sku: txt(r.s), qty: num(r.qty), receivedBy: txt(r.d), note: r.note === null ? null : txt(r.note), isActive: num(r.a) === 1 }));
 };
 
-/** Rollout item 7: manufacturer requests the engine counts ('requested', needed-by not passed); [] before migration OpwMfgRequests. */
-const activeMfgRequests = async (today: string): Promise<{ id: number; warehouse: string; sku: string; qty: number; neededBy: string; manufacturer: string }[]> => {
-  const [t] = await AppDataSource.query<{ n: number }[]>(
-    'SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [TABLES.OPW_MFG_REQUESTS]);
+/**
+ * Rollout item 7: requests to the planning team the engine counts ('requested', the day not passed); [] before migration
+ * OpwMfgRequests. 2026-12-17: once planning answers with a plan, its date + qty replace needed-by + qty; 'cannot' = not
+ * counted (short again). Before migration OpwPlanningRequests the plain needed-by + qty are used.
+ */
+const activeMfgRequests = async (today: string): Promise<{ id: number; warehouse: string; sku: string; qty: number; neededBy: string; manufacturer: string | null; planned: boolean }[]> => {
+  const [t] = await AppDataSource.query<{ n: number; p: number }[]>(
+    `SELECT COUNT(*) n, (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'planning_status') p
+       FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, [TABLES.OPW_MFG_REQUESTS, TABLES.OPW_MFG_REQUESTS]);
   if (!num(t?.n)) return [];
-  const rows = await AppDataSource.query<Raw[]>(
-    `SELECT id, facility_code w, sku_code s, qty, DATE_FORMAT(needed_by, '%Y-%m-%d') d, manufacturer m FROM ${TABLES.OPW_MFG_REQUESTS} WHERE status = ? AND needed_by >= ? ORDER BY id`,
-    [OPW_MFG.STATUS.REQUESTED, today]);
-  return rows.map((r) => ({ id: num(r.id), warehouse: txt(r.w), sku: txt(r.s), qty: num(r.qty), neededBy: txt(r.d), manufacturer: txt(r.m) }));
+  const withPlan = num(t?.p) > 0;
+  const rows = await AppDataSource.query<Raw[]>(withPlan
+    ? `SELECT id, facility_code w, sku_code s, COALESCE(planned_qty, qty) qty, DATE_FORMAT(COALESCE(planned_date, needed_by), '%Y-%m-%d') d, manufacturer m, planned_date pd
+         FROM ${TABLES.OPW_MFG_REQUESTS} WHERE status = ? AND (planning_status IS NULL OR planning_status <> ?) AND COALESCE(planned_date, needed_by) >= ? ORDER BY id`
+    : `SELECT id, facility_code w, sku_code s, qty, DATE_FORMAT(needed_by, '%Y-%m-%d') d, manufacturer m, NULL pd FROM ${TABLES.OPW_MFG_REQUESTS} WHERE status = ? AND needed_by >= ? ORDER BY id`,
+  withPlan ? [OPW_MFG.STATUS.REQUESTED, OPW_PLANNING.REPLY.CANNOT, today] : [OPW_MFG.STATUS.REQUESTED, today]);
+  return rows.map((r) => ({ id: num(r.id), warehouse: txt(r.w), sku: txt(r.s), qty: num(r.qty), neededBy: txt(r.d), manufacturer: r.m === null ? null : txt(r.m), planned: r.pd !== null && r.pd !== undefined }));
 };
 
 /** Gathers the engine's input (read only). */
@@ -125,7 +133,7 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
     add(v.warehouse, v.sku, { day: addDays(v.receivedBy, putawayOf(v.warehouse)), qty: v.qty, what: 'virtual', ref: v.note });
   }
   // rollout item 7: manufacturer requests from the SKU short drawer, counted like virtual stock while 'requested'
-  for (const r of await activeMfgRequests(today)) add(r.warehouse, r.sku, { day: addDays(r.neededBy, putawayOf(r.warehouse)), qty: r.qty, what: 'virtual', ref: OPW_MFG.REF(r.id, r.manufacturer) });
+  for (const r of await activeMfgRequests(today)) add(r.warehouse, r.sku, { day: addDays(r.neededBy, putawayOf(r.warehouse)), qty: r.qty, what: 'virtual', ref: r.planned ? OPW_MFG.REF_PLANNED(r.id) : OPW_MFG.REF(r.id, r.manufacturer) });
 
   // Uniware: open sale order lines per PO x facility x SKU, POs whose sale order is closed
   const soRows = await AppDataSource.query<Raw[]>(

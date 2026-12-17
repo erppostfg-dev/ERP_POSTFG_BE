@@ -197,6 +197,11 @@ export const OPW_ROUTES = {
   /** Rollout item 7: send the short qty of ticked POs to a manufacturer (own table; PreFG pick-up not built). */
   MFG_REQUESTS: '/mfg-requests',
   MFG_REQUEST_CANCEL: '/mfg-requests/:id/cancel',
+  /** 2026-12-17: the planning team answers a request in POST_FG (planned date + qty, or cannot). */
+  MFG_REQUEST_REPLY: '/mfg-requests/:id/reply',
+  /** Planning email: settings (admin / developer, Users & Roles > Settings > Open PO Working) + send the waiting ones now. */
+  PLANNING_SETTINGS: '/planning/settings',
+  PLANNING_SEND: '/planning/send',
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
   FINAL_PO: '/final-actions/pos/:uid',
@@ -428,10 +433,58 @@ export const OPW_MFG = {
   STATUS: { REQUESTED: 'requested', CANCELLED: 'cancelled' },
   QTY: { MIN: 1, MAX: 10_000_000 },
   MAX_POS: 500,
+  /** Requests per list answer (newest first). */
+  LIST_MAX: 300,
   MANUFACTURER_MAX: 255,
   NOTE_MAX: 500,
   /** Engine 'coming' ref text. */
-  REF: (id: number, manufacturer: string) => `Manufacturer request #${id} · ${manufacturer}`,
+  REF: (id: number, manufacturer: string | null) => (manufacturer ? `Manufacturer request #${id} · ${manufacturer}` : `Planning request #${id}`),
+  /** Planning answered with a date: the engine counts the planned qty on that day. */
+  REF_PLANNED: (id: number) => `Planning request #${id} · planned`,
+} as const;
+
+/**
+ * Planning team email + replies (2026-12-17, user). Settings in app_state (one row), changed only in Users & Roles >
+ * Settings > Open PO Working: To / CC, subject + body with {placeholders} (prefilled, editable), when to send (each
+ * request at once, or one summary at the chosen IST times; 'Send now' sends the waiting ones any time), which roles hear
+ * about new requests (bell) and which hear the planning team's answers (bell; the requester always does).
+ */
+export const OPW_PLANNING = {
+  SETTINGS_KEY: 'opw-planning:settings',
+  /** Last summary slot sent (yyyy-mm-dd HH:MM IST), so a slot goes once even across restarts / two servers. */
+  SLOT_KEY: 'opw-planning:last-slot',
+  MODE: { EACH: 'each', SUMMARY: 'summary' },
+  REPLY: { PLANNED: 'planned', CANNOT: 'cannot' },
+  MAX_ADDRESSES: 50,
+  MAX_TIMES: 6,
+  SUBJECT_MAX: 200,
+  BODY_MAX: 5000,
+  /** Rows in one email (the rest go in the next one). */
+  MAX_ROWS: 300,
+  /** The summary timer looks every minute. */
+  TICK_MS: 60_000,
+  /** The planning team's page (link in the email + bell). */
+  LINK: '/operations/po-working?tab=planning',
+  PLACEHOLDERS: ['{count}', '{units}', '{list}', '{link}', '{sender}', '{date}'],
+  DEFAULTS: {
+    emails: false,
+    to: [] as string[],
+    cc: [] as string[],
+    subject: 'Open PO Working: {count} SKU(s) needed by planning ({date})',
+    body: 'Hi team,\n\nThese SKUs are short for open POs. Please plan them so they reach the warehouse by the date given:\n\n{list}\n\nOpen this link to add your plan (date and qty) or say you cannot make it:\n{link}\n\nThanks,\n{sender}',
+    mode: 'summary' as 'each' | 'summary',
+    times: ['10:00', '16:00'],
+    /** Roles told in the bell when requests are sent to planning. */
+    planningRoles: [] as string[],
+    /** Roles told in the bell when planning answers (the requester always is). */
+    replyRoles: [] as string[],
+  },
+  TEXT: {
+    NEW: (n: number) => `${n} SKU request${n === 1 ? '' : 's'} from Open PO Working waiting for the planning team's plan`,
+    REPLY: (sku: string, wh: string, what: string) => `Planning answered ${sku} at ${wh}: ${what}`,
+    PLANNED: (qty: number, date: string) => `${qty} unit${qty === 1 ? '' : 's'} by ${date}`,
+    CANNOT: 'cannot make it',
+  },
 } as const;
 
 export const OPW_TRANSFERS = {
