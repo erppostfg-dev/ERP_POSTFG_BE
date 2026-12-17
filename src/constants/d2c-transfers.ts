@@ -705,8 +705,8 @@ export const D2C_INVOICE_DOCS = {
   FIRST_DELAY_MS: 2 * 60_000,
   RUN_MINUTES: 30,
   LOCK: 'd2c-invoice-attach',
-  /** Invoices per run (oldest inward PO first). */
-  MAX_PER_RUN: 20,
+  /** Invoices per run (oldest inward PO first); 20 -> 50 on 2026-12-17 (user: about 2 min a run). */
+  MAX_PER_RUN: 50,
   /** Put PDF now (button, 2026-12-11): invoices per click, one at a time. */
   MANUAL_MAX: 50,
   /** Uniware's ceiling for one document. */
