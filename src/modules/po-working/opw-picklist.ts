@@ -1,0 +1,239 @@
+import { AppDataSource } from '../../config/data-source';
+import { env } from '../../config/env';
+import { ERROR_CODES, errorMessage, OPW_PICKLIST, TABLES } from '../../constants';
+import { LOG_SOURCE } from '../../constants/logging';
+import { AppState, OpwPicklist } from '../../entities';
+import { appError } from '../../utils/AppError';
+import { log } from '../../utils/logger';
+import { readSaleOrder, type SoDetail } from '../po-uniware-sync/sale-order';
+import { poUniwareClient, refusalMessages, UniwareHttpError, type UniwarePoster } from '../po-uniware-sync/uniware-client';
+import type { OpwActor } from './opw-masters.service';
+
+/*
+ * Open PO Working: picklists in Uniware (rollout item 9, 2026-12-17, user: "do the picklist part by looking at create
+ * shipment and create picklist, both in the Uniware API lists"). Uniware docs used:
+ *   - shippingPackage/create { saleOrderCode, saleOrderItemCodes[] } -> shippingPackageCode (Facility header);
+ *   - picker/picklist/manual/create { shippingPackageCodes[], destination INVOICING | STAGING } or
+ *     picker/picklist/staging/manual/create { shippingPackageCodes[] } (staging to invoicing) -> picklist { code }.
+ * Flow (planner ticks POs on Open PO Working, one warehouse):
+ *   1. PREVIEW (reads only, any viewer, works with the switch off): saleorder/get per PO -> ready (a shipping package
+ *      in CREATED), needs a package (allocated items not in a package yet), already picking (skipped, never twice),
+ *      not allocated / not in Uniware / no code / another warehouse (skipped with why).
+ *   2. CREATE (switch OPW_PICKLIST_ENABLED + permission "Open PO Working: picklists in Uniware"): the preview is read
+ *      AGAIN (fresh), shipping packages made for the 'needs a package' POs, then ONE picklist for every ready package.
+ *      One create per warehouse at a time. Every press = one opw_picklists row (who, POs, packages, Uniware's code or
+ *      error). POST_FG never cancels or edits a picklist / package: undo stays with the warehouse in Uniware.
+ * Our own table + app_state + these two Uniware writes only; never the PO tables.
+ */
+
+type Raw = Record<string, unknown>;
+type Destination = (typeof OPW_PICKLIST.DEFAULTS)['destination'];
+type State = (typeof OPW_PICKLIST.STATE)[keyof typeof OPW_PICKLIST.STATE];
+export interface PicklistSettings { destination: Destination; maxPos: number }
+export interface PreviewRow {
+  uid: number; poNumber: string; channel: string; warehouse: string; saleOrderCode: string | null;
+  state: State; reason: string | null;
+  /** Shipping packages already in CREATED (go into the picklist as they are). */
+  packages: string[];
+  /** Allocated sale order items not in a package yet (a package is made for them first). */
+  items: string[];
+  units: number;
+}
+
+const txt = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'bigint' ? String(v) : '');
+const msg = errorMessage as (c: string, ...a: unknown[]) => string;
+const ID_RE = /^[1-9]\d{0,17}$/;
+const busy = new Set<string>();
+const DESTINATIONS = Object.values(OPW_PICKLIST.DESTINATION) as string[];
+const plain = (err: unknown): string => (err instanceof Error ? err.message : String(err)).replace(/<[\s\S]*/, '').replace(/:\s*$/, '').trim();
+type Step = keyof typeof OPW_PICKLIST.STEP;
+
+/** A Uniware failure in plain words: what we tried, why it failed, what to do (shown as is in the FE). */
+export const uniwareProblem = (err: unknown, step: Step): string => {
+  const what = OPW_PICKLIST.STEP[step];
+  const P = OPW_PICKLIST.PROBLEM;
+  const refused = refusalMessages(err);
+  if (refused) return P.refused(what, refused.join(' | ')).slice(0, 2000);
+  if (err instanceof UniwareHttpError) {
+    if (/login failed/i.test(err.message)) return P.login;
+    if (err.status === 401 || err.status === 403) return P.forbidden(what, err.status);
+    if (err.status === 404) return P.notFound(what);
+    if (err.status === 429) return P.busy(what);
+    if (err.status >= 500) return P.server(what, err.status);
+    return P.http(what, err.status);
+  }
+  const text = plain(err);
+  if (/timeout|aborted|fetch failed|ECONN|ENOTFOUND|socket/i.test(text)) return P.noAnswer(what);
+  return P.refused(what, text).slice(0, 2000);
+};
+
+/** The Uniware client, or a clear 503 when this server has no Uniware login. */
+const uniware = (api?: UniwarePoster): UniwarePoster => {
+  if (api) return api;
+  try {
+    return poUniwareClient();
+  } catch {
+    throw appError(ERROR_CODES.OPW_PICKLIST_NO_UNIWARE);
+  }
+};
+
+// ---- settings --------------------------------------------------------------------------------------------------------
+
+const readSettings = async (): Promise<PicklistSettings> => {
+  const row = await AppDataSource.getRepository(AppState).findOneBy({ key: OPW_PICKLIST.SETTINGS_KEY });
+  return { ...OPW_PICKLIST.DEFAULTS, ...((row?.value ?? {}) as Partial<PicklistSettings>) };
+};
+
+/** PUT /po-working/picklists/settings (admin / developer): { destination?, maxPos? }. */
+export const savePicklistSettings = async (body: unknown, by: OpwActor): Promise<PicklistSettings> => {
+  const b = (body && typeof body === 'object' ? body : {}) as Raw;
+  const problems: { field: string; code: string; message: string }[] = [];
+  const next = await readSettings();
+  if (b.destination !== undefined) {
+    if (!DESTINATIONS.includes(txt(b.destination))) problems.push({ field: 'destination', code: 'FIELD_NOT_ONE_OF', message: msg(ERROR_CODES.FIELD_NOT_ONE_OF, 'destination', DESTINATIONS.join(', ')) });
+    else next.destination = txt(b.destination) as Destination;
+  }
+  if (b.maxPos !== undefined) {
+    const n = Number(b.maxPos);
+    if (!Number.isInteger(n) || n < 1 || n > OPW_PICKLIST.MAX_POS_LIMIT) problems.push({ field: 'maxPos', code: 'FIELD_NOT_INT_RANGE', message: msg(ERROR_CODES.FIELD_NOT_INT_RANGE, 'maxPos', 1, OPW_PICKLIST.MAX_POS_LIMIT) });
+    else next.maxPos = n;
+  }
+  if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+  await AppDataSource.getRepository(AppState).save({ key: OPW_PICKLIST.SETTINGS_KEY, value: { ...next } });
+  log.info(LOG_SOURCE.API, `[po-working] picklist settings saved by ${by.email} (destination ${next.destination}, max ${next.maxPos} POs)`);
+  return next;
+};
+
+/** GET /po-working/picklists: switch, settings, the newest presses. */
+export const picklistOverview = async () => {
+  const runs = await AppDataSource.query<Raw[]>(
+    `SELECT p.id, p.facility_code AS warehouse, p.destination, p.status, p.po_uids AS poUids, p.lines, p.package_codes AS packageCodes,
+            p.picklist_code AS picklistCode, p.error, p.created_at AS createdAt, p.finished_at AS finishedAt, u.email AS byEmail
+       FROM ${TABLES.OPW_PICKLISTS} p LEFT JOIN ${TABLES.USERS} u ON u.id = p.user_id
+      ORDER BY p.id DESC LIMIT ${OPW_PICKLIST.LIST_MAX}`);
+  return { enabled: env.opwPicklist.enabled, settings: await readSettings(), destinations: DESTINATIONS, runs };
+};
+
+// ---- preview ---------------------------------------------------------------------------------------------------------
+
+const cleanUids = (body: unknown, max: number): number[] => {
+  const b = (body && typeof body === 'object' ? body : {}) as Raw;
+  const list = Array.isArray(b.poUids) ? [...new Set(b.poUids.map((v) => txt(v).trim()))] : [];
+  if (!list.length || list.length > max || list.some((u) => !ID_RE.test(u))) {
+    throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'poUids', code: 'FIELD_NOT_ID_LIST', message: msg(ERROR_CODES.FIELD_NOT_ID_LIST, 'poUids', max) }]);
+  }
+  return list.map(Number);
+};
+
+/** One PO's sale order -> what a picklist can do with it. */
+export const classifySaleOrder = (so: SoDetail | null): Pick<PreviewRow, 'state' | 'reason' | 'packages' | 'items' | 'units'> => {
+  if (!so) return { state: OPW_PICKLIST.STATE.NOT_IN_UNIWARE, reason: OPW_PICKLIST.REASON.not_in_uniware, packages: [], items: [], units: 0 };
+  const picked = so.packages.filter((p) => OPW_PICKLIST.PACKAGE_PICKED.includes(p.status));
+  if (picked.length) return { state: OPW_PICKLIST.STATE.PICKED, reason: OPW_PICKLIST.REASON.picked(picked.map((p) => p.code).join(', ')), packages: [], items: [], units: 0 };
+  const packages = so.packages.filter((p) => p.status === OPW_PICKLIST.PACKAGE_READY).map((p) => p.code);
+  const loose = so.items.filter((i) => i.statusCode === OPW_PICKLIST.ITEM_ALLOCATED && !i.packageCode);
+  const inPackages = so.items.filter((i) => i.packageCode && packages.includes(i.packageCode));
+  const units = [...loose, ...inPackages].reduce((a, i) => a + Math.max(1, i.total - i.cancelled), 0);
+  if (loose.length) return { state: OPW_PICKLIST.STATE.NEEDS_PACKAGE, reason: null, packages, items: loose.map((i) => i.code), units };
+  if (packages.length) return { state: OPW_PICKLIST.STATE.READY, reason: null, packages, items: [], units };
+  return { state: OPW_PICKLIST.STATE.NOT_ALLOCATED, reason: OPW_PICKLIST.REASON.not_allocated, packages: [], items: [], units: 0 };
+};
+
+const readRows = async (uids: number[], api: UniwarePoster): Promise<{ warehouse: string | null; rows: PreviewRow[] }> => {
+  const pos = await AppDataSource.query<Raw[]>(
+    `SELECT uid, poNumber, channel, facility, orderNo1 FROM ${TABLES.MASTER_PURCHASE_ORDERS} WHERE uid IN (${uids.map(() => '?').join(',')})`, uids);
+  const byUid = new Map(pos.map((p) => [Number(p.uid), p]));
+  const missing = uids.filter((u) => !byUid.has(u));
+  if (missing.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field: 'poUids', code: 'FIELD_NOT_FOUND', message: msg(ERROR_CODES.FIELD_NOT_FOUND, 'PO', missing.slice(0, 5).join(', ')) }]);
+  const ordered = uids.map((u) => byUid.get(u)!);
+  // one picklist = one warehouse: the one most of the ticked POs belong to (ties: the first ticked)
+  const counts = new Map<string, number>();
+  for (const p of ordered) { const w = txt(p.facility).trim(); if (w) counts.set(w, (counts.get(w) ?? 0) + 1); }
+  const warehouse = [...counts.entries()].reduce<[string, number] | null>((best, e) => (!best || e[1] > best[1] ? e : best), null)?.[0] ?? null;
+  const rows: PreviewRow[] = [];
+  for (const p of ordered) {
+    const base = { uid: Number(p.uid), poNumber: txt(p.poNumber), channel: txt(p.channel), warehouse: txt(p.facility).trim(), saleOrderCode: txt(p.orderNo1).trim() || null, packages: [], items: [], units: 0 };
+    if (!base.saleOrderCode) { rows.push({ ...base, state: OPW_PICKLIST.STATE.NO_CODE, reason: OPW_PICKLIST.REASON.no_code }); continue; }
+    if (base.warehouse !== warehouse) { rows.push({ ...base, state: OPW_PICKLIST.STATE.OTHER_WAREHOUSE, reason: OPW_PICKLIST.REASON.other_warehouse(base.warehouse || '—', warehouse ?? '—') }); continue; }
+    try {
+      rows.push({ ...base, ...classifySaleOrder(await readSaleOrder(api, base.saleOrderCode, base.warehouse)) });
+    } catch (err) {
+      rows.push({ ...base, state: OPW_PICKLIST.STATE.ERROR, reason: uniwareProblem(err, 'read') });
+    }
+  }
+  return { warehouse, rows };
+};
+
+/** POST /po-working/picklists/preview (viewer): { poUids } -> per PO what a picklist would do. Reads only. */
+export const previewPicklist = async (body: unknown, client?: UniwarePoster) => {
+  const settings = await readSettings();
+  const uids = cleanUids(body, settings.maxPos);
+  const { warehouse, rows } = await readRows(uids, uniware(client));
+  const go = rows.filter((r) => r.state === OPW_PICKLIST.STATE.READY || r.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE);
+  return { enabled: env.opwPicklist.enabled, warehouse, destination: settings.destination, rows, canGo: go.length, units: go.reduce((a, r) => a + r.units, 0) };
+};
+
+// ---- create ----------------------------------------------------------------------------------------------------------
+
+/** POST /po-working/picklists (switch + permission): fresh read, packages for loose items, ONE picklist. */
+export const createPicklist = async (body: unknown, by: OpwActor, client?: UniwarePoster) => {
+  if (!env.opwPicklist.enabled) throw appError(ERROR_CODES.OPW_PICKLIST_OFF);
+  const settings = await readSettings();
+  const uids = cleanUids(body, settings.maxPos);
+  const api = uniware(client);
+  const { warehouse, rows } = await readRows(uids, api);
+  if (!warehouse || !rows.some((r) => r.state === OPW_PICKLIST.STATE.READY || r.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE)) throw appError(ERROR_CODES.OPW_PICKLIST_NOTHING);
+  if (busy.has(warehouse)) throw appError(ERROR_CODES.OPW_PICKLIST_BUSY, warehouse);
+  busy.add(warehouse);
+  const repo = AppDataSource.getRepository(OpwPicklist);
+  const run = await repo.save(repo.create({ facilityCode: warehouse, destination: settings.destination, status: OPW_PICKLIST.STATUS.RUNNING, poUids: uids, userId: by.id }));
+  const lines: (PreviewRow & { made?: string; error?: string })[] = [];
+  try {
+    const codes: string[] = [];
+    for (const r of rows) {
+      const line: PreviewRow & { made?: string; error?: string } = { ...r };
+      if (r.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE) {
+        try {
+          const res = await api.post<{ shippingPackageCode?: string }>(OPW_PICKLIST.PATH.CREATE_PACKAGE, { saleOrderCode: r.saleOrderCode, saleOrderItemCodes: r.items }, warehouse);
+          if (res.shippingPackageCode) { line.made = res.shippingPackageCode; line.packages = [...r.packages, res.shippingPackageCode]; }
+        } catch (err) {
+          line.error = uniwareProblem(err, 'package');
+        }
+      }
+      if (line.state === OPW_PICKLIST.STATE.READY || line.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE) codes.push(...line.packages);
+      lines.push(line);
+    }
+    const unique = [...new Set(codes)];
+    const leftOut = lines.filter((l) => l.error).length;
+    if (!unique.length) throw new Error(lines.map((l) => l.error).filter(Boolean).join(' | ') || errorMessage(ERROR_CODES.OPW_PICKLIST_NOTHING));
+    const staging = settings.destination === OPW_PICKLIST.DESTINATION.STAGING_TO_INVOICING;
+    let res: { picklist?: { code?: string } } | null = null;
+    let failure = '';
+    try {
+      res = await api.post<{ picklist?: { code?: string } }>(
+        staging ? OPW_PICKLIST.PATH.PICKLIST_STAGING : OPW_PICKLIST.PATH.PICKLIST,
+        staging ? { shippingPackageCodes: unique } : { shippingPackageCodes: unique, destination: settings.destination }, warehouse);
+    } catch (err) {
+      const made = lines.map((l) => l.made).filter(Boolean).join(', ');
+      failure = [uniwareProblem(err, 'picklist'), made ? OPW_PICKLIST.PROBLEM.packagesMade(made) : ''].filter(Boolean).join(' ');
+    }
+    if (!res) {
+      Object.assign(run, { status: OPW_PICKLIST.STATUS.FAILED, error: failure.slice(0, 2000), packageCodes: unique, lines, finishedAt: new Date() });
+      await repo.save(run);
+      log.warn(LOG_SOURCE.API, `[po-working] picklist create in Uniware failed at ${warehouse}, run ${run.id}, by ${by.email}: ${run.error ?? ''}`);
+      return { run };
+    }
+    const code = txt(res.picklist?.code) || null;
+    const notes = [code ? '' : OPW_PICKLIST.PROBLEM.noCode, leftOut ? OPW_PICKLIST.PROBLEM.someLeftOut(leftOut) : ''].filter(Boolean).join(' ') || null;
+    Object.assign(run, { status: OPW_PICKLIST.STATUS.CREATED, picklistCode: code, packageCodes: unique, lines, error: notes, finishedAt: new Date() });
+    await repo.save(run);
+    log.info(LOG_SOURCE.API, `[po-working] picklist ${code ?? '?'} created in Uniware at ${warehouse}: ${unique.length} package(s), run ${run.id}, by ${by.email}`);
+  } catch (err) {
+    Object.assign(run, { status: OPW_PICKLIST.STATUS.FAILED, error: (err instanceof Error ? err.message : String(err)).slice(0, 2000), lines, finishedAt: new Date() });
+    await repo.save(run);
+    log.warn(LOG_SOURCE.API, `[po-working] picklist create in Uniware failed at ${warehouse}, run ${run.id}, by ${by.email}: ${run.error ?? ''}`);
+  } finally {
+    busy.delete(warehouse);
+  }
+  return { run };
+};

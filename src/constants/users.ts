@@ -37,6 +37,8 @@ const E = ACCESS_LEVEL.EDITOR;
 const MASTERS = ['/masters', '/masters/pep-skus', '/masters/channel-skus', '/masters/channel-customers', '/masters/channel-locations', '/masters/warehouses', '/masters/transfer-routes'];
 const OPERATIONS = ['/operations', '/operations/po-overview', '/operations/po-review', '/operations/po-working', '/operations/analytics', '/operations/d2c-transfers'];
 const PLANNING = ['/planning', '/planning/inventory', '/planning/drr-aging', '/planning/analytics'];
+/** D2C Repunching pages (2026-12-17): the whole section, incl. Rapid (a Rapid run also needs CAPABILITY.D2C_REPUNCH_RAPID). */
+export const D2C_REPUNCH_PAGES = ['/d2c-repunch', '/d2c-repunch/analytics', '/d2c-repunch/explorer', '/d2c-repunch/engine', '/d2c-repunch/rapid', '/d2c-repunch/runs'];
 const WAREHOUSE_ROLE_KEYS = ['warehouse-executive', 'warehouse-manager'] as const;
 const WAREHOUSE_ROLE_LABEL: Record<(typeof WAREHOUSE_ROLE_KEYS)[number], string> = { 'warehouse-executive': 'Warehouse Executive', 'warehouse-manager': 'Warehouse Manager' };
 const all = (pages: string[], level: AccessLevel) => Object.fromEntries(pages.map((p) => [p, level]));
@@ -106,6 +108,17 @@ export const ROLE_CATALOG: readonly RoleDef[] = [
   {
     key: 'bulk-finance', label: 'Bulk Orders: Finance', description: 'Uploads invoices and payment links, verifies payments and customer GSTINs in the Bulk Orders portal only', isSystem: false,
     grants: { '/bulk-orders/institutional': V, 'bulk-orders:verify-payment': E },
+  },
+  // D2C Repunching (2026-12-17, user: "a role to access that one and they only access it; admin and developers always"):
+  // only the D2C Repunching section (migration D2cRepunchAccess). Special permissions are per ROLE, and Rapid is for a
+  // few named people (PM: 2), so Rapid is its own role: the same pages + the Rapid page + CAPABILITY.D2C_REPUNCH_RAPID.
+  {
+    key: 'd2c-logistics', label: 'D2C Logistics', description: 'Uses D2C Repunching only: analytics, lookup, repunch engine, run monitor', isSystem: false,
+    grants: { ...all(D2C_REPUNCH_PAGES, E), '/d2c-repunch/rapid': ACCESS_LEVEL.NONE },
+  },
+  {
+    key: 'd2c-logistics-rapid', label: 'D2C Logistics: Rapid', description: 'D2C Logistics + Rapid Repunch (one list date for a whole paste, cooldown can be switched off)', isSystem: false,
+    grants: { ...all(D2C_REPUNCH_PAGES, E), 'd2c-repunch:rapid': E },
   },
 ];
 

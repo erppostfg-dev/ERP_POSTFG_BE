@@ -45,6 +45,14 @@ export class OpwChannelRule {
   @Column({ name: 'partial_allowed', type: 'boolean', nullable: true })
   partialAllowed: boolean | null;
 
+  /** Board 2026-12-15: Drop-in / Pickup (OPW_DELIVERY_TYPES); empty = Drop-in. */
+  @Column({ name: 'delivery_type', type: 'varchar', length: 10, nullable: true })
+  deliveryType: string | null;
+
+  /** Board 2026-12-15: a PO with no appointment gets PO date + these days as a projected appointment (empty = closing TAT). */
+  @Column({ name: 'assume_appointment_days', type: 'smallint', nullable: true })
+  assumeAppointmentDays: number | null;
+
   @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
@@ -775,6 +783,82 @@ export class OpwFinalAction {
   createdAt: Date;
 }
 
+/**
+ * Board 2026-12-15: a planner escalates an open PO (= Priority in Open PO Working) or takes the escalation back. A record
+ * only (never written to PO Overview / Uniware); a new row switches the old one off (never deleted). The current row with
+ * escalated = 1 makes the PO Priority on the next engine run.
+ */
+@Entity({ name: TABLES.OPW_PO_ESCALATIONS })
+@Index('idx_opw_po_escalations_po', ['poUid', 'isCurrent'])
+export class OpwPoEscalation {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** master_purchase_orders.uid (no foreign key, as the other opw PO tables). */
+  @Column({ name: 'po_uid', type: 'int' })
+  poUid: number;
+
+  @Column({ name: 'po_number', type: 'varchar', length: 255 })
+  poNumber: string;
+
+  /** 1 = escalated, 0 = escalation taken back. */
+  @Column({ name: 'escalated', type: 'boolean' })
+  escalated: boolean;
+
+  @Column({ name: 'note', type: 'varchar', length: 500 })
+  note: string;
+
+  @Column({ name: 'is_current', type: 'boolean', default: true })
+  isCurrent: boolean;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+}
+
+/**
+ * Rollout step A (2026-12-16): a planner's own working / dispatch date for an open PO. A record only (never PO Overview,
+ * the PO tables or Uniware). A new value or a reset (date NULL) switches the old row off; rows never deleted. An edit
+ * counts only while the PO's deadline is still the one it was made on (deadline_at_edit): a new appointment = calculated
+ * again (user 2026-12-16).
+ */
+@Entity({ name: TABLES.OPW_PO_DATE_EDITS })
+@Index('idx_opw_po_date_edits_po', ['poUid', 'field', 'isCurrent'])
+export class OpwPoDateEdit {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** master_purchase_orders.uid (no foreign key, as the other opw PO tables). */
+  @Column({ name: 'po_uid', type: 'int' })
+  poUid: number;
+
+  @Column({ name: 'po_number', type: 'varchar', length: 255 })
+  poNumber: string;
+
+  /** working | dispatch */
+  @Column({ name: 'field', type: 'varchar', length: 10 })
+  field: string;
+
+  /** The planner's date; NULL = reset to the calculated date. */
+  @Column({ name: 'date', type: 'date', nullable: true })
+  date: string | null;
+
+  /** The PO's deadline when the edit was made. */
+  @Column({ name: 'deadline_at_edit', type: 'date', nullable: true })
+  deadlineAtEdit: string | null;
+
+  @Column({ name: 'is_current', type: 'boolean', default: true })
+  isCurrent: boolean;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+}
+
 /** 2026-12-08: days to move stock from a MOTHER warehouse to another warehouse (PM: depends on location); a pair not set = setting transferDays. */
 @Entity({ name: TABLES.OPW_TRANSFER_DAYS })
 @Index('uq_opw_transfer_days_pair', ['fromFacilityId', 'toFacilityId'], { unique: true })
@@ -807,4 +891,126 @@ export class OpwTransferDay {
   @ManyToOne(() => MasterFacility, { onDelete: 'RESTRICT', onUpdate: 'CASCADE' })
   @JoinColumn({ name: 'to_facility_id', referencedColumnName: 'id', foreignKeyConstraintName: 'fk_opw_transfer_days_to' })
   toFacility?: MasterFacility;
+}
+
+/** Rollout item 7 (2026-12-16): short qty of ticked POs sent to a manufacturer; engine counts it while 'requested'. */
+@Entity({ name: TABLES.OPW_MFG_REQUESTS })
+@Index('idx_opw_mfg_requests_wh_sku', ['facilityCode', 'skuCode', 'status'])
+@Index('idx_opw_mfg_requests_mail', ['status', 'mailedAt'])
+export class OpwMfgRequest {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** Mother warehouse code (master_facilities.code). */
+  @Column({ name: 'facility_code', type: 'varchar', length: 100 })
+  facilityCode: string;
+
+  /** PEP code (master_skus.pep_code). */
+  @Column({ name: 'sku_code', type: 'varchar', length: 100 })
+  skuCode: string;
+
+  @Column({ name: 'qty', type: 'int' })
+  qty: number;
+
+  @Column({ name: 'needed_by', type: 'date' })
+  neededBy: string;
+
+  /** Old requests only (2026-12-17: the planning team picks the manufacturer; new requests leave it empty). */
+  @Column({ name: 'manufacturer', type: 'varchar', length: 255, nullable: true })
+  manufacturer: string | null;
+
+  /** master_purchase_orders.uid of the POs it covers. */
+  @Column({ name: 'po_uids', type: 'json' })
+  poUids: number[];
+
+  @Column({ name: 'note', type: 'varchar', length: 500, nullable: true })
+  note: string | null;
+
+  /** requested | cancelled */
+  @Column({ name: 'status', type: 'varchar', length: 20, default: 'requested' })
+  status: string;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'cancelled_at', type: 'datetime', precision: 6, nullable: true })
+  cancelledAt: Date | null;
+
+  @Column({ name: 'cancelled_by', type: 'int', nullable: true })
+  cancelledBy: number | null;
+
+  /** 2026-12-17: when it went to the planning team by email (one email per request or in a summary); null = not yet. */
+  @Column({ name: 'mailed_at', type: 'datetime', precision: 6, nullable: true })
+  mailedAt: Date | null;
+
+  /** The planning team's answer in POST_FG: planned | cannot (null = no answer yet). */
+  @Column({ name: 'planning_status', type: 'varchar', length: 20, nullable: true })
+  planningStatus: string | null;
+
+  /** Planned: the day the stock reaches the warehouse (the engine counts it then, instead of needed-by). */
+  @Column({ name: 'planned_date', type: 'date', nullable: true })
+  plannedDate: string | null;
+
+  /** Planned: units (the engine counts these instead of qty). */
+  @Column({ name: 'planned_qty', type: 'int', nullable: true })
+  plannedQty: number | null;
+
+  @Column({ name: 'planning_note', type: 'varchar', length: 500, nullable: true })
+  planningNote: string | null;
+
+  @Column({ name: 'replied_by', type: 'int', nullable: true })
+  repliedBy: number | null;
+
+  @Column({ name: 'replied_at', type: 'datetime', precision: 6, nullable: true })
+  repliedAt: Date | null;
+}
+
+/** One "Create picklist in Uniware" press (rollout item 9, 2026-12-17; migration OpwPicklists). Never deleted. */
+@Entity({ name: TABLES.OPW_PICKLISTS })
+@Index('idx_opw_picklists_wh', ['facilityCode', 'createdAt'])
+export class OpwPicklist {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** The Uniware facility (the POs' warehouse; one picklist = one facility). */
+  @Column({ name: 'facility_code', type: 'varchar', length: 100 })
+  facilityCode: string;
+
+  /** INVOICING | STAGING | STAGING_TO_INVOICING (the setting at the time). */
+  @Column({ name: 'destination', type: 'varchar', length: 30 })
+  destination: string;
+
+  /** running | created | failed */
+  @Column({ name: 'status', type: 'varchar', length: 20, default: 'running' })
+  status: string;
+
+  @Column({ name: 'po_uids', type: 'json' })
+  poUids: number[];
+
+  /** Per PO: sale order, state, packages used / made, skipped reason. */
+  @Column({ name: 'lines', type: 'json', nullable: true })
+  lines: unknown[] | null;
+
+  /** The shipping package codes sent in the picklist call. */
+  @Column({ name: 'package_codes', type: 'json', nullable: true })
+  packageCodes: string[] | null;
+
+  /** Uniware's picklist code (picklist.code). */
+  @Column({ name: 'picklist_code', type: 'varchar', length: 100, nullable: true })
+  picklistCode: string | null;
+
+  @Column({ name: 'error', type: 'varchar', length: 2000, nullable: true })
+  error: string | null;
+
+  @Column({ name: 'user_id', type: 'int', nullable: true })
+  userId: number | null;
+
+  @Column({ name: 'created_at', type: 'datetime', precision: 6, default: () => 'CURRENT_TIMESTAMP(6)' })
+  createdAt: Date;
+
+  @Column({ name: 'finished_at', type: 'datetime', precision: 6, nullable: true })
+  finishedAt: Date | null;
 }

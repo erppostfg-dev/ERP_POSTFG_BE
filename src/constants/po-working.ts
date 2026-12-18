@@ -8,6 +8,33 @@
 export const OPW_PO_TYPES = ['B2B', 'B2C', 'D2C'] as const;
 export type OpwPoType = (typeof OPW_PO_TYPES)[number];
 
+/**
+ * PO working board (user 2026-12-15): how a channel's POs reach it. Drop-in = we deliver to the channel's warehouse (last
+ * dispatch day = appointment - transit days); Pickup = the channel picks up from our warehouse (Amazon, Flipkart: ready on
+ * the appointment day, no transit days of ours). Empty = Drop-in.
+ */
+export const OPW_DELIVERY = { DROP_IN: 'Drop-in', PICKUP: 'Pickup' } as const;
+export const OPW_DELIVERY_TYPES = [OPW_DELIVERY.DROP_IN, OPW_DELIVERY.PICKUP] as const;
+/** The mode shown for a pickup PO (the channel collects it; no lane of ours). */
+export const OPW_PICKUP_MODE = 'Pickup';
+
+/**
+ * PO working board (user 2026-12-15): every open PO is Critical, Priority or Normal; stock goes in that order (then the
+ * earliest last dispatch day, picking started, channel priority, bigger PO). Critical = the last dispatch day is today (or
+ * has passed); Priority = it is within PRIORITY_DAYS after today, or a planner escalated the PO; Normal = the rest. The
+ * board's 'channel goes out of stock within 10 days (SOH / DRR)' rule waits for channel SOH + DRR (backlog C15).
+ */
+export const OPW_CLASS = {
+  CRITICAL: 'critical', PRIORITY: 'priority', NORMAL: 'normal',
+  /** Last dispatch day within today + 1 .. today + PRIORITY_DAYS = Priority. */
+  PRIORITY_DAYS: 2,
+  LABEL: { critical: 'Critical', priority: 'Priority', normal: 'Normal' } as Record<string, string>,
+  RANK: { critical: 0, priority: 1, normal: 2 } as Record<string, number>,
+  /** Note on an escalation (and on taking it back). */
+  NOTE_MAX: 500,
+} as const;
+export type OpwClass = 'critical' | 'priority' | 'normal';
+
 /*
  * Destinations (user 2026-12-03, logistics' tat_master.xlsx): a lane = warehouse -> RATE CITY (logistics' TAT cities:
  * Chennai, Pune, Rest of South ...). A PO's delivery location finds its rate city by its PINCODE first
@@ -16,6 +43,26 @@ export type OpwPoType = (typeof OPW_PO_TYPES)[number];
 
 /** Transport modes, cheapest first (the engine picks the cheapest mode that meets the critical date). */
 export const OPW_MODES = ['PTL', 'FTL', 'Train', 'Air'] as const;
+
+/**
+ * Rollout step A (2026-12-16, PRD 'Open PO Working: rollout improvements' 1 + 2): working / dispatch dates, the mode
+ * picked again on every change, Critical reasons. Pure rules in modules/po-working/opw-dates.ts.
+ */
+export const OPW_DATES = {
+  /** The mode tried first is the cheapest (PRD: PTL -> Train -> Air); FTL (full truck) only when nothing else is there. */
+  MODE_ORDER: ['PTL', 'Train', 'Air', 'FTL'],
+  AIR: 'Air',
+  WORKING_BEFORE_DISPATCH: 1,
+  /** Pickup: ready (dispatch) = appointment - 1, working = appointment - 2. */
+  PICKUP_READY_DAYS: 1,
+  PICKUP_WORKING_DAYS: 2,
+  FIELD: { WORKING: 'working', DISPATCH: 'dispatch' },
+  CRITICAL: { DISPATCH_TODAY: 'dispatch_today', AIR_ONLY: 'air_only', APPOINTMENT_AT_RISK: 'appointment_at_risk' },
+  CRITICAL_TEXT: {
+    dispatch_today: 'Dispatch today', air_only: 'Air only', appointment_at_risk: 'Appointment at risk',
+  } as Record<string, string>,
+} as const;
+export type OpwDateField = 'working' | 'dispatch';
 
 /** The masters of Open PO Working (address :type, opw_change_logs.master). */
 export const OPW_MASTER = {
@@ -51,6 +98,8 @@ export const OPW_LIMITS = {
   /** Buffer / putaway days of a warehouse. */
   WH_DAYS: { min: 0, max: 30 },
   TAT_DAYS: { min: 0, max: 60 },
+  /** Days after the PO date taken as the appointment when a PO has none (channel rule; Blinkit 9, others 10, pickup 5). */
+  ASSUME_DAYS: { min: 0, max: 60 },
   TABLES: { min: 0, max: 500 },
   UNITS_PER_TABLE: { min: 1, max: 100_000 },
   CASE_PACK: { min: 1, max: 100_000 },
@@ -143,6 +192,20 @@ export const OPW_ROUTES = {
   ENGINE_PO: '/engine/pos/:uid',
   SKU_SHORT: '/sku-short',
   SKU_SHORT_POS: '/sku-short/pos',
+  /** Rollout item 8 (read only for now): every transfer the engine suggests, per lane x SKU. */
+  TRANSFERS: '/transfers',
+  /** Rollout item 7: send the short qty of ticked POs to a manufacturer (own table; PreFG pick-up not built). */
+  MFG_REQUESTS: '/mfg-requests',
+  MFG_REQUEST_CANCEL: '/mfg-requests/:id/cancel',
+  /** 2026-12-17: the planning team answers a request in POST_FG (planned date + qty, or cannot). */
+  MFG_REQUEST_REPLY: '/mfg-requests/:id/reply',
+  /** Planning email: settings (admin / developer, Users & Roles > Settings > Open PO Working) + send the waiting ones now. */
+  PLANNING_SETTINGS: '/planning/settings',
+  PLANNING_SEND: '/planning/send',
+  /** Item 9: picklists in Uniware (preview reads only; create writes shipping packages + a picklist). */
+  PICKLISTS: '/picklists',
+  PICKLIST_PREVIEW: '/picklists/preview',
+  PICKLIST_SETTINGS: '/picklists/settings',
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
   FINAL_PO: '/final-actions/pos/:uid',
@@ -150,6 +213,10 @@ export const OPW_ROUTES = {
   CAPACITY: '/capacity',
   CAPACITY_POS: '/capacity/pos',
   PACKAGES_PO: '/packages/pos/:uid',
+  /** Board 2026-12-15: escalate a PO (Priority) / take it back. */
+  ESCALATIONS: '/escalations',
+  /** Rollout step A: edit / reset a PO's working or dispatch date. */
+  DATES: '/dates',
 } as const;
 
 /**
@@ -224,6 +291,16 @@ export const OPW_STOCK = {
   SHORT_MONTHS: 6,
   /** The server looks for newer files this often (not on a laptop). */
   CHECK_MINUTES: 60,
+  /**
+   * Stale stock (user 2026-12-17, build what you recommend; files missed 29 Nov + 4-6 Dec): the newest loaded data day more
+   * than this many days before today (IST) = the engine plans on old stock -> red note on the page + once a day a bell to
+   * the roles below (Demand Planner added 17 Dec: they act on the plan).
+   */
+  STALE_AFTER_DAYS: 1,
+  STALE_TELL_ROLES: ['admin', 'developer', 'demand-planner'] as readonly string[],
+  STALE_TOLD_KEY: 'opw-stock:stale-told',
+  STALE_LINK: '/operations/po-working?tab=stock',
+  STALE_TEXT: (day: string, days: number) => `Open PO Working is planning on old stock: the newest Uniware daily file is from ${day} (${days} days ago). Check the robot's daily Uniware export in S3.`,
   /** Rows written per INSERT. */
   INSERT_CHUNK: 1000,
   /** Load status. */
@@ -263,6 +340,19 @@ export const OPW_STOCK_COLUMNS = {
  * Critical dispatch = deadline - lane days of the first mode in MODES the lane has (step 4 picks the cheapest mode
  * that meets the date; until then PTL first).
  */
+/**
+ * Tester 2026-12-16 (user: 'build what we can without anyone'): where a PO's rate city came from, in this order. Bulk
+ * orders have no location row: the order's / receiver's own pincode, then city. D2C POs' location rows carry no address
+ * but are named after the city (Mumbai2, Gurgaon3): the name without its trailing number, as a city or a rate city.
+ */
+export const OPW_RATE_CITY_FROM = {
+  PINCODE: 'Location pincode', CITY: 'Location city', ORDER_PINCODE: 'Order pincode', ORDER_CITY: 'Order city', LOCATION_NAME: 'Location name',
+  /** 2026-12-17: last try = the pincode's state (all-India pincode list) as a row of the Cities master (e.g. Odisha -> Rest of East). */
+  STATE: 'Pincode state',
+} as const;
+/** Bulk PO numbers: <order no.> or <order no.>-R<n> (one sale order per receiver, n = the nth receiver). */
+export const OPW_BULK_RECEIVER_SUFFIX = /^(.*)-R(\d+)$/;
+
 export const OPW_OPEN = {
   MAX_AGE_DAYS: 180,
   GROUPS: ['Channel', 'D2C', 'Marketing', 'Institutional'],
@@ -271,7 +361,8 @@ export const OPW_OPEN = {
   CLOSED_LOGISTICS: ['Dispatched', 'OFD', 'Delivered POD Pending', 'Delivered', 'RTO Initiated', 'RTO Delivered', 'Shipment Lost', 'Partner Pickup', 'Internal Transfer'],
   /** Planning statuses shown instead of the warehouse one (the PO is not being worked). */
   PLANNING_FIRST: ['Hold', 'Not Confirmed'],
-  DEADLINE: { APPOINTMENT: 'appointment', FIRST_APPOINTMENT: 'first_appointment', EXPIRY: 'expiry', CLOSING_TAT: 'closing_tat', NONE: 'none' },
+  // projected (user 2026-12-15) = no appointment: PO date + the channel's 'days to assume' (the expiry wins when earlier)
+  DEADLINE: { APPOINTMENT: 'appointment', FIRST_APPOINTMENT: 'first_appointment', NEEDED_BY: 'needed_by', PROJECTED: 'projected', EXPIRY: 'expiry', CLOSING_TAT: 'closing_tat', NONE: 'none' },
   MODES: [
     { key: 'ptl', label: 'PTL', col: 'ptl_days' },
     { key: 'train', label: 'Train', col: 'train_days' },
@@ -330,7 +421,9 @@ export const OPW_ENGINE = {
   /** Runs (and their PO rows) older than this are removed at the next run (user 2026-12-07: kept 30 days). */
   KEEP_DAYS: 30,
   STATUS: { RUNNING: 'running', DONE: 'done', FAILED: 'failed' },
-  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings', FINAL_ACTION: 'final_action' },
+  /** Tester 2026-12-16: quick edits (dates, escalations) wait this long after the last one, then one run takes them all. */
+  EDIT_SETTLE_MS: 3000,
+  TRIGGER: { BUTTON: 'button', AFTER_STOCK: 'after_stock', SCRIPT: 'script', VIRTUAL_STOCK: 'virtual_stock', MASTERS: 'masters', SETTINGS: 'settings', FINAL_ACTION: 'final_action', ESCALATION: 'escalation', DATE_EDIT: 'date_edit', MFG_REQUEST: 'mfg_request' },
   /** Step 6: a save to these masters runs the engine again (the rules it plans with); SKU remarks do not change the plan. */
   RERUN_MASTERS: ['channel-rules', 'warehouses', 'rate-cities', 'lanes', 'pincodes', 'cities', 'virtual-stock'] as readonly string[],
   /** PO rows written per INSERT. */
@@ -344,6 +437,132 @@ export type OpwOption = (typeof OPW_ENGINE.OPTION)[keyof typeof OPW_ENGINE.OPTIO
  * numbers as the PO level). Windows by the PO's last dispatch day: this week = up to today + 6, next week = today + 7 to
  * + 13 (rolling, as the design). A row = an SKU whose shelf stock does not cover what the POs in the window still need.
  */
+/**
+ * Rollout item 8 (2026-12-16, read only): the Transfers tab. A row = from warehouse -> to warehouse x SKU, summed from
+ * the engine's newest run (each PO line's transfers). Raising it as a D2C internal transfer waits for the D2C owner.
+ */
+/**
+ * Rollout item 7 (2026-12-16): manufacturer requests from the SKU short drawer. Counted by the engine as stock coming on
+ * needed-by (+ putaway) while 'requested'; PreFG picking it up for the FG PO is not built (needs its owner).
+ */
+export const OPW_MFG = {
+  STATUS: { REQUESTED: 'requested', CANCELLED: 'cancelled' },
+  QTY: { MIN: 1, MAX: 10_000_000 },
+  MAX_POS: 500,
+  /** Requests per list answer (newest first). */
+  LIST_MAX: 300,
+  MANUFACTURER_MAX: 255,
+  NOTE_MAX: 500,
+  /** Engine 'coming' ref text. */
+  REF: (id: number, manufacturer: string | null) => (manufacturer ? `Manufacturer request #${id} · ${manufacturer}` : `Planning request #${id}`),
+  /** Planning answered with a date: the engine counts the planned qty on that day. */
+  REF_PLANNED: (id: number) => `Planning request #${id} · planned`,
+} as const;
+
+/**
+ * Planning team email + replies (2026-12-17, user). Settings in app_state (one row), changed only in Users & Roles >
+ * Settings > Open PO Working: To / CC, subject + body with {placeholders} (prefilled, editable), when to send (each
+ * request at once, or one summary at the chosen IST times; 'Send now' sends the waiting ones any time), which roles hear
+ * about new requests (bell) and which hear the planning team's answers (bell; the requester always does).
+ */
+export const OPW_PLANNING = {
+  SETTINGS_KEY: 'opw-planning:settings',
+  /** Last summary slot sent (yyyy-mm-dd HH:MM IST), so a slot goes once even across restarts / two servers. */
+  SLOT_KEY: 'opw-planning:last-slot',
+  MODE: { EACH: 'each', SUMMARY: 'summary' },
+  REPLY: { PLANNED: 'planned', CANNOT: 'cannot' },
+  MAX_ADDRESSES: 50,
+  MAX_TIMES: 6,
+  SUBJECT_MAX: 200,
+  BODY_MAX: 5000,
+  /** Rows in one email (the rest go in the next one). */
+  MAX_ROWS: 300,
+  /** The summary timer looks every minute. */
+  TICK_MS: 60_000,
+  /** The planning team's page (link in the email + bell). */
+  LINK: '/operations/po-working?tab=planning',
+  PLACEHOLDERS: ['{count}', '{units}', '{list}', '{link}', '{sender}', '{date}'],
+  DEFAULTS: {
+    emails: false,
+    to: [] as string[],
+    cc: [] as string[],
+    subject: 'Open PO Working: {count} SKU(s) needed by planning ({date})',
+    body: 'Hi team,\n\nThese SKUs are short for open POs. Please plan them so they reach the warehouse by the date given:\n\n{list}\n\nOpen this link to add your plan (date and qty) or say you cannot make it:\n{link}\n\nThanks,\n{sender}',
+    mode: 'summary' as 'each' | 'summary',
+    times: ['10:00', '16:00'],
+    /** Roles told in the bell when requests are sent to planning. */
+    planningRoles: [] as string[],
+    /** Roles told in the bell when planning answers (the requester always is). */
+    replyRoles: [] as string[],
+  },
+  TEXT: {
+    NEW: (n: number) => `${n} SKU request${n === 1 ? '' : 's'} from Open PO Working waiting for the planning team's plan`,
+    REPLY: (sku: string, wh: string, what: string) => `Planning answered ${sku} at ${wh}: ${what}`,
+    PLANNED: (qty: number, date: string) => `${qty} unit${qty === 1 ? '' : 's'} by ${date}`,
+    CANNOT: 'cannot make it',
+  },
+} as const;
+
+/**
+ * Rollout item 9 (2026-12-17, user: "do the picklist part by looking at create shipment and create picklist in the
+ * Uniware API"). Uniware docs: shippingPackage/create { saleOrderCode, saleOrderItemCodes[] } -> shippingPackageCode;
+ * picker/picklist/manual/create { shippingPackageCodes[], destination INVOICING | STAGING } or
+ * picker/picklist/staging/manual/create { shippingPackageCodes[] } (staging to invoicing) -> picklist { code, status }.
+ * Facility header = the PO's warehouse. Settings (destination, max POs) in app_state, admin / developer.
+ */
+export const OPW_PICKLIST = {
+  PATH: {
+    CREATE_PACKAGE: '/services/rest/v1/oms/shippingPackage/create',
+    PICKLIST: '/services/rest/v1/oms/picker/picklist/manual/create',
+    PICKLIST_STAGING: '/services/rest/v1/oms/picker/picklist/staging/manual/create',
+  },
+  SETTINGS_KEY: 'opw-picklist:settings',
+  DESTINATION: { INVOICING: 'INVOICING', STAGING: 'STAGING', STAGING_TO_INVOICING: 'STAGING_TO_INVOICING' },
+  DEFAULTS: { destination: 'INVOICING' as 'INVOICING' | 'STAGING' | 'STAGING_TO_INVOICING', maxPos: 30 },
+  MAX_POS_LIMIT: 100,
+  /** A shipping package in this status can go into a picklist. */
+  PACKAGE_READY: 'CREATED',
+  /** Package statuses that mean picking has started or is done (the PO is skipped). */
+  PACKAGE_PICKED: ['PICKING', 'PICKED', 'PACKED', 'READY_TO_SHIP', 'MANIFESTED', 'DISPATCHED', 'SHIPPED', 'DELIVERED'] as readonly string[],
+  /** Sale order item status of allocated stock not yet in a shipping package. */
+  ITEM_ALLOCATED: 'FULFILLABLE',
+  STATUS: { RUNNING: 'running', CREATED: 'created', FAILED: 'failed' },
+  /** What the preview says per PO. */
+  STATE: {
+    READY: 'ready', NEEDS_PACKAGE: 'needs_package', PICKED: 'picked', NOT_ALLOCATED: 'not_allocated', NOT_IN_UNIWARE: 'not_in_uniware',
+    NO_CODE: 'no_code', OTHER_WAREHOUSE: 'other_warehouse', ERROR: 'error',
+  },
+  REASON: {
+    picked: (codes: string) => `Picking already started in Uniware (${codes})`,
+    not_allocated: 'No stock allocated to this sale order in Uniware yet',
+    not_in_uniware: 'The sale order is not in Uniware',
+    no_code: 'No sale order code on this PO',
+    other_warehouse: (wh: string, first: string) => `Another warehouse (${wh}): one picklist is for one warehouse (${first})`,
+  },
+  LIST_MAX: 100,
+  /** Plain words for a Uniware failure (user 2026-12-17: "proper error handling in the FE"): what we tried + why + what to do. */
+  STEP: { read: 'read the sale order', package: 'create the shipping package', picklist: 'create the picklist' },
+  PROBLEM: {
+    forbidden: (step: string, status: number) => `Uniware did not let our login ${step} (HTTP ${status}). Ask the Uniware admin to give our Uniware user this permission for this warehouse.`,
+    notFound: (step: string) => `Uniware does not know this call (${step}, HTTP 404). Tell the developer: the Uniware API path may have changed.`,
+    busy: (step: string) => `Uniware is getting too many calls right now (${step}). Wait a minute and press again.`,
+    server: (step: string, status: number) => `Uniware had an error of its own while trying to ${step} (HTTP ${status}). Try again in a few minutes; if it stays, tell the developer.`,
+    http: (step: string, status: number) => `Uniware answered HTTP ${status} while trying to ${step}.`,
+    noAnswer: (step: string) => `Uniware did not answer in time while trying to ${step}. Check in Uniware whether it was done before pressing again.`,
+    login: 'Our Uniware login failed (user name / password on the server). Tell the developer.',
+    refused: (step: string, why: string) => `Uniware refused to ${step}: ${why}`,
+    packagesMade: (codes: string) => `Shipping package(s) ${codes} were made in Uniware, the picklist was not. Press again: they are picked up as ready.`,
+    noCode: 'Uniware answered OK but sent no picklist code: check Fulfillment > Picklists in Uniware.',
+    someLeftOut: (n: number) => `${n} PO(s) were left out because their shipping package could not be made (see the list).`,
+  },
+} as const;
+
+export const OPW_TRANSFERS = {
+  STATUS: { SUGGESTED: 'suggested' },
+  /** POs listed per row (the row still counts all). */
+  MAX_POS_PER_ROW: 200,
+} as const;
+
 export const OPW_SKU_SHORT = {
   WINDOW: { ALL: 'all', WEEK: 'week', NEXT: 'next' },
   WEEK_DAYS: 7,
@@ -459,3 +678,16 @@ export const OPW_PACKAGES = {
   DONE_REASON: 'Uniware shows it dispatched (Uniware sync): nothing left to send',
 } as const;
 export type OpwPackStage = (typeof OPW_PACKAGES.STAGE)[keyof typeof OPW_PACKAGES.STAGE];
+
+/**
+ * DRR first version (user 2026-12-17: the sales tables give the daily run rate, DRR of a day = last 7 days / 7). The _CM table
+ * holds every day since 1 Nov 2026 and is indexed on Order_Date; the history table (_Online, to 31 Oct, 60 M rows, no index)
+ * is never read at request time. Channel merges / left out = our decision, written in the PM file of 17 Dec.
+ */
+export const OPW_DRR = {
+  SOURCE: 'mcaff_custom.PR_DND_DoD_ProdDump_Online_CM',
+  DAYS: 7,
+  BRAND_SUFFIXES: ['-HYPHEN', '-DND'] as readonly string[],
+  CHANNEL_MERGE: { 'Amazon-Now': 'Amazon', 'Flipkart Min': 'Flipkart' } as Record<string, string>,
+  LEFT_OUT: ['Meesho'] as readonly string[],
+} as const;
