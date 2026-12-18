@@ -150,6 +150,8 @@ export const D2C_REPUNCH_COPY = {
   CHANGED_OVERLAP_HOURS: 6,
   SO_CHANGED_COLUMN: 'Time_stamp',
   TRACKING_CHANGED_COLUMN: 'last_updated',
+  /** With TRACKING_CHANGED_COLUMN in one index = the changed codes come from the index alone (no row reads). */
+  TRACKING_CODE_COLUMN: 'uni_Display_Order_Code',
   /** Display codes per IN (...) lookup on the tracking table (idx on the display code). */
   CHUNK: 800,
   /** Rows per insert in our DB. */

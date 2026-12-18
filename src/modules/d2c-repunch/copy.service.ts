@@ -40,6 +40,11 @@ export interface CopyReport {
   changedLater: number;
   /** How the courier codes were chosen: rows changed since the last run (indexed) or the last-45-days rule. */
   trackingBy: 'changed' | 'recent';
+  /** The courier table's index on last_updated: none (45-day rule), plain (works, reads each changed row from the table)
+   *  or covering = (last_updated, uni_Display_Order_Code) (the changed codes come from the index alone). */
+  trackingIndex: 'none' | 'plain' | 'covering';
+  /** Milliseconds per step (reads on the warehouse, writes in our DB): where a slow night spent its time. */
+  steps: Record<string, number>;
   trackingCodes: number; trackingRows: number; flattened: number;
   refunds: number; refundKeys: number; refundsBlocking: number; courierGroups: number;
   unmappedCouriers: string[]; reasons: number; requesters: number; invertedFixed: number;
@@ -152,12 +157,14 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
   const sinceMs = state.newestOrderDate ? Date.parse(`${state.newestOrderDate.slice(0, 10)}T00:00:00Z`) - C.OVERLAP_DAYS * DAY_MS : null;
   const since = o.since ?? (sinceMs !== null ? new Date(sinceMs).toISOString().slice(0, 10) : env.d2cRepunch.since);
   const r: CopyReport = {
-    apply: o.apply, since, ms: 0, repunchesRead: 0, recovered: 0, ordersWritten: 0, changedLater: 0, trackingBy: 'recent', trackingCodes: 0, trackingRows: 0, flattened: 0,
+    apply: o.apply, since, ms: 0, repunchesRead: 0, recovered: 0, ordersWritten: 0, changedLater: 0, trackingBy: 'recent', trackingIndex: 'none', steps: {}, trackingCodes: 0, trackingRows: 0, flattened: 0,
     refunds: 0, refundKeys: 0, refundsBlocking: 0, courierGroups: 0, unmappedCouriers: [], reasons: 0, requesters: 0, invertedFixed: 0,
   };
   const src = await openSource();
   const qr = src.createQueryRunner();
   const q = async <T>(sql: string, p: unknown[] = []) => (await qr.query(sql, p)) as T;
+  let mark = Date.now();
+  const lap = (step: string) => { const now = Date.now(); r.steps[step] = (r.steps[step] ?? 0) + now - mark; mark = now; };
   try {
     await qr.query('SET SESSION TRANSACTION READ ONLY');
     const SO = qualified(env.d2cRepunch.sources.saleOrders);
@@ -175,6 +182,14 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
       `SELECT COUNT(*) n FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND column_name = ? AND seq_in_index = 1`,
       [trSchema, trTable, C.TRACKING_CHANGED_COLUMN]))[0]?.n ?? 0) > 0;
     const trMark = trIndexed ? dbText((await q<Row[]>(`SELECT MAX(${TR_CH}) m FROM ${TR}`))[0]?.m) : null;
+    // Covering = the same index has the display code right after last_updated (asked of Kunal 18 Dec).
+    const trCovering = trIndexed && Number((await q<Row[]>(
+      `SELECT COUNT(*) n FROM information_schema.statistics a JOIN information_schema.statistics b
+          ON b.table_schema = a.table_schema AND b.table_name = a.table_name AND b.index_name = a.index_name
+        WHERE a.table_schema = ? AND a.table_name = ? AND a.column_name = ? AND a.seq_in_index = 1 AND b.column_name = ? AND b.seq_in_index = 2`,
+      [trSchema, trTable, C.TRACKING_CHANGED_COLUMN, C.TRACKING_CODE_COLUMN]))[0]?.n ?? 0) > 0;
+    r.trackingIndex = trCovering ? 'covering' : trIndexed ? 'plain' : 'none';
+    lap('marks');
 
     // ── the repunch list: sale-order export UNION courier tracking (the export lost ~36%) ──
     const AGG = `SELECT \`Sale Order Code\` soc, MIN(\`Display Order Code\`) doc, MIN(\`Channel Name\`) channel, MIN(\`Created\`) created, MIN(\`Order Date\`) orderDate,
@@ -194,10 +209,12 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
       }
       r.changedLater = changed.length;
     }
+    lap('saleOrders');
     const d2cTracking = await q<Row[]>(
       `SELECT DISTINCT uni_Display_Order_Code doc, uni_Sale_Order_Code soc, uni_Channel_Name channel, uni_Order_Date orderDate, uni_Facility facility,
               uni_Shipping_State state, uni_Shipping_City city
          FROM ${TR} WHERE uni_Channel_Name IN (?) AND uni_Order_Date >= ? AND uni_Display_Order_Code IS NOT NULL AND uni_Sale_Order_Code IS NOT NULL`, [targets, since]);
+    lap('trackingRecover');
     const groups = new Map((await q<Row[]>(`SELECT uni_Shipping_Courier courier, courier_group grp, service_type svc FROM ${qualified(env.d2cRepunch.sources.courierGroups)}`))
       .filter((g) => cleanCode(g.courier)).map((g) => [cleanCode(g.courier).toLowerCase(), { grp: s(g.grp, 40), svc: s(g.svc, 40) }]));
     r.courierGroups = groups.size;
@@ -205,6 +222,7 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
       `SELECT platform_order_number pon, status, refund_type rtype, amount, refunded_at refundedAt, is_chargeback chargeback, source, refund_id refundId
          FROM ${qualified(env.d2cRepunch.sources.refunds)} WHERE platform_order_number IS NOT NULL AND platform_order_number <> ''`);
     r.refunds = refundsRaw.length;
+    lap('refundsRead');
     r.repunchesRead = raw.length;
 
     let newest = state.newestOrderDate ?? null;
@@ -246,6 +264,7 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
       await insertRows((sql, p) => AppDataSource.query(sql, p), `INSERT IGNORE INTO ${TABLES.D2C_REPUNCH_ORDERS} (${cols}) VALUES ?`, recoveredRows);
       r.ordersWritten = saleRows.length + recoveredRows.length;
     }
+    lap('ordersWrite');
 
     // ── courier rows: this run's repunches + every repunch whose courier rows changed since the last run (any age; needs
     //    the index), else every repunch still moving (last 45 days) ──
@@ -266,6 +285,12 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
       const moving = await AppDataSource.query<{ doc: string }[]>(
         `SELECT DISTINCT display_order_code doc FROM ${TABLES.D2C_REPUNCH_ORDERS} WHERE created_at >= ?`, [new Date(Date.now() - C.TRACKING_REFRESH_DAYS * DAY_MS)]);
       moving.forEach((m) => fresh.add(m.doc));
+    }
+    lap('trackingPick');
+    if (r.trackingIndex === 'plain') {
+      log.warn(LOG_SOURCE.APP, '[d2c-repunch-copy] courier "changed since" read opens every changed row of the big table', {
+        fix: `ask the warehouse owner for the index (${C.TRACKING_CHANGED_COLUMN}, ${C.TRACKING_CODE_COLUMN}) on ${env.d2cRepunch.sources.tracking}`, ms: r.steps.trackingPick,
+      });
     }
     const docs = [...fresh].sort();
     r.trackingCodes = docs.length;
@@ -301,6 +326,7 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
       if ((i + 1) % 20 === 0) say(`[d2c-repunch-copy] courier rows: ${Math.min((i + 1) * C.CHUNK, docs.length)} / ${docs.length} display codes`);
     }
     r.unmappedCouriers = [...unmapped].sort().slice(0, 20);
+    lap('courierRows');
 
     // ── refunds (one row per key form) + courier groups: replaced whole ──
     const refundRows: unknown[][] = [];
@@ -322,6 +348,7 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
       });
     }
 
+    lap('refundsWrite');
     r.ms = Date.now() - t0;
     // His verify_snapshot checks on what was just written (a failed check = a warning + a note on the pages, the copy stays).
     const health = o.apply ? await checkCopyHealth().catch((e: unknown) => { logError(LOG_SOURCE.APP, '[d2c-repunch-copy] checks could not run', e); return null; }) : null;
@@ -334,8 +361,8 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
         trackingChangedMark: trIndexed ? (trMark ?? state.trackingChangedMark ?? null) : null,
       });
     }
-    say(`[d2c-repunch-copy] read ${r.repunchesRead} (${r.changedLater} changed later) + recovered ${r.recovered} repunches, courier codes by ${r.trackingBy}, ${r.trackingRows} courier rows for ${r.trackingCodes} codes, ${r.refunds} refunds -> ${r.refundKeys} keys, ${r.courierGroups} couriers in ${r.ms} ms`);
-    log.info(LOG_SOURCE.APP, '[d2c-repunch-copy] done', { ...r, unmappedCouriers: r.unmappedCouriers.length });
+    say(`[d2c-repunch-copy] read ${r.repunchesRead} (${r.changedLater} changed later) + recovered ${r.recovered} repunches, courier codes by ${r.trackingBy} (index ${r.trackingIndex}), ${r.trackingRows} courier rows for ${r.trackingCodes} codes, ${r.refunds} refunds -> ${r.refundKeys} keys, ${r.courierGroups} couriers in ${r.ms} ms; steps ${Object.entries(r.steps).map(([k, v]) => `${k} ${Math.round(v / 1000)} s`).join(', ')}`);
+    log.info(LOG_SOURCE.APP, '[d2c-repunch-copy] done', { ...r, unmappedCouriers: r.unmappedCouriers.length, steps: JSON.stringify(r.steps) });
     return r;
   } catch (err) {
     logError(LOG_SOURCE.APP, '[d2c-repunch-copy] failed (the pages keep the last good copy)', err, {

@@ -173,14 +173,25 @@ describe('night copy', () => {
     await tr('AWB-R5', '5001', '5001', { channel: 'MCAFFEINE_D2C', status: 'IN_TRANSIT', orderDate: '2026-09-01 10:00:00' });
     await copy();
     await src.query("UPDATE tr SET courier_final_status = 'DELIVERED' WHERE awb_number = 'AWB-R5'");
-    expect(await copy()).toMatchObject({ trackingBy: 'recent' });
+    expect(await copy()).toMatchObject({ trackingBy: 'recent', trackingIndex: 'none' });
     expect(await order('5001')).toMatchObject({ rp_status: 'IN_TRANSIT' });
     await src.query('CREATE INDEX idx_lu ON tr (last_updated)');
     try {
-      expect(await copy()).toMatchObject({ trackingBy: 'changed' });
+      const r = await copy();
+      expect(r).toMatchObject({ trackingBy: 'changed', trackingIndex: 'plain' });
+      expect(Object.keys(r!.steps)).toEqual(['marks', 'saleOrders', 'trackingRecover', 'refundsRead', 'ordersWrite', 'trackingPick', 'courierRows', 'refundsWrite']);
       expect(await order('5001')).toMatchObject({ rp_status: 'DELIVERED' });
     } finally {
       await src.query('DROP INDEX idx_lu ON tr');
+    }
+    // The index asked of Kunal: (last_updated, display code) = the changed codes come from the index alone.
+    await src.query('CREATE INDEX idx_lu_doc ON tr (last_updated, uni_Display_Order_Code)');
+    try {
+      await src.query("UPDATE tr SET courier_final_status = 'RTO_DELIVERED' WHERE awb_number = 'AWB-R5'");
+      expect(await copy()).toMatchObject({ trackingBy: 'changed', trackingIndex: 'covering' });
+      expect(await order('5001')).toMatchObject({ rp_status: 'RTO_DELIVERED' });
+    } finally {
+      await src.query('DROP INDEX idx_lu_doc ON tr');
     }
   });
 
