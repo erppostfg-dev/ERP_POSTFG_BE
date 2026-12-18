@@ -107,3 +107,41 @@ describe('deadline and critical dispatch', () => {
     expect(deadlineOf({ currentAppointment: null, firstAppointment: null, expiry: null, poDate: '2026-12-01', closingTatDays: 0 })).toEqual({ deadline: '2026-12-01', source: 'closing_tat' });
   });
 });
+
+describe('lanes of a child warehouse', () => {
+  it('a child warehouse with no lane of its own uses its mother warehouse lane (same building)', async () => {
+    const mother = await insert('master_facilities', { code: 'MUM_WAREHOUSE2', name: 'Bhiwandi', is_active: 1, source: 'manual', uniware_export: 0, intransit_type: 'MWH' });
+    const child = await insert('master_facilities', { code: 'MUM_Warehouse2', name: 'Bhiwandi child', is_active: 1, source: 'manual', uniware_export: 0, intransit_type: 'MWH', parent_facility_id: mother });
+    await insert('opw_rate_cities', { name: 'Mumbai' });
+    await insert('opw_pincode_rate_cities', { pincode: '400001', rate_city: 'Mumbai' });
+    await insert('opw_lanes', { facility_id: mother, rate_city: 'Mumbai', ptl_days: 3, train_days: null, ftl_days: null });
+    await po('CHILD', { facility: 'MUM_Warehouse2', facilityId: child });
+    const [r] = (await list()).rows;
+    expect(r).toMatchObject({ warehouse: 'MUM_Warehouse2', rateCity: 'Mumbai', laneMode: 'PTL', laneDays: 3 });
+  });
+});
+
+describe('bulk order deadline', () => {
+  it('a bulk order with no appointment takes the needed-by date from the portal', async () => {
+    await insert('bulk_orders', {
+      po_number: 'MKT-2026-0999', order_type: 'marketing', status: 'processing', ordered_by: 'a@mcaffeine.com', receiver_name: 'R', receiver_phone: '9999999999',
+      address_line: 'Street 1', city: 'Pune', state: 'Maharashtra', pincode: '411001', priority: 'normal', line_count: 1, total_units: 5, total_mrp: 500,
+      needed_by: addDays(today, 6),
+    });
+    await po('MKT-2026-0999', { channel: 'Bulk Marketing', poGroup: 'Marketing', locationId: null, labelsLink: addDays(today, 20) });
+    const [r] = (await list()).rows;
+    expect(r).toMatchObject({ deadline: addDays(today, 6), deadlineSource: 'needed_by' });
+  });
+});
+
+describe('rate city by the pincode state', () => {
+  it('a pincode in no master falls back to its state as a row of the Cities master', async () => {
+    await insert('opw_rate_cities', { name: 'Rest of East' });
+    await insert('opw_city_rate_cities', { city: 'Odisha', rate_city: 'Rest of East' });
+    await insert('master_pincodes', { pincode: '751001', city: 'Bhubaneswar', state: 'Odisha' });
+    const loc = await insert('details_channels', { channel_id: m.channelId, channel_name: 'BigBasket', channel_location_code: 'BBSR_1', consignee_pin_code: '751001', is_active: 1 });
+    await po('STATE', { locationId: loc });
+    const [r] = (await list()).rows;
+    expect(r).toMatchObject({ rateCity: 'Rest of East', rateCityFrom: 'Pincode state' });
+  });
+});

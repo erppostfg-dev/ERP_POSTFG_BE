@@ -119,6 +119,11 @@ export const CAPABILITY = {
    */
   OPW_RULES: 'po-working:rules',
   /**
+   * Open PO Working rollout item 9 (2026-12-17, user: "do the picklist part, create shipment + create picklist"): create
+   * shipping packages + a picklist in Uniware for ticked POs (behind OPW_PICKLIST_ENABLED too). Admin / developer always.
+   */
+  OPW_PICKLIST: 'po-working:picklist',
+  /**
    * D2C Repunching (2026-12-17): the Rapid Repunch page (one shared list date for a whole paste, cooldown may be lowered or
    * switched off). Only named people (PM: 2). Admin / developer always. Checked by the API on every Rapid run, not only
    * by hiding the page.
@@ -157,6 +162,11 @@ export const CAPABILITIES: readonly { key: Capability; label: string; descriptio
     key: CAPABILITY.D2C_REPUNCH_RAPID,
     label: 'D2C Repunching: Rapid repunch',
     description: 'Use Rapid Repunch: one list date for the whole paste, and the cooldown may be lowered or switched off. Everyone else uses the D2C Repunch Engine (a date per order, fixed cooldown).',
+  },
+  {
+    key: CAPABILITY.OPW_PICKLIST,
+    label: 'Open PO Working: picklists in Uniware',
+    description: 'Create shipping packages and a picklist in Uniware for the POs ticked on Open PO Working (only when the server switch OPW_PICKLIST_ENABLED is on). Preview needs only View.',
   },
 ];
 export const CAPABILITY_SECTION = 'Special permissions';

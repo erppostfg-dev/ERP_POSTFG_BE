@@ -29,6 +29,7 @@ export const ERRORS = {
   FIELD_NOT_ONE_OF: define(400, (field: string, allowed: string) => `${field} must be one of: ${allowed}`),
   FIELD_NOT_INT_RANGE: define(400, (field: string, min: number, max: number) => `${field} must be a whole number from ${min} to ${max}`),
   FIELD_NOT_DATE: define(400, (field: string) => `${field} must be a date (yyyy-mm-dd or dd-mm-yyyy)`),
+  FIELD_DATE_BEFORE_TODAY: define(400, (field: string) => `${field} cannot be before today`),
   FIELD_RANGE_REVERSED: define(400, (from: string, to: string) => `${from} must not be after ${to}`),
   FIELD_RANGE_TOO_LONG: define(400, (from: string, to: string, max: number) => `${from} to ${to} must be at most ${max} days`),
   FIELD_REQUIRED: define(400, (field: string) => `${field} is required`),
@@ -250,6 +251,15 @@ export const ERRORS = {
   OPW_ENGINE_PO_NOT_FOUND: define(404, (uid: string) => `PO ${uid} is not in the latest engine run (it may not be open any more: run the engine again)`),
   // Open PO Working final actions (2026-12-07, step 7)
   OPW_RUN_CHANGED: define(409, (po: string) => `The engine ran again since you opened PO ${po} and its recommendation may have changed: look again, then take the action`),
+  OPW_MFG_NOT_FOUND: define(404, (id: string) => `Manufacturer request ${id} was not found`),
+  OPW_MFG_CLOSED: define(409, (id: string) => `Manufacturer request ${id} is already cancelled`),
+  OPW_PICKLIST_OFF: define(409, () => 'Creating picklists in Uniware is switched off on this server (OPW_PICKLIST_ENABLED)'),
+  OPW_PICKLIST_NOT_ALLOWED: define(403, () => 'Only people with "Open PO Working: picklists in Uniware" (admin, developer, or a role it is switched on for) can create picklists'),
+  OPW_PICKLIST_NOTHING: define(409, () => 'None of the ticked POs has a shipping package that can go into a picklist (see the preview)'),
+  OPW_PICKLIST_NO_UNIWARE: define(503, () => 'Uniware is not set up on this server (UNIWARE_TENANT / UNIWARE_USERNAME / UNIWARE_PASSWORD): tell the developer'),
+  OPW_PICKLIST_BUSY: define(409, (wh: string) => `A picklist for ${wh} is being created right now: wait for it to finish`),
+  OPW_PLANNING_NO_TO: define(409, () => 'No planning team email set: add the To addresses in Users & Roles > Settings > Open PO Working'),
+  OPW_PLANNING_EMAILS_OFF: define(409, () => 'Planning emails are switched off in Users & Roles > Settings > Open PO Working'),
   OPW_FINAL_NOT_ALLOWED: define(400, (po: string, why: string) => `PO ${po}: ${why}`),
   USER_ID_NOT_FOUND: define(404, (id: string) => `No user ${id}`),
   // --- Feedback (2026-10-29, constants/feedback.ts) ---
