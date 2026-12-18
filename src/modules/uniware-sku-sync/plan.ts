@@ -1,4 +1,5 @@
 import { COMMON_LEN, MASTER_ADD, PREFG_SKU_CLASS, UNIWARE_SKU_SYNC } from '../../constants';
+import { brandOfCode } from '../masters/brand-code-rule';
 import { isExcludedSkuCode } from '../common/registry';
 import { partsText, uniwareBundleParts, type Part } from '../intransit/masters-import';
 import type { ItemMasterItem } from './item-master';
@@ -298,8 +299,10 @@ export const planSync = (input: PlanInput): SyncPlan => {
       // The mapped rate ("18", "2.5"), not Uniware's code: validate-po reads this column as a number. Unmapped = kept.
       if (typeof gst === 'number') put('gst_tax_type', 'gstTaxType', sku.gstTaxType, gstText(gst), sku.gstTaxType === gstText(gst));
       else blank('gst_tax_type', sku.gstTaxType, 'postfg');
-      if (typeof brand !== 'string') put('brand_name', 'brand', sku.brand, brand.brand, sku.brand === brand.brand);
-      else if (brand === 'blank') blank('brand_name', sku.brand, 'postfg');
+      // 2026-12-17 (owner): the tool's brand is the code rule (HYP Hyphen, DND DND, else mCaffeine), not Uniware's;
+      // Uniware's brand is kept in the shared list (uniware_brand) for reference
+      const toolBrand = brandOfCode(it.code);
+      put('brand_name', 'brand', sku.brand, toolBrand, sku.brand === toolBrand);
       const active = it.enabled;
       if ((sku.isActive ?? true) !== active) {
         set.is_active = active ? 1 : 0;
@@ -317,7 +320,7 @@ export const planSync = (input: PlanInput): SyncPlan => {
           product_name: isBlank(it.name) ? null : cut(it.name, COMMON_LEN.SKU_NAME),
           mrp,
           ean_code: isBlank(it.ean) ? null : cut(it.ean, 50),
-          brand_name: typeof brand === 'string' ? null : brand.brand,
+          brand_name: brandOfCode(it.code),
           hsn_code: isBlank(it.hsn) ? null : cut(it.hsn, 50),
           is_active: 1,
           product_type: it.type === UNIWARE_SKU_SYNC.BUNDLE ? UNIWARE_SKU_SYNC.COMBO_PRODUCT_TYPE : null,

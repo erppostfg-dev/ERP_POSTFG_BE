@@ -238,7 +238,9 @@ export interface BulkSku { pepCode: string; name: string | null; mrp: number; ea
 /** v2 1f: a SKU's brand key (lower case, trimmed) or '' = no brand (empty / "0" in the master). */
 export const brandKey = (b: string | null | undefined): string => {
   const k = (b ?? '').trim();
-  return BULK_ORDERS.NO_BRAND.includes(k) ? '' : k.toLowerCase();
+  if (BULK_ORDERS.NO_BRAND.includes(k)) return '';
+  // 2026-12-17: the tool's brand is the code rule (DND); orders made as "Drip N Dip" are the same brand
+  return k.toLowerCase() === 'drip n dip' ? 'dnd' : k.toLowerCase();
 };
 /** Shown in Bulk Orders: active, with an MRP, and on the Bulk Orders list (master_skus.bulk_orderable, 2026-11-24). */
 const orderable = (s: MasterSku) => s.isActive !== false && Number(s.mrp) > 0 && s.bulkOrderable === true;
