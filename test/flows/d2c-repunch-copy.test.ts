@@ -27,9 +27,9 @@ const connect = async (database?: string): Promise<Conn> => {
 };
 
 const so = (soc: string, doc: string, o: Record<string, unknown> = {}) => src.query(
-  'INSERT INTO so (`Sale Order Code`, `Display Order Code`, `Channel Name`, `Created`, `Order Date`, `Gift Message`, `Voucher Code`, `Sale Order Status`, `Facility`, `Shipping Address State`, `Shipping Address City`, `Total Price`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  'INSERT INTO so (`Sale Order Code`, `Display Order Code`, `Channel Name`, `Created`, `Order Date`, `Gift Message`, `Voucher Code`, `Sale Order Status`, `Facility`, `Shipping Address State`, `Shipping Address City`, `Total Price`, `Time_stamp`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   [soc, doc, o.channel ?? 'MCAFFEINE_D2C', o.created ?? '2026-11-20 10:15:00', o.orderDate ?? '2026-11-20 10:00:00', o.gift ?? null, o.voucher ?? null,
-    o.status ?? 'PROCESSING', 'mCaff_Mumbai2', 'MH', 'Mumbai', o.price ?? 499],
+    o.status ?? 'PROCESSING', 'mCaff_Mumbai2', 'MH', 'Mumbai', o.price ?? 499, o.stamp ?? o.orderDate ?? '2026-11-20 10:00:00'],
 );
 const tr = (awb: string, doc: string, soc: string, o: Record<string, unknown> = {}) => src.query(
   'INSERT INTO tr (awb_number, uni_Display_Order_Code, uni_Sale_Order_Code, uni_Channel_Name, uni_Shipping_Provider, uni_Shipping_Courier, courier_final_status, uni_Order_Date, uni_Delivery_Time, cp_ndr_reason, uni_Facility) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -44,8 +44,8 @@ beforeAll(async () => {
   await root.query(`CREATE DATABASE \`${SRC}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`);
   await root.end();
   src = await connect(SRC);
-  await src.query('CREATE TABLE so (`Sale Order Code` varchar(80), `Display Order Code` varchar(80), `Channel Name` varchar(40), `Created` datetime, `Order Date` datetime, `Gift Message` varchar(500), `Voucher Code` varchar(200), `Sale Order Status` varchar(40), `Facility` varchar(60), `Shipping Address State` varchar(80), `Shipping Address City` varchar(80), `Total Price` decimal(12,2))');
-  await src.query('CREATE TABLE tr (awb_number varchar(60), uni_Display_Order_Code varchar(80), uni_Sale_Order_Code varchar(80), uni_Channel_Name varchar(40), uni_brand_name varchar(40), uni_Shipping_Provider varchar(80), uni_Shipping_Courier varchar(80), cp_courier_name varchar(80), courier_final_status varchar(60), uni_Shipping_Courier_Status varchar(60), uni_Shipping_Package_Status varchar(40), uni_Sale_Order_Status varchar(40), uni_Order_Date datetime, uni_Dispatch_Date datetime, uni_Delivery_Time datetime, uni_Return_Date datetime, cp_delivered_datetime datetime, cp_rto_initiated_datetime datetime, cp_first_attempt_datetime datetime, cp_ndr_attempts int, cp_ndr_reason varchar(200), uni_Cancellation_Reason varchar(200), uni_Return_Reason varchar(200), uni_Facility varchar(60), uni_Shipping_City varchar(80), uni_Shipping_State varchar(80), uni_Shipping_Pincode varchar(12))');
+  await src.query('CREATE TABLE so (`Sale Order Code` varchar(80), `Display Order Code` varchar(80), `Channel Name` varchar(40), `Created` datetime, `Order Date` datetime, `Gift Message` varchar(500), `Voucher Code` varchar(200), `Sale Order Status` varchar(40), `Facility` varchar(60), `Shipping Address State` varchar(80), `Shipping Address City` varchar(80), `Total Price` decimal(12,2), `Time_stamp` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)');
+  await src.query('CREATE TABLE tr (awb_number varchar(60), uni_Display_Order_Code varchar(80), uni_Sale_Order_Code varchar(80), uni_Channel_Name varchar(40), uni_brand_name varchar(40), uni_Shipping_Provider varchar(80), uni_Shipping_Courier varchar(80), cp_courier_name varchar(80), courier_final_status varchar(60), uni_Shipping_Courier_Status varchar(60), uni_Shipping_Package_Status varchar(40), uni_Sale_Order_Status varchar(40), uni_Order_Date datetime, uni_Dispatch_Date datetime, uni_Delivery_Time datetime, uni_Return_Date datetime, cp_delivered_datetime datetime, cp_rto_initiated_datetime datetime, cp_first_attempt_datetime datetime, cp_ndr_attempts int, cp_ndr_reason varchar(200), uni_Cancellation_Reason varchar(200), uni_Return_Reason varchar(200), uni_Facility varchar(60), uni_Shipping_City varchar(80), uni_Shipping_State varchar(80), uni_Shipping_Pincode varchar(12), last_updated datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)');
   await src.query('CREATE TABLE cg (uni_Shipping_Courier varchar(120), courier_group varchar(40), service_type varchar(40))');
   await src.query('CREATE TABLE rf (platform_order_number varchar(80), status varchar(30), refund_type varchar(30), amount decimal(12,2), refunded_at varchar(40), is_chargeback varchar(10), source varchar(40), refund_id varchar(80))');
   env.d2cRepunch.sources = { saleOrders: `${SRC}.so`, tracking: `${SRC}.tr`, courierGroups: `${SRC}.cg`, refunds: `${SRC}.rf` };
@@ -152,6 +152,36 @@ describe('night copy', () => {
     await so('9009_1', '9009', { channel: 'DND_D2C', gift: 'Lost', voucher: 'x@mcaffeine.com', orderDate: '2026-11-21 08:00:00' });
     await copy();
     expect(await order('9009_1')).toMatchObject({ origin: 'sale_orders', reason: 'Lost', requested_by: 'x@mcaffeine.com' });
+  });
+
+  it('an older repunch whose sale-order rows changed later (Time_stamp) is read again; an unchanged one is not', async () => {
+    await so('6001', '6001', { orderDate: '2026-11-01 10:00:00', status: 'PROCESSING' });
+    await so('6002', '6002', { orderDate: '2026-11-02 10:00:00', status: 'PROCESSING' });
+    await copy();
+    // Both are now older than the order-date window (newest 20 Nov - 3 days). 6001 changes (Time_stamp moves by
+    // itself); 6002 is changed with its old Time_stamp kept, so the copy must NOT see it (proves the column is used).
+    await src.query("UPDATE so SET `Sale Order Status` = 'CANCELLED' WHERE `Sale Order Code` = '6001'");
+    await src.query("UPDATE so SET `Sale Order Status` = 'COMPLETE', `Time_stamp` = '2026-11-02 10:00:00' WHERE `Sale Order Code` = '6002'");
+    const r = await copy();
+    expect(r).toMatchObject({ changedLater: 1 });
+    expect(await order('6001')).toMatchObject({ so_status: 'CANCELLED' });
+    expect(await order('6002')).toMatchObject({ so_status: 'PROCESSING' });
+  });
+
+  it('courier rows of an old repunch: 45-day rule without an index on last_updated, every changed row once it is indexed', async () => {
+    await so('5001', '5001', { orderDate: '2026-09-01 10:00:00', created: '2026-09-01 10:15:00' });
+    await tr('AWB-R5', '5001', '5001', { channel: 'MCAFFEINE_D2C', status: 'IN_TRANSIT', orderDate: '2026-09-01 10:00:00' });
+    await copy();
+    await src.query("UPDATE tr SET courier_final_status = 'DELIVERED' WHERE awb_number = 'AWB-R5'");
+    expect(await copy()).toMatchObject({ trackingBy: 'recent' });
+    expect(await order('5001')).toMatchObject({ rp_status: 'IN_TRANSIT' });
+    await src.query('CREATE INDEX idx_lu ON tr (last_updated)');
+    try {
+      expect(await copy()).toMatchObject({ trackingBy: 'changed' });
+      expect(await order('5001')).toMatchObject({ rp_status: 'DELIVERED' });
+    } finally {
+      await src.query('DROP INDEX idx_lu ON tr');
+    }
   });
 
   it('the night timer does nothing while the switch is off', async () => {

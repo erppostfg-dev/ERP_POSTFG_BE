@@ -138,8 +138,18 @@ export const D2C_REPUNCH_COPY = {
   DEFAULT_SINCE: '2026-07-01',
   /** Each night re-reads this many days before the newest order date already copied (late rows, status changes). */
   OVERLAP_DAYS: 3,
-  /** Courier rows are re-read for repunches created in the last N days (their shipments still move). */
+  /** Courier rows are re-read for repunches created in the last N days (their shipments still move). Used only while
+   *  the tracking table has no index on its last-updated column (else: every code whose row changed, any age). */
   TRACKING_REFRESH_DAYS: 45,
+  /**
+   * Rows change long after the order (Kunal 18 Dec: never deleted, updated / added late; 17 Dec: 2,270 repunch sale
+   * orders aged 4-45 days were updated in one day). Each night also re-reads what changed since the last run: sale
+   * orders by `Time_stamp` (indexed), courier rows by `last_updated` (only when indexed). Read back this many hours
+   * before the saved mark (clock / batch skew; a re-read row is harmless).
+   */
+  CHANGED_OVERLAP_HOURS: 6,
+  SO_CHANGED_COLUMN: 'Time_stamp',
+  TRACKING_CHANGED_COLUMN: 'last_updated',
   /** Display codes per IN (...) lookup on the tracking table (idx on the display code). */
   CHUNK: 800,
   /** Rows per insert in our DB. */

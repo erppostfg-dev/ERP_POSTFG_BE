@@ -18,15 +18,28 @@ import { checkCopyHealth, type CopyHealth } from './health';
  * writes only the d2c_repunch_* copies. Incremental (his rebuilt from 1 Jul every time): repunches with an order date
  * from (newest copied - 3 days); courier rows for those + every repunch of the last 45 days; refunds + courier groups in
  * full (refunds has no index; one scan a night, never per order). Every warehouse query filters on an indexed column.
+ * + 18 Dec (Kunal: rows are never deleted but change / get added long after): older repunches whose sale-order rows
+ * changed since the last run (`Time_stamp`, indexed) are read again, and courier rows are picked by `last_updated`
+ * (any age) once that column is indexed; until then the 45-day rule stays (never a scan of the 45 GB table).
  * Dry run = the same reads, nothing written. Never two at once.
  */
 
 type Row = Record<string, unknown>;
-interface CopyState { lastRunAt?: string | null; lastDay?: string | null; newestOrderDate?: string | null; last?: CopyReport | null; error?: string | null; health?: CopyHealth | null }
+interface CopyState {
+  lastRunAt?: string | null; lastDay?: string | null; newestOrderDate?: string | null; last?: CopyReport | null; error?: string | null; health?: CopyHealth | null;
+  /** Newest sale-order `Time_stamp` seen at the start of the last applied run (warehouse wall clock, as text). */
+  soChangedMark?: string | null;
+  /** Newest courier `last_updated` seen at the start of the last applied run; null while that column has no index. */
+  trackingChangedMark?: string | null;
+}
 
 export interface CopyReport {
   apply: boolean; since: string; ms: number;
   repunchesRead: number; recovered: number; ordersWritten: number;
+  /** Repunches older than the order-date window whose sale-order rows changed since the last run (read again). */
+  changedLater: number;
+  /** How the courier codes were chosen: rows changed since the last run (indexed) or the last-45-days rule. */
+  trackingBy: 'changed' | 'recent';
   trackingCodes: number; trackingRows: number; flattened: number;
   refunds: number; refundKeys: number; refundsBlocking: number; courierGroups: number;
   unmappedCouriers: string[]; reasons: number; requesters: number; invertedFixed: number;
@@ -44,6 +57,25 @@ const n = (v: unknown): number | null => (v === null || v === undefined || v ===
 const qualified = (name: string): string => {
   if (!/^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/.test(name)) throw new Error(`D2C repunch copy: source table '${name}' must be schema.table`);
   return name.split('.').map((p) => `\`${p}\``).join('.');
+};
+
+/** schema.table -> [schema, table] (already checked by `qualified`). */
+const parts = (name: string): [string, string] => {
+  qualified(name);
+  const [schema, table] = name.split('.');
+  return [schema, table];
+};
+
+/** A DATETIME as the text MySQL prints ('YYYY-MM-DD HH:MM:SS'); the source connection returns dates as strings. */
+const dbText = (v: unknown): string | null => {
+  const t = cleanCode(v);
+  return t && !t.startsWith('0000') ? t.slice(0, 19) : null;
+};
+
+/** An ISO time (our lastRunAt, UTC) as DATETIME text. UTC is behind the warehouse's IST clock = reads a little more, never less. */
+const isoToDbText = (iso: string | null | undefined): string | null => {
+  const ms = iso ? Date.parse(iso) : NaN;
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 };
 
 const openSource = async () => {
@@ -120,7 +152,7 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
   const sinceMs = state.newestOrderDate ? Date.parse(`${state.newestOrderDate.slice(0, 10)}T00:00:00Z`) - C.OVERLAP_DAYS * DAY_MS : null;
   const since = o.since ?? (sinceMs !== null ? new Date(sinceMs).toISOString().slice(0, 10) : env.d2cRepunch.since);
   const r: CopyReport = {
-    apply: o.apply, since, ms: 0, repunchesRead: 0, recovered: 0, ordersWritten: 0, trackingCodes: 0, trackingRows: 0, flattened: 0,
+    apply: o.apply, since, ms: 0, repunchesRead: 0, recovered: 0, ordersWritten: 0, changedLater: 0, trackingBy: 'recent', trackingCodes: 0, trackingRows: 0, flattened: 0,
     refunds: 0, refundKeys: 0, refundsBlocking: 0, courierGroups: 0, unmappedCouriers: [], reasons: 0, requesters: 0, invertedFixed: 0,
   };
   const src = await openSource();
@@ -133,12 +165,35 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
     const targets = [...REPUNCH_TARGETS];
     say(`[d2c-repunch-copy] repunches with an order date from ${since} (${o.apply ? 'apply' : 'dry run'})`);
 
+    // ── "changed since" marks, taken FIRST: a row that changes while we read is caught next night ──
+    const SO_CH = `\`${C.SO_CHANGED_COLUMN}\``;
+    const TR_CH = `\`${C.TRACKING_CHANGED_COLUMN}\``;
+    const soMark = dbText((await q<Row[]>(`SELECT MAX(${SO_CH}) m FROM ${SO}`))[0]?.m);
+    const [trSchema, trTable] = parts(env.d2cRepunch.sources.tracking);
+    // Without an index a "changed since" read would scan the whole courier table (45 GB): then keep the 45-day rule.
+    const trIndexed = Number((await q<Row[]>(
+      `SELECT COUNT(*) n FROM information_schema.statistics WHERE table_schema = ? AND table_name = ? AND column_name = ? AND seq_in_index = 1`,
+      [trSchema, trTable, C.TRACKING_CHANGED_COLUMN]))[0]?.n ?? 0) > 0;
+    const trMark = trIndexed ? dbText((await q<Row[]>(`SELECT MAX(${TR_CH}) m FROM ${TR}`))[0]?.m) : null;
+
     // ── the repunch list: sale-order export UNION courier tracking (the export lost ~36%) ──
-    const raw = await q<Row[]>(
-      `SELECT \`Sale Order Code\` soc, MIN(\`Display Order Code\`) doc, MIN(\`Channel Name\`) channel, MIN(\`Created\`) created, MIN(\`Order Date\`) orderDate,
+    const AGG = `SELECT \`Sale Order Code\` soc, MIN(\`Display Order Code\`) doc, MIN(\`Channel Name\`) channel, MIN(\`Created\`) created, MIN(\`Order Date\`) orderDate,
               MAX(\`Gift Message\`) gift, MAX(\`Voucher Code\`) voucher, MIN(\`Sale Order Status\`) soStatus, MIN(\`Facility\`) facility,
               MIN(\`Shipping Address State\`) state, MIN(\`Shipping Address City\`) city, COUNT(*) items, ROUND(SUM(\`Total Price\`), 2) value
-         FROM ${SO} WHERE \`Channel Name\` IN (?) AND \`Order Date\` >= ? GROUP BY \`Sale Order Code\``, [targets, since]);
+         FROM ${SO}`;
+    let raw = await q<Row[]>(`${AGG} WHERE \`Channel Name\` IN (?) AND \`Order Date\` >= ? GROUP BY \`Sale Order Code\``, [targets, since]);
+    // Older repunches whose rows changed since the last run (status, cancel, invoice ...): read again, whole sale order.
+    if (state.soChangedMark) {
+      const known = new Set(raw.map((x) => cleanCode(x.soc)));
+      const changed = [...new Set((await q<Row[]>(
+        `SELECT DISTINCT \`Sale Order Code\` soc FROM ${SO}
+          WHERE ${SO_CH} >= (CAST(? AS DATETIME) - INTERVAL ${C.CHANGED_OVERLAP_HOURS} HOUR) AND \`Channel Name\` IN (?) AND \`Order Date\` >= ?`,
+        [state.soChangedMark, targets, env.d2cRepunch.since])).map((x) => cleanCode(x.soc)))].filter((c) => c && !known.has(c));
+      for (const b of chunk(changed, C.CHUNK)) {
+        raw = raw.concat(await q<Row[]>(`${AGG} WHERE \`Sale Order Code\` IN (?) AND \`Channel Name\` IN (?) GROUP BY \`Sale Order Code\``, [b, targets]));
+      }
+      r.changedLater = changed.length;
+    }
     const d2cTracking = await q<Row[]>(
       `SELECT DISTINCT uni_Display_Order_Code doc, uni_Sale_Order_Code soc, uni_Channel_Name channel, uni_Order_Date orderDate, uni_Facility facility,
               uni_Shipping_State state, uni_Shipping_City city
@@ -192,11 +247,26 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
       r.ordersWritten = saleRows.length + recoveredRows.length;
     }
 
-    // ── courier rows: this run's repunches + every repunch still moving (last 45 days) ──
+    // ── courier rows: this run's repunches + every repunch whose courier rows changed since the last run (any age; needs
+    //    the index), else every repunch still moving (last 45 days) ──
     const fresh = new Set([...saleRows, ...recoveredRows].map((x) => x[1] as string));
-    const moving = await AppDataSource.query<{ doc: string }[]>(
-      `SELECT DISTINCT display_order_code doc FROM ${TABLES.D2C_REPUNCH_ORDERS} WHERE created_at >= ?`, [new Date(Date.now() - C.TRACKING_REFRESH_DAYS * DAY_MS)]);
-    moving.forEach((m) => fresh.add(m.doc));
+    const trackingSince = state.trackingChangedMark ?? isoToDbText(state.lastRunAt);
+    if (trIndexed && trackingSince) {
+      r.trackingBy = 'changed';
+      const changedDocs = [...new Set((await q<Row[]>(
+        `SELECT DISTINCT uni_Display_Order_Code doc FROM ${TR}
+          WHERE ${TR_CH} >= (CAST(? AS DATETIME) - INTERVAL ${C.CHANGED_OVERLAP_HOURS} HOUR) AND uni_Display_Order_Code IS NOT NULL`,
+        [trackingSince])).map((x) => cleanCode(x.doc)))].filter(Boolean);
+      // Only codes we hold a repunch for (the table changes for every order of every channel).
+      for (const b of chunk(changedDocs, C.CHUNK)) {
+        (await AppDataSource.query<{ doc: string }[]>(
+          `SELECT DISTINCT display_order_code doc FROM ${TABLES.D2C_REPUNCH_ORDERS} WHERE display_order_code IN (?)`, [b])).forEach((m) => fresh.add(m.doc));
+      }
+    } else {
+      const moving = await AppDataSource.query<{ doc: string }[]>(
+        `SELECT DISTINCT display_order_code doc FROM ${TABLES.D2C_REPUNCH_ORDERS} WHERE created_at >= ?`, [new Date(Date.now() - C.TRACKING_REFRESH_DAYS * DAY_MS)]);
+      moving.forEach((m) => fresh.add(m.doc));
+    }
     const docs = [...fresh].sort();
     r.trackingCodes = docs.length;
     const unmapped = new Set<string>();
@@ -256,8 +326,15 @@ export const runD2cRepunchCopy = async (o: { apply: boolean; since?: string; log
     // His verify_snapshot checks on what was just written (a failed check = a warning + a note on the pages, the copy stays).
     const health = o.apply ? await checkCopyHealth().catch((e: unknown) => { logError(LOG_SOURCE.APP, '[d2c-repunch-copy] checks could not run', e); return null; }) : null;
     if (health && !health.ok) log.warn(LOG_SOURCE.APP, '[d2c-repunch-copy] checks failed', { failed: health.checks.filter((c) => !c.ok).map((c) => `${c.label}: ${c.detail}`), fix: 'look at the warehouse source tables / the copy rules before trusting the pages' });
-    if (o.apply) await saveKey(C.KEY, { ...state, lastRunAt: new Date().toISOString(), newestOrderDate: newest, last: r, error: null, health });
-    say(`[d2c-repunch-copy] read ${r.repunchesRead} + recovered ${r.recovered} repunches, ${r.trackingRows} courier rows for ${r.trackingCodes} codes, ${r.refunds} refunds -> ${r.refundKeys} keys, ${r.courierGroups} couriers in ${r.ms} ms`);
+    if (o.apply) {
+      await saveKey(C.KEY, {
+        ...state, lastRunAt: new Date().toISOString(), newestOrderDate: newest, last: r, error: null, health,
+        soChangedMark: soMark ?? state.soChangedMark ?? null,
+        // No index = no mark: the first run after the index is added starts from lastRunAt.
+        trackingChangedMark: trIndexed ? (trMark ?? state.trackingChangedMark ?? null) : null,
+      });
+    }
+    say(`[d2c-repunch-copy] read ${r.repunchesRead} (${r.changedLater} changed later) + recovered ${r.recovered} repunches, courier codes by ${r.trackingBy}, ${r.trackingRows} courier rows for ${r.trackingCodes} codes, ${r.refunds} refunds -> ${r.refundKeys} keys, ${r.courierGroups} couriers in ${r.ms} ms`);
     log.info(LOG_SOURCE.APP, '[d2c-repunch-copy] done', { ...r, unmappedCouriers: r.unmappedCouriers.length });
     return r;
   } catch (err) {
