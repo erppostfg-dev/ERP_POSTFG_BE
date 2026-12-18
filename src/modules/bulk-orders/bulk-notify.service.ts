@@ -19,7 +19,7 @@ import { ERROR_CODES } from '../../constants/errors';
  *   - Email: per event, switched in POST_FG Users & Roles > Settings > Bulk Orders > Notifications (app_state
  *     bulk-notify:settings; master switch + one per email event). Sent in the background: a mail problem never
  *     blocks or fails the order action (logged).
- * Who: approvers = active people with the role bulk-approver; our team = active people with team COPT in Users & Roles
+ * Who: approvers = active people with the role bulk-approver; finance (bulk-finance) for a change after payment (2026-12-18); our team = active people with team COPT in Users & Roles
  * (the "mixed list": changed there, no code); the requester = whoever created the order.
  */
 
@@ -57,6 +57,10 @@ const recipients = async (event: BulkNotifyEvent, requester: number, actor: numb
   let people: Person[];
   if (event === 'approval_needed') {
     const roles = await AppDataSource.getRepository(UserRole).find({ select: { userId: true }, where: { role: BULK_NOTIFY.APPROVER_ROLE } });
+    people = await active(roles.map((r) => r.userId));
+  } else if (event === 'trimmed_paid') {
+    // 2026-12-18: a change after payment = finance refunds / adjusts it
+    const roles = await AppDataSource.getRepository(UserRole).find({ select: { userId: true }, where: { role: BULK_NOTIFY.FINANCE_ROLE } });
     people = await active(roles.map((r) => r.userId));
   } else if (event === 'for_team' || event === 'remind') {
     people = await AppDataSource.getRepository(User).find({ select: { id: true, email: true }, where: { poTeam: USER_TEAM.COPT, status: USER_STATUS.ACTIVE } });

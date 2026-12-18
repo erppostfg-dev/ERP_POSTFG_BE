@@ -121,6 +121,8 @@ export const ERRORS = {
   /** 2026-12-02 (user: "no duplicate customer codes"): one Uniware customer code per saved delivery address. */
   BULK_CUSTOMER_CODE_DIFFERS: define(409, (code: string) => `This delivery address already has the Uniware customer code ${code}: use it, or confirm to save the new code for this address instead`),
   BULK_NOT_SETTINGS_ADMIN: define(403, () => 'Only an admin can change the Bulk Orders settings'),
+  /** 2026-12-18: lines are changed only before the sale order is made. */
+  BULK_TRIM_NOT_ALLOWED: define(409, (po: string, status: string) => `${po} is ${status.replace(/_/g, ' ')}: lines can be lowered or removed only on an approved order before its sale order is made (reload it)`),
   BULK_ORDER_NOT_APPROVED: define(409, (po: string, status: string) => `${po} is ${status.replace(/_/g, ' ')}: only an approved or submitted order can be processed (reload it)`),
   /** v2 1c (2026-11-23): edit / cancel only while pending approval or submitted (before the sale order). */
   /** v2 piece 3: Remind not possible now (not waiting / too early / just reminded). */
