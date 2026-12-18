@@ -2310,3 +2310,66 @@ describe('bulk orders 2026-12-03: create in Uniware straight from Bulk Orders', 
     expect((await asTeam(plain.id)).uniware.items.map((i: { create: unknown }) => i.create)).toEqual([null, null]);
   });
 });
+
+describe('bulk orders: our team lowers qty / removes lines before the sale order (2026-12-18)', () => {
+  covers(['POST /po-review/bulk-orders/:id/lines']);
+  const T = '/api/v1/po-review/bulk-orders';
+  const trim = (who: TestLogin, id: string, body: Record<string, unknown>) => api().post(`${T}/${id}/lines`).set('Cookie', who.cookie).send(body);
+  const approve = (id: string) => api().post(`${V}/${id}/approve`).set('Cookie', approver.cookie).send({}).expect(200);
+  const approved = async (type: 'institutional' | 'marketing') => {
+    const o = (await create(type === 'institutional' ? inst : mkt, order({ type })).expect(201)).body.data as { id: string; poNumber: string };
+    await approve(o.id);
+    return o;
+  };
+  const told = async (userId: number) => (await rows<{ text: string }>('SELECT text FROM notices WHERE to_user_id = ? ORDER BY id', [userId])).map((r) => r.text);
+
+  it('only PO review editors; a reason is required (a note for Other); lower = 1 .. below the qty; at least one line stays', async () => {
+    const o = await approved('institutional');
+    await api().post(`${T}/${o.id}/lines`).send({ removeLines: [2], reason: 'no_stock' }).expect(401);
+    const viewer = await loginAs('viewer');
+    await trim(viewer, o.id, { removeLines: [2], reason: 'no_stock' }).expect(403);
+    await trim(inst, o.id, { removeLines: [2], reason: 'no_stock' }).expect(403);
+    expect(fields(await trim(opsExec, o.id, { removeLines: [2] }).expect(400))).toEqual(['reason']);
+    expect(fields(await trim(opsExec, o.id, { removeLines: [2], reason: 'other' }).expect(400))).toEqual(['note']);
+    expect(fields(await trim(opsExec, o.id, { lines: [{ lineNo: 1, qty: 10 }], reason: 'no_stock' }).expect(400))).toEqual(['lines[0].qty']);
+    expect(fields(await trim(opsExec, o.id, { lines: [{ lineNo: 9, qty: 1 }], reason: 'no_stock' }).expect(400))).toEqual(['lines[0].lineNo']);
+    expect(fields(await trim(opsExec, o.id, { removeLines: [1, 2], reason: 'no_stock' }).expect(400))).toContain('removeLines');
+    expect(fields(await trim(opsExec, o.id, { reason: 'no_stock' }).expect(400))).toEqual(['lines']);
+    expect((await asTeam(o.id)).totalUnits).toBe(13); // nothing changed
+  });
+
+  it('lower one line + remove another: totals, units, timeline with the reason; requester told by the bell; then processed with what is left', async () => {
+    const o = (await create(inst, order({ type: 'institutional', lines: [{ pepCode: 'SKU_A', qty: 10, discountPct: 30 }, { pepCode: 'SKU_B', qty: 3, discountPct: 12.5 }, { pepCode: 'SKU_A', qty: 2, discountPct: 30 }] })).expect(201)).body.data as { id: string; poNumber: string };
+    await approve(o.id);
+    const d = (await trim(opsExec, o.id, { lines: [{ lineNo: 1, qty: 4 }], removeLines: [2], reason: 'other_channel' }).expect(200)).body.data;
+    expect(d.lines.map((l: { lineNo: number; qty: number; lineTotal: number }) => [l.lineNo, l.qty, l.lineTotal])).toEqual([[1, 4, 280], [3, 2, 140]]);
+    expect(d).toMatchObject({ totalUnits: 6, totalValue: 420, lineCount: 2 });
+    expect(d.receivers[0].totalUnits).toBe(6);
+    const ev = d.events.at(-1);
+    expect(ev).toMatchObject({ action: 'trimmed', by: { id: opsExec.userId }, changes: {
+      reason: 'other_channel', units: [15, 6], afterPayment: false,
+      lines: [{ lineNo: 1, pepCode: 'SKU_A', qty: [10, 4], removed: false }, { lineNo: 2, pepCode: 'SKU_B', qty: [3, 0], removed: true }],
+    } });
+    expect((await told(inst.userId)).at(-1)).toMatch(new RegExp(`${o.poNumber} changed by our team before placing: SKU_A 10 -> 4, SKU_B 3 -> removed; reason: Kept for another channel`));
+    // the portal sees the same order + history
+    expect((await api().get(`${V}/${o.id}`).set('Cookie', inst.cookie).expect(200)).body.data.events.at(-1).action).toBe('trimmed');
+  });
+
+  it('a Marketing order too; after payment came in = flagged + finance told; never after the sale order', async () => {
+    const m = await approved('marketing');
+    const d = (await trim(opsExec, m.id, { lines: [{ lineNo: 1, qty: 5 }], reason: 'no_stock' }).expect(200)).body.data;
+    expect(d.totalUnits).toBe(8);
+    const fin = await loginAs('bulk-finance');
+    const i = await approved('institutional');
+    await rows("UPDATE bulk_orders SET payment_status = 'paid' WHERE id = ?", [i.id]);
+    const p = (await trim(opsExec, i.id, { removeLines: [2], reason: 'other', note: 'Damaged stock' }).expect(200)).body.data;
+    expect(p.events.at(-1)).toMatchObject({ note: 'Damaged stock', changes: { afterPayment: true, paymentStatus: 'paid', value: [1616.14, 700] } });
+    expect((await told(fin.userId)).at(-1)).toMatch(new RegExp(`${i.poNumber} changed AFTER payment: SKU_B 3 -> removed; value Rs 1616.14 -> Rs 700.00, Rs 916.14 to refund`));
+    // once a sale order exists: refused
+    await rows("UPDATE bulk_order_receivers SET sale_order_code = 'erp_ins_X' WHERE order_id = ?", [i.id]);
+    expect((await trim(opsExec, i.id, { lines: [{ lineNo: 1, qty: 1 }], reason: 'no_stock' }).expect(409)).body.error.code).toBe('BULK_TRIM_NOT_ALLOWED');
+    // a pending order (not approved yet): refused (the approver changes lines there)
+    const pending = (await create(inst, order({ type: 'institutional' })).expect(201)).body.data;
+    expect((await trim(opsExec, pending.id, { lines: [{ lineNo: 1, qty: 1 }], reason: 'no_stock' }).expect(409)).body.error.code).toBe('BULK_TRIM_NOT_ALLOWED');
+  });
+});

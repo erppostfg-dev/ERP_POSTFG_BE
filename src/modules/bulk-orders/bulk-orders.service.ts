@@ -25,6 +25,8 @@ import {
   BULK_ORDER_TYPE,
   BULK_PRIORITY,
   BULK_PROCESSABLE_STATUSES,
+  BULK_SALE,
+  BULK_TRIM,
   isMarketingLike,
   BULK_ORDER_TYPES,
   BULK_ORDERS,
@@ -1220,6 +1222,98 @@ export const approveBulkOrder = async (actor: BulkActor, id: string, body: Recor
   // v2 piece 3: the requester hears it, our team gets it to place
   await notifyBulk('approved', notifyOrder(done), actor.id);
   await notifyBulk('for_team', notifyOrder(done), actor.id);
+  return done;
+};
+
+/**
+ * 2026-12-18 (user): our team (PO review EDITOR, the route checks) lowers qty or removes lines of an approved order
+ * BEFORE its sale order is made: no stock, or the stock is kept for another channel. The sale order, proforma and
+ * invoice then carry only what goes. Body { lines?: [{ lineNo, qty }] (lower only), removeLines?: [lineNo], reason:
+ * no_stock | other_channel | other, note? (required for other) }. Prices stay as approved (line total = unit price x
+ * new qty); at least one line per receiver stays (else cancel the order). Removed lines are deleted (as an approver's
+ * removal); every change is on the timeline (TRIMMED). The requester gets a bell; a payment already submitted / paid =
+ * flagged on the timeline + a bell to finance (refund / adjust outside POST FG).
+ */
+export const trimBulkOrder = async (actor: { id: number }, id: string, body: Record<string, unknown>) => {
+  if (!isId(id)) throw appError(ERROR_CODES.BULK_ORDER_NOT_FOUND, String(id));
+  const c = new Checker();
+  const reason = c.oneOf(body[F.REASON], F.REASON, Object.keys(BULK_TRIM.REASONS));
+  const note = c.text(body[F.NOTE], F.NOTE, BULK_TRIM.NOTE_MAX, reason === BULK_TRIM.REASON_WITH_NOTE) || null;
+  c.fail();
+  const result = await AppDataSource.transaction(async (m) => {
+    const cur = await m.getRepository(BulkOrder).findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+    if (!cur) throw appError(ERROR_CODES.BULK_ORDER_NOT_FOUND, id);
+    const type = cur.orderType as BulkOrderType;
+    const receivers = await m.getRepository(BulkOrderReceiver).find({ select: { id: true, receiverNo: true, totalUnits: true, saleOrderCode: true }, where: { orderId: id } });
+    if (!BULK_SALE.TYPES.includes(type) || !BULK_PROCESSABLE_STATUSES.includes(cur.status) || cur.uploadId || receivers.some((r) => r.saleOrderCode)) {
+      throw appError(ERROR_CODES.BULK_TRIM_NOT_ALLOWED, cur.poNumber, cur.status);
+    }
+    const lines = await m.getRepository(BulkOrderLine).find({ where: { orderId: id }, order: { lineNo: 'ASC' } });
+    const byNo = new Map(lines.map((l) => [l.lineNo, l]));
+    const v = new Checker();
+    const lower = new Map<number, number>();
+    const raw = body[F.LINES] ?? [];
+    if (!Array.isArray(raw)) v.add(F.LINES, errorMessage(ERROR_CODES.FIELD_NOT_LIST, F.LINES));
+    else raw.forEach((x, i) => {
+      const l = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+      const at = (f: string) => `${F.LINES}[${i}].${f}`;
+      const no = l[F.LINE_NO];
+      const line = typeof no === 'number' ? byNo.get(no) : undefined;
+      if (!line) return v.add(at(F.LINE_NO), errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, at(F.LINE_NO), 'a line number of this order'));
+      const q = l[F.QTY];
+      if (!(typeof q === 'number' && Number.isInteger(q) && q >= 1 && q < line.qty)) return v.add(at(F.QTY), `${at(F.QTY)}: a whole number from 1 to ${line.qty - 1} (lower than now; to drop the line remove it)`);
+      lower.set(line.lineNo, q);
+    });
+    const rawRemove = body[F.REMOVE_LINES] ?? [];
+    const remove = new Set<number>();
+    if (!Array.isArray(rawRemove) || rawRemove.some((n) => !(typeof n === 'number' && byNo.has(n)))) {
+      v.add(F.REMOVE_LINES, errorMessage(ERROR_CODES.FIELD_BAD_FORMAT, F.REMOVE_LINES, 'a list of line numbers of this order'));
+    } else rawRemove.forEach((n) => remove.add(n as number));
+    for (const n of remove) if (lower.has(n)) v.add(F.REMOVE_LINES, `Line ${n} is both lowered and removed: pick one`);
+    v.fail();
+    if (!lower.size && !remove.size) v.add(F.LINES, 'Nothing to change: lower a qty or remove a line');
+    if (lines.length && lines.every((l) => remove.has(l.lineNo))) v.add(F.REMOVE_LINES, 'At least one line must stay: cancel the order instead');
+    for (const r of receivers) {
+      const mine = lines.filter((l) => l.receiverNo === r.receiverNo);
+      if (receivers.length > 1 && mine.length && mine.every((l) => remove.has(l.lineNo))) v.add(F.REMOVE_LINES, `Receiver ${r.receiverNo} would have no SKUs left: keep one of its lines`);
+    }
+    const kept = lines.filter((l) => !remove.has(l.lineNo)).map((l) => {
+      const qty = lower.get(l.lineNo) ?? l.qty;
+      return { line: l, qty, lineTotal: round2(Number(l.unitPrice) * qty) };
+    });
+    kept.forEach((k) => {
+      const why = lower.has(k.line.lineNo) ? lineTotalProblem(type, k.lineTotal) : '';
+      if (why) v.add(`line ${k.line.lineNo}`, why);
+    });
+    v.fail();
+    const changed = [
+      ...kept.filter((k) => lower.has(k.line.lineNo)).map((k) => ({ lineNo: k.line.lineNo, pepCode: k.line.pepCode, name: k.line.productName, qty: [k.line.qty, k.qty], removed: false })),
+      ...lines.filter((l) => remove.has(l.lineNo)).map((l) => ({ lineNo: l.lineNo, pepCode: l.pepCode, name: l.productName, qty: [l.qty, 0], removed: true })),
+    ].sort((a, b) => a.lineNo - b.lineNo);
+    if (remove.size) await m.getRepository(BulkOrderLine).delete({ orderId: id, lineNo: In([...remove]) });
+    for (const k of kept.filter((x) => lower.has(x.line.lineNo))) await m.getRepository(BulkOrderLine).update({ id: k.line.id }, { qty: k.qty, lineTotal: k.lineTotal });
+    for (const r of receivers) {
+      const units = kept.filter((k) => k.line.receiverNo === r.receiverNo).reduce((s, k) => s + k.qty, 0);
+      if (units !== r.totalUnits) await m.getRepository(BulkOrderReceiver).update({ id: r.id }, { totalUnits: units });
+    }
+    const totals = totalsOf(kept.map((k) => ({ qty: k.qty, mrp: Number(k.line.mrp), lineTotal: k.lineTotal })));
+    const afterPayment = !!cur.paymentStatus && BULK_TRIM.PAID_STATUSES.includes(cur.paymentStatus);
+    await m.getRepository(BulkOrder).update({ id }, { ...totals, updatedAt: new Date() });
+    await addEvent(m, id, BULK_EVENT.TRIMMED, actor.id, note, {
+      reason, lines: changed, units: [cur.totalUnits, totals.totalUnits], value: [Number(cur.totalValue), totals.totalValue],
+      afterPayment, paymentStatus: cur.paymentStatus,
+    });
+    log.info(LOG_SOURCE.API, `[bulk-orders] ${cur.poNumber} trimmed by user ${actor.id} before processing (${reason}; ${changed.length} lines${afterPayment ? '; after payment' : ''})`);
+    return { changed, afterPayment, before: Number(cur.totalValue), after: totals.totalValue, hideMoney: fixedPrice(type) !== undefined };
+  });
+  const done = await teamBulkOrder(id);
+  const what = result.changed.map((x) => `${x.pepCode} ${x.qty[0]} -> ${x.removed ? 'removed' : x.qty[1]}`).join(', ');
+  const why = BULK_TRIM.REASONS[reason!] + (note ? ` (${note})` : '');
+  await notifyBulk('trimmed', notifyOrder(done), actor.id, `${what}; reason: ${why}`);
+  if (result.afterPayment) {
+    const money = result.hideMoney ? '' : `; value Rs ${result.before.toFixed(2)} -> Rs ${result.after.toFixed(2)}, Rs ${round2(result.before - result.after).toFixed(2)} to refund / adjust`;
+    await notifyBulk('trimmed_paid', notifyOrder(done), actor.id, `${what}${money}`);
+  }
   return done;
 };
 

@@ -5,7 +5,7 @@ import { env } from '../config/env';
 import { appError } from '../utils/AppError';
 import { queueCreates } from '../modules/uniware-create/create.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
-import { bulkSaleUploads, teamBulkOrder, teamBulkOrders } from '../modules/bulk-orders/bulk-orders.service';
+import { bulkSaleUploads, teamBulkOrder, teamBulkOrders, trimBulkOrder } from '../modules/bulk-orders/bulk-orders.service';
 import { bulkOrderStock } from '../modules/bulk-orders/bulk-stock.service';
 import { teamOpenBulkDocument, teamSetBulkPayment, teamUploadBulkDocument } from '../modules/bulk-orders/bulk-documents.service';
 import { bulkProcessOptions, hideBulkCustomer, processBulkOrder } from '../modules/bulk-orders/bulk-process.service';
@@ -30,6 +30,9 @@ import { sendDocument } from './bulk-documents.send';
  *                                                                  VIEWER + special permission "Bulk Orders: verify payments":
  *                                                                  admin / developer, or a role it is on for; 2026-11-13)
  *   POST /po-review/bulk-orders/customers/:customerId/hide         "Don't suggest again" on a saved address (EDITOR; 2026-11-13)
+ *   POST /po-review/bulk-orders/:id/lines                           { lines?: [{ lineNo, qty }], removeLines?: [lineNo], reason,
+ *                                                                  note? } lower qty / remove lines BEFORE the sale order
+ *                                                                  (EDITOR; 2026-12-18; no stock / kept for another channel)
  * Mounted BEFORE the PO review routes (routes/index.ts), so "bulk-orders" is never read as an upload id.
  */
 const router = Router();
@@ -95,6 +98,14 @@ router.post(BULK_ORDERS_TEAM.ROUTES.PROCESS, ...editor, async (req, res, next) =
     const sales = await bulkSaleUploads({ id: done.id, uploadId: null });
     const queue = await queueCreates(sales.map((s) => s.uploadId), { id: u.id, email: u.email });
     res.json({ data: { ...(await teamBulkOrder(String(req.params.id))), uniwareQueue: queue } });
+  } catch (err) {
+    next(err);
+  }
+});
+// 2026-12-18 (user): lower a qty / remove lines before processing (the proforma + invoice follow the sale order)
+router.post(BULK_ORDERS_TEAM.ROUTES.TRIM, ...editor, async (req, res, next) => {
+  try {
+    res.json({ data: await trimBulkOrder({ id: req.auth!.user.id }, String(req.params.id), (req.body ?? {}) as Record<string, unknown>) });
   } catch (err) {
     next(err);
   }
