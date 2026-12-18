@@ -100,10 +100,13 @@ const checkIds = async (ids: string[]): Promise<Checked[]> => {
  * order from a CHILD warehouse = its delivery address + the receiver's phone (fallback UNIWARE_ORDER_PHONE).
  * 2026-12-03: an order with several receivers has one sale order PER RECEIVER: that receiver's address goes in it. An
  * older several-receivers order made as ONE sale order (several addresses) is not sent from a child warehouse.
+ * 2026-12-18: every bulk order = one item per unit (also mother warehouse); channel POs keep line + quantity.
  */
 const requestFor = async (upload: Pick<PoUpload, 'id' | 'source' | 'uniwareCsvUrl'>, po: Pick<MasterPurchaseOrder, 'facility'>, fallbackPhone: string) => {
   const csv = await readText(upload.uniwareCsvUrl!);
-  if (upload.source !== UPLOAD_SOURCE.BULK || (po.facility && await isMotherWarehouse(po.facility))) return buildCreateRequest(csv, null);
+  if (upload.source !== UPLOAD_SOURCE.BULK) return buildCreateRequest(csv, null);
+  // 2026-12-18: a bulk order from a MOTHER warehouse (customer code) also goes one item per unit (Uniware made 1 of 400)
+  if (po.facility && await isMotherWarehouse(po.facility)) return buildCreateRequest(csv, null, { perUnit: true });
   // the receiver(s) carrying this sale order, and its order
   const mine = await AppDataSource.getRepository(BulkOrderReceiver).find({ where: { uploadId: String(upload.id) } });
   const o = mine.length

@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { CACHE } from '../constants/cache';
+import { D2C_REPUNCH_COPY } from '../constants/d2c-repunch';
 import { PEPIMS_DATABASE } from '../constants/db';
 import { ERROR_CODES } from '../constants/errors';
 import { GMAIL_PACE, GMAIL_SAFETY } from '../constants/gmail-intake';
@@ -23,7 +24,7 @@ dotenv.config();
 const laptopMode = process.env.LAPTOP_MODE === 'true';
 export const LAPTOP_MODE_OFF = {
   PUBSUB_ENABLED: 'false', OCR_ENABLED: 'false', OCR_BACKLOG: 'false', PIPELINE_RESUME: 'false', CHANNEL_API_ENABLED: 'false',
-  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_CANCEL_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', QC_ROBOTS_ENABLED: 'false', UNIWARE_SKU_SYNC_ENABLED: 'false', UNIWARE_SKU_SYNC_APPLY_DB: '',
+  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', OPW_PICKLIST_ENABLED: 'false', UNIWARE_CANCEL_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', QC_ROBOTS_ENABLED: 'false', UNIWARE_SKU_SYNC_ENABLED: 'false', UNIWARE_SKU_SYNC_APPLY_DB: '',
   // not an off switch: laptop mode is D2C local test mode (env.d2c.testOnly), whatever .env says, unless
   // D2C_ALL_FACILITIES=true (d2cAllFacilities)
   D2C_TEST_ONLY: 'true',
@@ -368,6 +369,8 @@ export const env = {
   // Cancel a sale order in Uniware from the cancel / re-punch flow (2026-12-16): off until the Uniware admin confirms the
   // permission; off = the team cancels it in Uniware by hand. Always off on a laptop.
   uniwareCancel: { enabled: flag('UNIWARE_CANCEL_ENABLED') },
+  /** Open PO Working item 9 (2026-12-17): shipping packages + picklists created in Uniware. OFF unless 'true'; never on a laptop. */
+  opwPicklist: { enabled: flag('OPW_PICKLIST_ENABLED') && !laptopMode },
   d2c: {
     uniwareWrites: d2cAllFacilities || flag('D2C_UNIWARE_WRITES'),
     syncEnabled: flag('D2C_SYNC_ENABLED', 'true'),
@@ -427,6 +430,28 @@ export const env = {
   // IST) and writing at all, default OFF; mode: what the nightly run and Sync now do, report (default: report only,
   // nothing written) or apply. Writes only where the app's database is DATA_SYNC_TARGET_DB (prod); elsewhere (dev) only
   // report runs. prefgDb: Pre-FG's database, READ for the "missing in Pre-FG" list (empty = no Pre-FG list).
+  // D2C Repunching night copy (2026-12-17, constants/d2c-repunch.ts D2C_REPUNCH_COPY): OFF unless
+  // D2C_REPUNCH_COPY_ENABLED=true (needs SELECT on the 4 warehouse tables for our DB login); never on a laptop. The source
+  // tables (schema.table, same DB host + login) can be changed; tests point them at their own copy.
+  d2cRepunch: {
+    copyEnabled: (process.env.D2C_REPUNCH_COPY_ENABLED ?? '').trim().toLowerCase() === 'true',
+    since: (process.env.D2C_REPUNCH_COPY_SINCE ?? '').trim() || D2C_REPUNCH_COPY.DEFAULT_SINCE,
+    sources: {
+      saleOrders: (process.env.D2C_REPUNCH_SRC_SALE_ORDERS ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.SALE_ORDERS,
+      tracking: (process.env.D2C_REPUNCH_SRC_TRACKING ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.TRACKING,
+      courierGroups: (process.env.D2C_REPUNCH_SRC_COURIER_GROUPS ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.COURIER_GROUPS,
+      refunds: (process.env.D2C_REPUNCH_SRC_REFUNDS ?? '').trim() || D2C_REPUNCH_COPY.SOURCES.REFUNDS,
+    },
+    // Engine (2026-12-17): Abhiraj's Uniware login (SSM, never in chat / logs). Reads (search / get) need only these;
+    // CREATE also needs D2C_REPUNCH_CREATE_ENABLED=true and is never on a laptop (user: no real repunch from POST_FG
+    // until the old console + sheet are switched off).
+    uniware: {
+      baseUrl: (process.env.D2C_REPUNCH_UNIWARE_BASE_URL ?? '').trim(),
+      username: (process.env.D2C_REPUNCH_UNIWARE_USERNAME ?? '').trim(),
+      password: process.env.D2C_REPUNCH_UNIWARE_PASSWORD ?? '',
+    },
+    createEnabled: !laptopMode && flag('D2C_REPUNCH_CREATE_ENABLED'),
+  },
   // Night insights for Operations Analytics (2026-12-15): ON unless ANALYTICS_NIGHT_ENABLED=false; never on a laptop.
   analyticsNight: { enabled: (process.env.ANALYTICS_NIGHT_ENABLED ?? '').trim().toLowerCase() !== 'false' },
   uniwareSkuSync: {

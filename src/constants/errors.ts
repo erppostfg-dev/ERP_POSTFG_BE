@@ -29,6 +29,7 @@ export const ERRORS = {
   FIELD_NOT_ONE_OF: define(400, (field: string, allowed: string) => `${field} must be one of: ${allowed}`),
   FIELD_NOT_INT_RANGE: define(400, (field: string, min: number, max: number) => `${field} must be a whole number from ${min} to ${max}`),
   FIELD_NOT_DATE: define(400, (field: string) => `${field} must be a date (yyyy-mm-dd or dd-mm-yyyy)`),
+  FIELD_DATE_BEFORE_TODAY: define(400, (field: string) => `${field} cannot be before today`),
   FIELD_RANGE_REVERSED: define(400, (from: string, to: string) => `${from} must not be after ${to}`),
   FIELD_RANGE_TOO_LONG: define(400, (from: string, to: string, max: number) => `${from} to ${to} must be at most ${max} days`),
   FIELD_REQUIRED: define(400, (field: string) => `${field} is required`),
@@ -100,6 +101,12 @@ export const ERRORS = {
   UNIWARE_CREATE_TOO_MANY: define(400, (max: number) => `Pick at most ${max} POs to create in Uniware at once`),
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts)
   BULK_ORDER_NOT_FOUND: define(404, (id: string) => `Bulk order ${id} not found`),
+  D2C_REPUNCH_ORDER_NOT_FOUND: define(404, (code: string) => `No repunch or shipment found for ${code}`),
+  D2C_REPUNCH_CREATE_OFF: define(409, () => 'Creating repunches from POST FG is switched off until the old Repunch Console and the sheet stop'),
+  D2C_REPUNCH_NO_LOGIN: define(503, () => 'The Uniware login for repunching is not set'),
+  D2C_REPUNCH_TICKET: define(400, (why: string) => why),
+  D2C_REPUNCH_RUN_NOT_FOUND: define(404, (id: string) => `No repunch run ${id}`),
+  D2C_REPUNCH_NOT_RAPID: define(403, () => 'Rapid repunch is limited to named people (special permission "D2C Repunching: Rapid repunch"). Use the D2C Repunch Engine, which takes a date per order.'),
   STATE_NOT_IN_LIST: define(400, (field: string, typed: string) => `${field}: "${typed}" is not a state: pick the state from the list (e.g. Uttar Pradesh, not Noida)`),
   PINCODE_NOT_FOUND: define(404, (pin: string) => `Pincode ${pin} is not in our pincode list: type the city and state yourself`),
   BULK_TYPE_NOT_ALLOWED: define(403, (type: string, needed: string) => `You cannot ${needed} ${type} bulk orders: ask an admin for that role`),
@@ -115,6 +122,8 @@ export const ERRORS = {
   /** 2026-12-02 (user: "no duplicate customer codes"): one Uniware customer code per saved delivery address. */
   BULK_CUSTOMER_CODE_DIFFERS: define(409, (code: string) => `This delivery address already has the Uniware customer code ${code}: use it, or confirm to save the new code for this address instead`),
   BULK_NOT_SETTINGS_ADMIN: define(403, () => 'Only an admin can change the Bulk Orders settings'),
+  /** 2026-12-18: lines are changed only before the sale order is made. */
+  BULK_TRIM_NOT_ALLOWED: define(409, (po: string, status: string) => `${po} is ${status.replace(/_/g, ' ')}: lines can be lowered or removed only on an approved order before its sale order is made (reload it)`),
   BULK_ORDER_NOT_APPROVED: define(409, (po: string, status: string) => `${po} is ${status.replace(/_/g, ' ')}: only an approved or submitted order can be processed (reload it)`),
   /** v2 1c (2026-11-23): edit / cancel only while pending approval or submitted (before the sale order). */
   /** v2 piece 3: Remind not possible now (not waiting / too early / just reminded). */
@@ -242,6 +251,15 @@ export const ERRORS = {
   OPW_ENGINE_PO_NOT_FOUND: define(404, (uid: string) => `PO ${uid} is not in the latest engine run (it may not be open any more: run the engine again)`),
   // Open PO Working final actions (2026-12-07, step 7)
   OPW_RUN_CHANGED: define(409, (po: string) => `The engine ran again since you opened PO ${po} and its recommendation may have changed: look again, then take the action`),
+  OPW_MFG_NOT_FOUND: define(404, (id: string) => `Manufacturer request ${id} was not found`),
+  OPW_MFG_CLOSED: define(409, (id: string) => `Manufacturer request ${id} is already cancelled`),
+  OPW_PICKLIST_OFF: define(409, () => 'Creating picklists in Uniware is switched off on this server (OPW_PICKLIST_ENABLED)'),
+  OPW_PICKLIST_NOT_ALLOWED: define(403, () => 'Only people with "Open PO Working: picklists in Uniware" (admin, developer, or a role it is switched on for) can create picklists'),
+  OPW_PICKLIST_NOTHING: define(409, () => 'None of the ticked POs has a shipping package that can go into a picklist (see the preview)'),
+  OPW_PICKLIST_NO_UNIWARE: define(503, () => 'Uniware is not set up on this server (UNIWARE_TENANT / UNIWARE_USERNAME / UNIWARE_PASSWORD): tell the developer'),
+  OPW_PICKLIST_BUSY: define(409, (wh: string) => `A picklist for ${wh} is being created right now: wait for it to finish`),
+  OPW_PLANNING_NO_TO: define(409, () => 'No planning team email set: add the To addresses in Users & Roles > Settings > Open PO Working'),
+  OPW_PLANNING_EMAILS_OFF: define(409, () => 'Planning emails are switched off in Users & Roles > Settings > Open PO Working'),
   OPW_FINAL_NOT_ALLOWED: define(400, (po: string, why: string) => `PO ${po}: ${why}`),
   USER_ID_NOT_FOUND: define(404, (id: string) => `No user ${id}`),
   // --- Feedback (2026-10-29, constants/feedback.ts) ---

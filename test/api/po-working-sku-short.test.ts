@@ -28,7 +28,7 @@ const seedPo = async (poNumber: string, qty: number, value: number, deadline: st
     poNumber, channel: 'BigBasket', facility: 'MUM_WAREHOUSE2', facilityId: mother, locationId: m.locationId, poDate: at(-3), labelsLink: deadline,
     statusActive: 'Active', statusPlanning: 'Confirmed', poGroup: 'Channel',
   });
-  await insert('details_purchase_orders', { shipmentOrderId: uid, skuCode: m.pepCode, qty, poValue: value, createdAt: new Date(), updatedAt: new Date() });
+  await insert('details_purchase_orders', { shipmentOrderId: uid, skuCode: m.pepCode, qty, poValue: value, gmv: qty * 200, createdAt: new Date(), updatedAt: new Date() });
   return uid;
 };
 const seedStock = async (qty: number) => {
@@ -84,7 +84,10 @@ describe('SKU short', () => {
     expect(all.rows[0]).toMatchObject({
       warehouse: 'MUM_WAREHOUSE2', sku: m.pepCode, pos: 2, required: 60, onShelf: 30, grossShort: 30, fromShelf: 30, netShort: 30, shortValue: 3000,
       coverage: 50, virtualEntry: null, remark: null,
+      shortGmv: 6000, // rollout step D: 30 short x MRP 200 (PO line GMV / qty)
     });
+    // rollout step D: shelf stock of the SKUs shown at every mother warehouse (for the warehouse-wise view)
+    expect(all.shelf).toEqual([{ warehouse: 'MUM_WAREHOUSE2', sku: m.pepCode, qty: 30 }]);
     expect(all.rows[0].action).toMatch(/^Short 30 units/);
 
     // this week: only SS-A (covered by the shelf -> not a row); next week: SS-B gets what is left

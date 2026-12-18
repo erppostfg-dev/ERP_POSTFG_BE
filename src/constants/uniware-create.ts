@@ -37,6 +37,8 @@ export const UNIWARE_CREATE = {
    * Address orders (bulk from a child warehouse) go as ONE ITEM PER UNIT (user 2026-12-14, MKT-2026-0224: 3 lines x 25
    * sent with quantity became 3 units in Uniware; Uniware ignores quantity on address orders, B2B orders with a customer
    * code take it). An order with more units than this is not sent (punch it by CSV).
+   * 2026-12-18: bulk orders from a mother warehouse (customer code) too: erp_mkt_20261218080 / 082 sent 400 with
+   * quantity, Uniware made 1. The same cap applies to every bulk order.
    */
   ADDRESS_MAX_UNITS: 1000,
   /** Address limits of the API. */

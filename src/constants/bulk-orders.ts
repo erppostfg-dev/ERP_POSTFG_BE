@@ -120,7 +120,8 @@ export const BULK_TRACKING = {
  * needed) while not placed, then at most every REMIND_COOLDOWN_H.
  */
 /** 2026-11-24: + payment events to the requester (payment details added, payment accepted / refused). */
-export type BulkNotifyEvent = 'approval_needed' | 'approved' | 'rejected' | 'for_team' | 'remind' | 'payment_details' | 'payment_paid' | 'payment_refused';
+/** 2026-12-18: + lines lowered / removed by our team before processing (requester; finance when already paid). */
+export type BulkNotifyEvent = 'approval_needed' | 'approved' | 'rejected' | 'for_team' | 'remind' | 'payment_details' | 'payment_paid' | 'payment_refused' | 'trimmed' | 'trimmed_paid';
 export interface BulkNotifySettings { emails: boolean; approvalNeeded: boolean; decision: boolean; remind: boolean; payment: boolean }
 /** The settings' body fields (booleans). */
 export const BULK_ORDERS_BODY_NOTIFY = ['emails', 'approvalNeeded', 'decision', 'remind', 'payment'] as const;
@@ -130,9 +131,11 @@ export const BULK_NOTIFY = {
   /** Which switch sends an event's email (none = bell only: our team works in POST_FG all day). */
   EMAIL_SWITCH: {
     approval_needed: 'approvalNeeded', approved: 'decision', rejected: 'decision', for_team: null, remind: 'remind',
-    payment_details: 'payment', payment_paid: 'payment', payment_refused: 'payment',
+    payment_details: 'payment', payment_paid: 'payment', payment_refused: 'payment', trimmed: null, trimmed_paid: null,
   } as Record<BulkNotifyEvent, 'approvalNeeded' | 'decision' | 'remind' | 'payment' | null>,
   APPROVER_ROLE: 'bulk-approver',
+  /** 2026-12-18: finance hears about lines lowered / removed after a payment came in. */
+  FINANCE_ROLE: 'bulk-finance',
   /** POST_FG page of our team's Bulk Orders tab (the bell link + email link for COPT). */
   TEAM_LINK: '/operations/po-review?tab=bulk',
   REMIND_AFTER_H: 6,
@@ -147,6 +150,8 @@ export const BULK_NOTIFY = {
     payment_details: (po: string) => `Payment details for your bulk order ${po} are ready: open the order to pay, then upload the proof of payment.`,
     payment_paid: (po: string) => `Your payment for bulk order ${po} is verified. Thank you.`,
     payment_refused: (po: string, _u: number, why: string) => `Your proof of payment for bulk order ${po} was not accepted${why ? `: ${why}` : '.'} Please upload it again.`,
+    trimmed: (po: string, units: number, what: string) => `Bulk order ${po} changed by our team before placing: ${what}. Now ${units} units.`,
+    trimmed_paid: (po: string, _u: number, what: string) => `Bulk order ${po} changed AFTER payment: ${what}. Refund / adjust it.`,
   } as Record<BulkNotifyEvent, (po: string, units: number, extra: string) => string>,
   SUBJECT: {
     approval_needed: (po: string) => `Bulk order ${po} needs your approval`,
@@ -157,6 +162,8 @@ export const BULK_NOTIFY = {
     payment_details: (po: string) => `Payment details for bulk order ${po}`,
     payment_paid: (po: string) => `Payment verified: bulk order ${po}`,
     payment_refused: (po: string) => `Proof of payment not accepted: bulk order ${po}`,
+    trimmed: (po: string) => `Bulk order ${po} changed before placing`,
+    trimmed_paid: (po: string) => `Bulk order ${po} changed after payment`,
   } as Record<BulkNotifyEvent, (po: string) => string>,
 } as const;
 
@@ -253,6 +260,11 @@ export const BULK_EVENT = {
   /** Cancel / re-punch from POST FG (2026-12-16): the sale order cancelled (changes: { code, status }), or re-punched under a new code (changes: { from, to }). */
   SO_CANCELLED: 'so_cancelled',
   SO_REPUNCHED: 'so_repunched',
+  /**
+   * 2026-12-18: our team lowered qty / removed lines before processing (changes: { reason, lines: [{ lineNo, pepCode,
+   * name, qty: [old, new], removed? }], value: [old, new], units: [old, new], afterPayment, paymentStatus }).
+   */
+  TRIMMED: 'trimmed',
 } as const;
 export type BulkEventAction = (typeof BULK_EVENT)[keyof typeof BULK_EVENT];
 
@@ -446,6 +458,21 @@ export const BULK_ORDERS = {
 } as const;
 
 /** Our team's view in PO Processing & Review > Bulk Orders (step 3a read; 3b process = PO review EDITOR). */
+/**
+ * 2026-12-18 (user: "a small delete button before Dheeraj processes the order: no inventory, or another channel comes
+ * first; the proforma invoice and invoice follow the sale order"): our team (PO review editors) lowers a line's qty or
+ * removes lines of an approved order before processing, with a reason. Removed lines are deleted like an approver's
+ * removal; the full line stays on the timeline (TRIMMED). A payment already submitted / paid = flagged for finance.
+ */
+export const BULK_TRIM = {
+  REASONS: { no_stock: 'No stock', other_channel: 'Kept for another channel', other: 'Other' } as Record<string, string>,
+  /** The reason needing a note. */
+  REASON_WITH_NOTE: 'other',
+  NOTE_MAX: 300,
+  /** Payment states where money may have come in: a change is flagged for refund / adjustment. */
+  PAID_STATUSES: [BULK_PAYMENT_STATUS.PAYMENT_SUBMITTED, BULK_PAYMENT_STATUS.PAID] as readonly string[],
+} as const;
+
 export const BULK_ORDERS_TEAM = {
   BASE: '/po-review/bulk-orders',
   ROUTES: {
@@ -457,6 +484,8 @@ export const BULK_ORDERS_TEAM = {
     CUSTOMER_HIDE: '/customers/:customerId/hide',
     /** 2026-11-24: stock of the order's SKUs at the mother warehouses. */
     STOCK: '/:id/stock',
+    /** 2026-12-18: lower qty / remove lines before the sale order is made (no stock, kept for another channel). */
+    TRIM: '/:id/lines',
   },
 } as const;
 

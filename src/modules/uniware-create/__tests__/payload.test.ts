@@ -81,6 +81,20 @@ describe('buildCreateRequest', () => {
     expect((b2b.request!.payload.saleOrder.saleOrderItems as Record<string, unknown>[]).map((i) => [i.code, i.quantity])).toEqual([['DNDMERCH001', 3], ['DNDMERCH003', 2]]);
   });
 
+  it('2026-12-18 (erp_mkt_20261218080 / 082): a bulk order from a mother warehouse = one item per unit too; cap applies', () => {
+    const r = buildCreateRequest(csv([row({ 'Customer Code': 'Marketing_MUM_MH_400072', 'Sale Order Item Code': 'HYPMUBX038F050', 'Item SKU Code': 'HYPMUBX038F050', Quantity: '400', 'Selling Price': '0.01', 'Channel Product Id': '' })]), null, { perUnit: true });
+    expect(r.missing).toEqual([]);
+    const items = r.request!.payload.saleOrder.saleOrderItems as Record<string, unknown>[];
+    expect(items).toHaveLength(400);
+    expect(items.every((i) => i.quantity === 1 && i.itemSku === 'HYPMUBX038F050')).toBe(true);
+    expect([items[0].code, items[1].code, items[399].code]).toEqual(['HYPMUBX038F050', 'HYPMUBX038F050-2', 'HYPMUBX038F050-400']);
+    expect(r.request).toMatchObject({ items: 400, value: 4, kind: 'b2b' });
+    expect(r.request!.payload.saleOrder).toMatchObject({ customerCode: 'Marketing_MUM_MH_400072' });
+    expect(r.request!.payload.saleOrder.addresses).toBeUndefined();
+    const big = buildCreateRequest(csv([row({ 'Customer Code': 'MKT_X', Quantity: '1001' })]), null, { perUnit: true });
+    expect(big.missing.join(' ')).toMatch(/1001 units: more than 1000 for one bulk order/);
+  });
+
   it('2026-12-14: an address order above ADDRESS_MAX_UNITS is not sent (punch by CSV)', () => {
     const r = buildCreateRequest(csv([row({ 'Customer Code': '', Quantity: '1001' })]), ADDRESS);
     expect(r.request).toBeUndefined();

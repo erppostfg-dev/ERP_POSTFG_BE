@@ -1,11 +1,13 @@
 import { AppDataSource } from '../../config/data-source';
-import { ERROR_CODES, OPW_ENGINE, OPW_OPEN, OPW_STOCK, TABLES } from '../../constants';
+import { ERROR_CODES, OPW_ENGINE, OPW_MFG, OPW_OPEN, OPW_PLANNING, OPW_STOCK, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { istToday } from '../intransit/input-store';
 import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEngine, WhRules } from './opw-engine';
-import { currentFinals, type OpwFinalBrief } from './opw-final-read';
+import { modeChangeOf, planDates } from './opw-dates';
+import type { PoOutcome } from './opw-outcome';
+import { currentDateEdits, currentEscalations, currentFinals, editInForce, type OpwFinalBrief } from './opw-final-read';
 import { packBriefOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
 import { addDays, listOpenPos, type OpenPoRow } from './opw-open-pos';
 import { readOpwSettings, tieOrderOf } from './opw-settings.service';
@@ -23,6 +25,7 @@ const LOCK = 'opw:engine_run';
 type Raw = Record<string, unknown>;
 const num = (v: unknown): number => Number(v ?? 0) || 0;
 const txt = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'bigint' ? String(v) : '');
+const jtxt = (v: unknown): string | null => (!v || txt(v) === 'null' ? null : txt(v));
 const day = (v: unknown): string | null => (v instanceof Date ? v.toISOString().slice(0, 10) : txt(v) ? txt(v).slice(0, 10) : null);
 const k2 = (a: string, b: string) => `${a}\u0001${b}`;
 const placeholders = (n: number) => Array.from({ length: n }, () => '?').join(',');
@@ -47,6 +50,25 @@ export const virtualStockRows = async (): Promise<{ id: number; warehouse: strin
     `SELECT v.id, f.code w, s.pep_code s, v.qty, DATE_FORMAT(v.received_by, '%Y-%m-%d') d, v.note, v.is_active a
        FROM ${TABLES.OPW_VIRTUAL_STOCK} v JOIN ${TABLES.MASTER_FACILITIES} f ON f.id = v.facility_id JOIN ${TABLES.MASTER_SKUS} s ON s.id = v.sku_id`);
   return rows.map((r) => ({ id: num(r.id), warehouse: txt(r.w), sku: txt(r.s), qty: num(r.qty), receivedBy: txt(r.d), note: r.note === null ? null : txt(r.note), isActive: num(r.a) === 1 }));
+};
+
+/**
+ * Rollout item 7: requests to the planning team the engine counts ('requested', the day not passed); [] before migration
+ * OpwMfgRequests. 2026-12-17: once planning answers with a plan, its date + qty replace needed-by + qty; 'cannot' = not
+ * counted (short again). Before migration OpwPlanningRequests the plain needed-by + qty are used.
+ */
+const activeMfgRequests = async (today: string): Promise<{ id: number; warehouse: string; sku: string; qty: number; neededBy: string; manufacturer: string | null; planned: boolean }[]> => {
+  const [t] = await AppDataSource.query<{ n: number; p: number }[]>(
+    `SELECT COUNT(*) n, (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'planning_status') p
+       FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, [TABLES.OPW_MFG_REQUESTS, TABLES.OPW_MFG_REQUESTS]);
+  if (!num(t?.n)) return [];
+  const withPlan = num(t?.p) > 0;
+  const rows = await AppDataSource.query<Raw[]>(withPlan
+    ? `SELECT id, facility_code w, sku_code s, COALESCE(planned_qty, qty) qty, DATE_FORMAT(COALESCE(planned_date, needed_by), '%Y-%m-%d') d, manufacturer m, planned_date pd
+         FROM ${TABLES.OPW_MFG_REQUESTS} WHERE status = ? AND (planning_status IS NULL OR planning_status <> ?) AND COALESCE(planned_date, needed_by) >= ? ORDER BY id`
+    : `SELECT id, facility_code w, sku_code s, qty, DATE_FORMAT(needed_by, '%Y-%m-%d') d, manufacturer m, NULL pd FROM ${TABLES.OPW_MFG_REQUESTS} WHERE status = ? AND needed_by >= ? ORDER BY id`,
+  withPlan ? [OPW_MFG.STATUS.REQUESTED, OPW_PLANNING.REPLY.CANNOT, today] : [OPW_MFG.STATUS.REQUESTED, today]);
+  return rows.map((r) => ({ id: num(r.id), warehouse: txt(r.w), sku: txt(r.s), qty: num(r.qty), neededBy: txt(r.d), manufacturer: r.m === null ? null : txt(r.m), planned: r.pd !== null && r.pd !== undefined }));
 };
 
 /** Gathers the engine's input (read only). */
@@ -110,6 +132,8 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
     if (!v.isActive || v.receivedBy < today) continue;
     add(v.warehouse, v.sku, { day: addDays(v.receivedBy, putawayOf(v.warehouse)), qty: v.qty, what: 'virtual', ref: v.note });
   }
+  // rollout item 7: manufacturer requests from the SKU short drawer, counted like virtual stock while 'requested'
+  for (const r of await activeMfgRequests(today)) add(r.warehouse, r.sku, { day: addDays(r.neededBy, putawayOf(r.warehouse)), qty: r.qty, what: 'virtual', ref: r.planned ? OPW_MFG.REF_PLANNED(r.id) : OPW_MFG.REF(r.id, r.manufacturer) });
 
   // Uniware: open sale order lines per PO x facility x SKU, POs whose sale order is closed
   const soRows = await AppDataSource.query<Raw[]>(
@@ -124,31 +148,43 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
     `SELECT po_number p, facility_code f FROM ${TABLES.OPW_SO_CLOSED_POS} WHERE load_id = ?`, [load.id])).map((r) => k2(txt(r.p), txt(r.f))));
 
   // PO lines (updated qty / value win) -> unit price per SKU
-  const poLines = new Map<number, { sku: string; qty: number; value: number }[]>();
+  const poLines = new Map<number, { sku: string; qty: number; value: number; gmv: number }[]>();
   const uids = open.map((r) => r.uid);
   for (let i = 0; i < uids.length; i += OPW_OPEN.IN_CHUNK) {
     const ids = uids.slice(i, i + OPW_OPEN.IN_CHUNK);
     const rows = await AppDataSource.query<Raw[]>(
-      `SELECT shipmentOrderId id, skuCode s, SUM(COALESCE(updatedQty, qty, 0)) q, SUM(COALESCE(updatedPoValue, poValue, 0)) v
+      `SELECT shipmentOrderId id, skuCode s, SUM(COALESCE(updatedQty, qty, 0)) q, SUM(COALESCE(updatedPoValue, poValue, 0)) v, SUM(COALESCE(updatedGmv, gmv, 0)) g
          FROM ${TABLES.DETAILS_PURCHASE_ORDERS} WHERE shipmentOrderId IN (${placeholders(ids.length)}) GROUP BY shipmentOrderId, skuCode`, ids);
-    for (const r of rows) poLines.set(num(r.id), [...(poLines.get(num(r.id)) ?? []), { sku: txt(r.s), qty: num(r.q), value: num(r.v) }]);
+    for (const r of rows) poLines.set(num(r.id), [...(poLines.get(num(r.id)) ?? []), { sku: txt(r.s), qty: num(r.q), value: num(r.v), gmv: num(r.g) }]);
   }
 
+  // rollout step C: MRP = the PO line's own GMV / qty; the PEP SKU master MRP only where a line has no GMV
+  const noGmv = [...new Set([...poLines.values()].flat().filter((l) => !(l.gmv > 0)).map((l) => l.sku).filter(Boolean))];
+  const masterMrp = new Map<string, number>();
+  for (let i = 0; i < noGmv.length; i += OPW_OPEN.IN_CHUNK) {
+    const part = noGmv.slice(i, i + OPW_OPEN.IN_CHUNK);
+    for (const r of await AppDataSource.query<Raw[]>(`SELECT pep_code s, mrp FROM ${TABLES.MASTER_SKUS} WHERE mrp > 0 AND pep_code IN (${placeholders(part.length)})`, part)) masterMrp.set(txt(r.s), num(r.mrp));
+  }
   // step 7: the planners' current final actions (the engine respects them)
   const finals = await currentFinals(uids);
+  // board 2026-12-15: the planners' escalations (= at least Priority)
+  const escalations = await currentEscalations(uids);
+  // rollout step A: the planners' own working / dispatch dates (only while the deadline is the one they were set on)
+  const dateEdits = await currentDateEdits(uids);
   // step 9: what the PO Uniware sync saw (fresher than the daily file): fully dispatched / complete = nothing left to send
   const states = await uniwareStates(uids);
   const pos: EnginePoIn[] = open.map((r) => {
     const mine = poLines.get(r.uid) ?? [];
     const avg = r.orderedQty > 0 ? r.orderedValue / r.orderedQty : 0;
     const priceOf = new Map(mine.filter((l) => l.qty > 0).map((l) => [l.sku, l.value / l.qty]));
+    const mrpOf = (sku: string) => { const l = mine.find((x) => x.sku === sku && x.qty > 0 && x.gmv > 0); return l ? l.gmv / l.qty : masterMrp.get(sku) ?? null; };
     const soLines = r.warehouse ? so.get(k2(r.poNumber, r.warehouse)) : undefined;
     const isClosed = !!r.warehouse && closed.has(k2(r.poNumber, r.warehouse));
     let lines: EngineLineIn[];
     if (soLines?.length) {
-      lines = soLines.map((l) => ({ sku: l.sku, ordered: l.total, done: l.done, cancelled: l.cancelled, remaining: l.remaining, unitPrice: priceOf.get(l.sku) ?? avg }));
+      lines = soLines.map((l) => ({ sku: l.sku, ordered: l.total, done: l.done, cancelled: l.cancelled, remaining: l.remaining, unitPrice: priceOf.get(l.sku) ?? avg, mrp: mrpOf(l.sku) }));
     } else {
-      lines = mine.filter((l) => l.qty > 0).map((l) => ({ sku: l.sku, ordered: l.qty, done: isClosed ? l.qty : 0, cancelled: 0, remaining: isClosed ? 0 : l.qty, unitPrice: l.value / l.qty }));
+      lines = mine.filter((l) => l.qty > 0).map((l) => ({ sku: l.sku, ordered: l.qty, done: isClosed ? l.qty : 0, cancelled: 0, remaining: isClosed ? 0 : l.qty, unitPrice: l.value / l.qty, mrp: mrpOf(l.sku) }));
     }
     const sent = uniwareSent(states.get(r.uid));
     if (sent) lines = lines.map((l) => ({ ...l, done: l.done + l.remaining, remaining: 0 }));
@@ -157,7 +193,8 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
       uid: r.uid, poNumber: r.poNumber, warehouse: r.warehouse, isMother: r.isMother, poType: r.poType, priority: r.priority,
       minFillPct: r.minFillPct, partialAllowed: r.partialAllowed, deadline: r.deadline, deadlineSource: r.deadlineSource, lanes: r.lanes,
       orderedValue: r.orderedValue, partialPick: OPW_ENGINE.PARTIAL_PICK_RE.test(r.pickListNo ?? '') || done, closedInUniware: isClosed, lines,
-      finalAction: finals.get(r.uid)?.action ?? null, uniwareSent: sent,
+      finalAction: finals.get(r.uid)?.action ?? null, uniwareSent: sent, escalated: escalations.has(r.uid),
+      dateEdits: { working: editInForce(dateEdits.get(r.uid)?.working, r.deadline), dispatch: editInForce(dateEdits.get(r.uid)?.dispatch, r.deadline) },
     };
   });
   return { input: { today, pos, pools, incoming, warehouses, mothers, transferPairs, settings: {
@@ -220,6 +257,7 @@ export const runEngineNow = async (opts: { trigger: string; by?: { id: number | 
           id, p.uid, p.poNumber.slice(0, 255), p.warehouse?.slice(0, 100) ?? null, p.tag, p.recommended, p.dispatchDay, p.mode, p.remainingUnits, p.remainingValue,
           p.sendUnits, p.sendValue, p.lossValue,
           JSON.stringify({ lastDispatch: p.lastDispatch, packDay: p.packDay, fillPct: p.fillPct, missing: p.missing, reasons: p.reasons, capacityShort: p.capacityShort, rescued: p.rescued, decision: p.decision,
+            poClass: p.poClass, classReason: p.classReason, dates: p.dates, deadline: p.deadline, outcome: p.outcome,
             lines: p.lines, timeline: p.timeline, options: p.options }),
         ]));
       }
@@ -269,6 +307,17 @@ export const requestEngineRun = (trigger: string = OPW_ENGINE.TRIGGER.VIRTUAL_ST
     .finally(() => { if (again && !running) { again = false; requestEngineRun(trigger); } });
 };
 
+/**
+ * Tester 2026-12-16: a planner's quick edits (dates, escalations) wait OPW_ENGINE.EDIT_SETTLE_MS after the LAST one, then
+ * ONE run takes them all (was: a run per edit, each 4-12 s on the shared dev DB, slowing the next save).
+ */
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
+export const requestEngineRunSoon = (trigger: string): void => {
+  if (settleTimer) clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => { settleTimer = null; requestEngineRun(trigger); }, OPW_ENGINE.EDIT_SETTLE_MS);
+  settleTimer.unref?.();
+};
+
 /** After a new stock load: run the engine (a failure is logged; the screen keeps the last good run). */
 export const runEngineAfterStock = (): void => {
   runEngineNow({ trigger: OPW_ENGINE.TRIGGER.AFTER_STOCK })
@@ -303,7 +352,13 @@ export const engineStatus = async () => {
 };
 
 export interface EngineBrief { tag: string; recommended: string | null; dispatchDay: string | null; mode: string | null; sendUnits: number; sendValue: number;
-  lossValue: number; remainingUnits: number; remainingValue: number; fillPct: number | null; missing: number }
+  lossValue: number; remainingUnits: number; remainingValue: number; fillPct: number | null; missing: number;
+  /** Board 2026-12-15: Critical / Priority / Normal (null = not worked, or a run before the class existed). */
+  poClass: string | null; classReason: string | null;
+  /** Rollout step A: the mode / dispatch / deadline / warehouse of that run (for 'mode was X: why'). */
+  plan: { mode: string | null; dispatchDate: string | null; deadline: string | null; warehouse: string | null };
+  /** Rollout step C: the ten outcome numbers of that run (null = not worked, or a run before step C). */
+  outcome: PoOutcome | null }
 
 /** The latest good run's answer per PO uid (for the PO level list). */
 export const engineBriefs = async (): Promise<{ runId: number | null; map: Map<number, EngineBrief> }> => {
@@ -315,13 +370,19 @@ export const engineBriefs = async (): Promise<{ runId: number | null; map: Map<n
   if (!run) return { runId: null, map };
   const rows = await AppDataSource.query<Raw[]>(
     `SELECT po_uid, tag, recommended, dispatch_day, mode, send_units, send_value, loss_value, remaining_units, remaining_value,
-            JSON_EXTRACT(detail, '$.fillPct') fill, JSON_LENGTH(JSON_EXTRACT(detail, '$.missing')) missing
+            JSON_EXTRACT(detail, '$.fillPct') fill, JSON_LENGTH(JSON_EXTRACT(detail, '$.missing')) missing,
+            JSON_UNQUOTE(JSON_EXTRACT(detail, '$.poClass')) poClass, JSON_UNQUOTE(JSON_EXTRACT(detail, '$.classReason')) classReason,
+            JSON_UNQUOTE(JSON_EXTRACT(detail, '$.dates.mode')) planMode, JSON_UNQUOTE(JSON_EXTRACT(detail, '$.dates.dispatchDate')) planDispatch,
+            JSON_UNQUOTE(JSON_EXTRACT(detail, '$.deadline')) planDeadline, facility_code, JSON_EXTRACT(detail, '$.outcome') outcome
        FROM ${TABLES.OPW_ENGINE_POS} WHERE run_id = ?`, [run.id]);
   for (const r of rows) {
     map.set(num(r.po_uid), {
       tag: txt(r.tag), recommended: r.recommended === null ? null : txt(r.recommended), dispatchDay: day(r.dispatch_day), mode: r.mode === null ? null : txt(r.mode),
       sendUnits: num(r.send_units), sendValue: num(r.send_value), lossValue: num(r.loss_value), remainingUnits: num(r.remaining_units), remainingValue: num(r.remaining_value),
       fillPct: r.fill === null || r.fill === undefined ? null : num(r.fill), missing: num(r.missing),
+      poClass: !r.poClass || txt(r.poClass) === 'null' ? null : txt(r.poClass), classReason: !r.classReason || txt(r.classReason) === 'null' ? null : txt(r.classReason),
+      outcome: jsonOf<PoOutcome | null>(r.outcome, null),
+      plan: { mode: jtxt(r.planMode), dispatchDate: jtxt(r.planDispatch), deadline: jtxt(r.planDeadline), warehouse: r.facility_code === null ? null : txt(r.facility_code) },
     });
   }
   return { runId: run.id, map };
@@ -341,13 +402,21 @@ export const listOpenPosWithEngine = async () => {
   const { runId, map } = await engineBriefs();
   const uids = list.rows.map((r) => r.uid);
   const finals = await currentFinals(uids);
+  const escalations = await currentEscalations(uids);
   const states = await uniwareStates(uids);
+  const edits = await currentDateEdits(uids);
   const today = istToday();
   return { ...list, engineRunId: runId, uniwareSyncAt: await uniwareSyncAt(), rows: list.rows.map((r) => {
     const engine = map.get(r.uid) ?? null;
     const f = finals.get(r.uid);
+    // rollout step A: working / dispatch dates + mode worked out live (an edit or a new appointment shows at once);
+    // the mode the last engine run had = 'was X: why' under the mode when it changed
+    const e = edits.get(r.uid);
+    const dates = planDates({ deadline: r.deadline, lanes: r.lanes, escalated: escalations.has(r.uid),
+      workingEdit: editInForce(e?.working, r.deadline), dispatchEdit: editInForce(e?.dispatch, r.deadline) }, today);
+    const modeChange = modeChangeOf(engine?.plan ?? null, { mode: dates.mode, dispatchDate: dates.dispatchDate, deadline: r.deadline, warehouse: r.warehouse });
     // step 9: packages + stage from Uniware (read only)
-    return { ...r, engine, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null) };
+    return { ...r, engine, dates, modeChange, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null), escalation: escalations.get(r.uid) ?? null };
   }) };
 };
 

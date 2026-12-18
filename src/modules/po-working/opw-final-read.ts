@@ -50,3 +50,53 @@ export const currentFinals = async (uids?: number[]): Promise<Map<number, OpwFin
   }
   return map;
 };
+
+/** Board 2026-12-15: a PO's current escalation (opw_po_escalations, is_current = 1 and escalated = 1). */
+export interface OpwEscalationBrief { note: string; by: string | null; at: Date }
+
+/** Current escalations of these POs (all when no list); the table missing (migration not run) = none. */
+export const currentEscalations = async (uids?: number[]): Promise<Map<number, OpwEscalationBrief>> => {
+  const map = new Map<number, OpwEscalationBrief>();
+  if (uids && !uids.length) return map;
+  if (!(await opwTableExists(TABLES.OPW_PO_ESCALATIONS))) return map;
+  const base = `SELECT e.po_uid, e.note, e.created_at, COALESCE(u.name, u.email) who FROM ${TABLES.OPW_PO_ESCALATIONS} e
+    LEFT JOIN ${TABLES.USERS} u ON u.id = e.user_id WHERE e.is_current = 1 AND e.escalated = 1`;
+  const add = (rows: Raw[]) => {
+    for (const r of rows) map.set(num(r.po_uid), { note: txt(r.note), by: r.who === null || r.who === undefined ? null : txt(r.who), at: r.created_at as Date });
+  };
+  if (!uids) { add(await AppDataSource.query<Raw[]>(base)); return map; }
+  for (let i = 0; i < uids.length; i += OPW_OPEN.IN_CHUNK) {
+    const ids = uids.slice(i, i + OPW_OPEN.IN_CHUNK);
+    add(await AppDataSource.query<Raw[]>(`${base} AND e.po_uid IN (${placeholders(ids.length)})`, ids));
+  }
+  return map;
+};
+
+/** Rollout step A (2026-12-16): a planner's working / dispatch date in force (null date rows = reset, not returned). */
+export interface OpwDateEditRow { date: string; by: string | null; at: string; deadlineAtEdit: string | null }
+export const currentDateEdits = async (uids?: number[]): Promise<Map<number, { working?: OpwDateEditRow; dispatch?: OpwDateEditRow }>> => {
+  const map = new Map<number, { working?: OpwDateEditRow; dispatch?: OpwDateEditRow }>();
+  if (uids && !uids.length) return map;
+  if (!(await opwTableExists(TABLES.OPW_PO_DATE_EDITS))) return map;
+  const base = `SELECT e.po_uid, e.field, DATE_FORMAT(e.date, '%Y-%m-%d') d, DATE_FORMAT(e.deadline_at_edit, '%Y-%m-%d') dl, e.created_at, COALESCE(u.name, u.email) who
+    FROM ${TABLES.OPW_PO_DATE_EDITS} e LEFT JOIN ${TABLES.USERS} u ON u.id = e.user_id WHERE e.is_current = 1 AND e.date IS NOT NULL`;
+  const add = (rows: Raw[]) => {
+    for (const r of rows) {
+      const at = r.created_at instanceof Date ? r.created_at.toISOString() : txt(r.created_at);
+      const one: OpwDateEditRow = { date: txt(r.d), by: r.who === null || r.who === undefined ? null : txt(r.who), at, deadlineAtEdit: r.dl === null || r.dl === undefined ? null : txt(r.dl) };
+      const cur = map.get(num(r.po_uid)) ?? {};
+      if (txt(r.field) === 'working') cur.working = one; else if (txt(r.field) === 'dispatch') cur.dispatch = one;
+      map.set(num(r.po_uid), cur);
+    }
+  };
+  if (!uids) { add(await AppDataSource.query<Raw[]>(base)); return map; }
+  for (let i = 0; i < uids.length; i += OPW_OPEN.IN_CHUNK) {
+    const ids = uids.slice(i, i + OPW_OPEN.IN_CHUNK);
+    add(await AppDataSource.query<Raw[]>(`${base} AND e.po_uid IN (${placeholders(ids.length)})`, ids));
+  }
+  return map;
+};
+/** An edit counts only while the PO's deadline is the one it was made on (a new appointment = calculated again). */
+export const editInForce = (e: OpwDateEditRow | undefined, deadline: string | null) =>
+  (e && e.deadlineAtEdit === deadline ? { date: e.date, by: e.by, at: e.at } : null);
+

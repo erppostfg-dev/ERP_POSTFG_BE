@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
-  ERROR_CODES, errorMessage, FK_ONLY_CHANNEL_IDS, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_PINCODE_RE, OPW_PO_TYPES, OPW_STOCK,
+  BULK_SALE, ERROR_CODES, errorMessage, OTHERS_CHANNEL, OPW_DELIVERY_TYPES, OPW_LIMITS, OPW_LOG_ACTION, OPW_LOG_SOURCE, OPW_MASTER, OPW_PINCODE_RE, OPW_PO_TYPES, OPW_STOCK,
   OpwMaster, TABLES,
 } from '../../constants';
 import { OpwChangeLog } from '../../entities';
@@ -83,9 +83,9 @@ const fail = (problems: Problem[]) => { if (problems.length) throw appError(ERRO
 
 // ---- key lookups ---------------------------------------------------------------------------------------------------
 const channelById = (m: EntityManager, v: string) => one<{ id: number }>(m,
-  `SELECT id FROM ${TABLES.MASTER_CHANNELS} WHERE id = ? AND id NOT IN (${FK_ONLY_CHANNEL_IDS.join(',')})`, [Number(v) || 0]).then((r) => r?.id ?? null);
+  `SELECT id FROM ${TABLES.MASTER_CHANNELS} WHERE id = ? AND id <> ${OTHERS_CHANNEL.ID}`, [Number(v) || 0]).then((r) => r?.id ?? null);
 const channelByName = (m: EntityManager, v: string) => one<{ id: number }>(m,
-  `SELECT id FROM ${TABLES.MASTER_CHANNELS} WHERE LOWER(TRIM(display_name)) = LOWER(?) AND id NOT IN (${FK_ONLY_CHANNEL_IDS.join(',')}) ORDER BY is_active DESC, id LIMIT 1`, [v])
+  `SELECT id FROM ${TABLES.MASTER_CHANNELS} WHERE LOWER(TRIM(display_name)) = LOWER(?) AND id <> ${OTHERS_CHANNEL.ID} ORDER BY is_active DESC, id LIMIT 1`, [v])
   .then((r) => r?.id ?? null);
 // facility codes: upper and lower case are DIFFERENT facilities (MUM_WAREHOUSE2 main vs MUM_Warehouse2 child): exact match
 const facilityById = (m: EntityManager, v: string) => one<{ id: number }>(m, `SELECT id FROM ${TABLES.MASTER_FACILITIES} WHERE id = ?`, [Number(v) || 0]).then((r) => r?.id ?? null);
@@ -124,14 +124,19 @@ export const SPECS: Record<Exclude<OpwMaster, 'settings'>, Spec> = {
       // step 4 (2026-12-07): the rules team decides; empty = not set (the engine flags it)
       minFillPct: { col: 'min_fill_pct', label: 'Minimum fill %', kind: 'int', range: OPW_LIMITS.FILL_PCT },
       partialAllowed: { col: 'partial_allowed', label: 'Partial dispatch allowed', kind: 'yesNo' },
+      // board 2026-12-15 (user): Drop-in / Pickup + the days a PO with no appointment is projected at (inputs, never in code)
+      deliveryType: { col: 'delivery_type', label: 'Delivery (Drop-in / Pickup)', kind: 'oneOf', allowed: OPW_DELIVERY_TYPES },
+      assumeAppointmentDays: { col: 'assume_appointment_days', label: 'Days to assume (no appointment)', kind: 'int', range: OPW_LIMITS.ASSUME_DAYS },
     },
-    // every channel of ours (bulk-only channels left out), with its rule when it has one (id null = not set yet)
+    // every channel of ours with its rule when it has one (id null = not set yet); the bulk channels (Bulk Marketing / Institutional,
+    // switched off in the channel master) are listed too: their POs need a PO type + deadline rule (user 2026-12-17). 'Others' left out.
     list: (m) => m.query(
       `SELECT r.id, c.id channelId, c.display_name channel, c.channel_type masterChannelType, c.is_active channelActive,
               r.po_type poType, r.priority, r.closing_tat_days closingTatDays, r.channel_group channelGroup,
-              r.min_fill_pct minFillPct, r.partial_allowed partialAllowed, r.is_active isActive, r.updated_at updatedAt
+              r.min_fill_pct minFillPct, r.partial_allowed partialAllowed, r.delivery_type deliveryType,
+              r.assume_appointment_days assumeAppointmentDays, r.is_active isActive, r.updated_at updatedAt
          FROM ${TABLES.MASTER_CHANNELS} c LEFT JOIN ${TABLES.OPW_CHANNEL_RULES} r ON r.channel_id = c.id
-        WHERE c.id NOT IN (${FK_ONLY_CHANNEL_IDS.join(',')}) AND (c.is_active = 1 OR r.id IS NOT NULL)
+        WHERE c.id <> ${OTHERS_CHANNEL.ID} AND (c.is_active = 1 OR r.id IS NOT NULL OR c.id IN (${BULK_SALE.CHANNEL_IDS.join(',')}))
         ORDER BY c.display_name`),
     rowKey: (m, id) => one<{ k: string }>(m, `SELECT c.display_name k FROM ${TABLES.OPW_CHANNEL_RULES} r JOIN ${TABLES.MASTER_CHANNELS} c ON c.id = r.channel_id WHERE r.id = ?`, [id]).then((r) => r?.k ?? id),
   },
@@ -553,7 +558,7 @@ export const formOptions = async () => {
       LEFT JOIN ${TABLES.OPW_CITY_RATE_CITIES} c ON c.is_active = 1 AND LOWER(c.city) = LOWER(TRIM(d.city))
      WHERE d.is_active = 1`;
   const [channels, facilities, groups, rateCities, cover, cities] = await Promise.all([
-    m.query<Row[]>(`SELECT id, display_name name FROM ${TABLES.MASTER_CHANNELS} WHERE is_active = 1 AND id NOT IN (${FK_ONLY_CHANNEL_IDS.join(',')}) ORDER BY display_name`),
+    m.query<Row[]>(`SELECT id, display_name name FROM ${TABLES.MASTER_CHANNELS} WHERE (is_active = 1 OR id IN (${BULK_SALE.CHANNEL_IDS.join(',')})) AND id <> ${OTHERS_CHANNEL.ID} ORDER BY display_name`),
     m.query<Row[]>(`SELECT id, code FROM ${TABLES.MASTER_FACILITIES} WHERE is_active = 1 ORDER BY code`),
     m.query<Row[]>(`SELECT DISTINCT channel_group g FROM ${TABLES.OPW_CHANNEL_RULES} WHERE channel_group IS NOT NULL ORDER BY channel_group`),
     m.query<Row[]>(`SELECT name FROM ${TABLES.OPW_RATE_CITIES} WHERE is_active = 1 ORDER BY name`),
@@ -567,6 +572,8 @@ export const formOptions = async () => {
   const cv = cover[0] ?? {};
   return {
     poTypes: OPW_PO_TYPES,
+    /** Board 2026-12-15: channel rule Delivery (Drop-in / Pickup). */
+    deliveryTypes: OPW_DELIVERY_TYPES,
     rateCities: rateCities.map((r) => String(r.name)),
     channels: channels.map((c) => ({ id: Number(c.id), name: String(c.name) })),
     facilities: facilities.map((f) => ({ id: Number(f.id), code: String(f.code) })),

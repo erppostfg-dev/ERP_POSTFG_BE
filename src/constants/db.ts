@@ -102,6 +102,15 @@ export const TABLES = {
   NOTICE_READS: 'notice_reads',
   // Web Push (2026-12-16, constants/notices.ts NOTICES.PUSH): one row per browser that turned on pop-ups with POST FG closed.
   PUSH_SUBSCRIPTIONS: 'push_subscriptions',
+  // D2C Repunching (2026-12-17, constants/d2c-repunch.ts): copies of the warehouse's repunch data (night copy) + the
+  // console's own attempts / runs + the old Google Sheet history.
+  D2C_REPUNCH_ORDERS: 'd2c_repunch_orders',
+  D2C_REPUNCH_TRACKING: 'd2c_repunch_tracking',
+  D2C_REPUNCH_REFUNDS: 'd2c_repunch_refunds',
+  D2C_REPUNCH_COURIER_GROUPS: 'd2c_repunch_courier_groups',
+  D2C_REPUNCH_SHEET_LOG: 'd2c_repunch_sheet_log',
+  D2C_REPUNCH_RUNS: 'd2c_repunch_runs',
+  D2C_REPUNCH_LOG: 'd2c_repunch_log',
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts): Marketing / Institutional orders, their lines, saved
   // delivery locations and the PO number counter (MKT-2026-0001 / INST-2026-0001).
   BULK_ORDERS: 'bulk_orders',
@@ -199,6 +208,10 @@ export const TABLES = {
   OPW_ENGINE_RUNS: 'opw_engine_runs',
   OPW_ENGINE_POS: 'opw_engine_pos',
   OPW_FINAL_ACTIONS: 'opw_final_actions',
+  OPW_PO_ESCALATIONS: 'opw_po_escalations',
+  OPW_PO_DATE_EDITS: 'opw_po_date_edits',
+  OPW_MFG_REQUESTS: 'opw_mfg_requests',
+  OPW_PICKLISTS: 'opw_picklists',
 } as const;
 
 /** master_sku_components.stage: which split file a combo's parts come from (the report splits in two stages). */

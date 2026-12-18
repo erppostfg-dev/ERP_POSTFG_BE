@@ -1,3 +1,7 @@
+import { cancelMfgRequest, createMfgRequest, listMfgRequests } from '../modules/po-working/opw-mfg-requests';
+import { listTransfers } from '../modules/po-working/opw-transfers';
+import { createPicklist, picklistOverview, previewPicklist, savePicklistSettings } from '../modules/po-working/opw-picklist';
+import { planningSettings, replyMfgRequest, savePlanningSettings, sendPlanningNow } from '../modules/po-working/opw-planning';
 import { NextFunction, Request, Response, Router } from 'express';
 import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, PAGE } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
@@ -11,6 +15,8 @@ import { enginePo, engineStatus, listOpenPosWithEngine, requestEngineRun, runEng
 import { capacityGrid, capacityPos } from '../modules/po-working/opw-capacity';
 import { packagesOfPo } from '../modules/po-working/opw-packages';
 import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } from '../modules/po-working/opw-final-actions';
+import { saveDateEdit } from '../modules/po-working/opw-date-edits';
+import { escalatePo } from '../modules/po-working/opw-escalations';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
 import { appError } from '../utils/AppError';
@@ -41,6 +47,17 @@ import { appError } from '../utils/AppError';
  *   GET   /capacity/pos                   viewer: ?warehouse=&col=<day>|later|no_clarity|allocated&group= -> the POs behind a cell
  *   GET   /packages/pos/:uid              viewer -> { uid, syncAt, state } what the PO Uniware sync stored (sale order, packages, courier, AWB, invoice); step 9, read only
  *   masters virtual-stock / sku-remarks (step 5) use the /masters/:type routes; a virtual stock write runs the engine again
+ *   GET   /mfg-requests                   viewer: ?warehouse=&sku=&status=requested|cancelled -> { requests (+ planning answer), putawayDays }
+ *   POST  /mfg-requests                   editor: { warehouse, sku, qty, neededBy, poUids, note? } -> 201 { request }; then the planning email / bell
+ *   POST  /mfg-requests/:id/cancel        editor -> { request }
+ *   POST  /mfg-requests/:id/reply         editor (the planning team): { status: planned, plannedDate, plannedQty, note? } | { status: cannot, note? }
+ *   GET   /planning/settings              admin / developer -> { settings, defaults, placeholders, waiting }
+ *   PUT   /planning/settings              admin / developer: any of { emails, to, cc, subject, body, mode, times, planningRoles, replyRoles }
+ *   POST  /planning/send                  editor -> { sent, units } the requests not emailed yet, in one email now (409 OPW_PLANNING_EMAILS_OFF / _NO_TO)
+ *   GET   /picklists                      viewer -> { enabled, settings, destinations, runs } (item 9: picklists in Uniware)
+ *   POST  /picklists/preview              viewer: { poUids } -> per PO ready / needs a package / skipped + why (reads Uniware only)
+ *   POST  /picklists                      'Open PO Working: picklists in Uniware' + switch OPW_PICKLIST_ENABLED: { poUids } -> { run }
+ *   PUT   /picklists/settings             admin / developer: { destination?, maxPos? }
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
  * Step 10 (2026-12-07): rules = the special permission "Open PO Working: rules & masters" (po-working:rules; admin /
  * developer always): PUT /settings and every /masters/:type write except virtual-stock / sku-remarks (= editor).
@@ -71,6 +88,16 @@ const requireMasterEdit = (req: Request, res: Response, next: NextFunction) =>
 const viewer = [requireAuth, requirePage(PAGE.PO_WORKING, ACCESS_LEVEL.VIEWER)];
 const editor = [requireAuth, requireEditor];
 const rules = [requireAuth, requireRules];
+const requireUserAdmin = (req: Request, _res: Response, next: NextFunction) =>
+  next(isAdmin(req) ? undefined : appError(ERROR_CODES.NOT_A_USER_ADMIN, USER_ADMIN_ROLES.join(' / ')));
+const userAdmin = [requireAuth, requireUserAdmin];
+const requirePicklist = (req: Request, _res: Response, next: NextFunction) => {
+  if (!req.auth) return next(appError(ERROR_CODES.UNAUTHENTICATED));
+  hasCapability(req.auth.user.id, req.auth.roles, CAPABILITY.OPW_PICKLIST)
+    .then((ok) => next(ok ? undefined : appError(ERROR_CODES.OPW_PICKLIST_NOT_ALLOWED)))
+    .catch(next);
+};
+const picklist = [requireAuth, requirePicklist];
 const masterEdit = [requireAuth, requireMasterEdit];
 const actor = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email });
 const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: Request, res: Response, next: NextFunction) => {
@@ -94,10 +121,27 @@ router.get(OPW_ROUTES.ENGINE_PO, ...viewer, answer((req) => enginePo(req.params.
 router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
+router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(() => listTransfers()));
+router.get(OPW_ROUTES.MFG_REQUESTS, ...viewer, answer((req) => listMfgRequests(req.query as Record<string, unknown>)));
+router.post(OPW_ROUTES.MFG_REQUESTS, ...editor, answer((req) => createMfgRequest(req.body, actor(req)), 201));
+router.post(OPW_ROUTES.MFG_REQUEST_CANCEL, ...editor, answer((req) => cancelMfgRequest(String(req.params.id), actor(req))));
+// 2026-12-17: the planning team's answer + the planning email (settings live in Users & Roles > Settings > Open PO Working)
+router.post(OPW_ROUTES.MFG_REQUEST_REPLY, ...editor, answer((req) => replyMfgRequest(String(req.params.id), req.body, actor(req))));
+router.get(OPW_ROUTES.PLANNING_SETTINGS, ...userAdmin, answer(() => planningSettings()));
+router.put(OPW_ROUTES.PLANNING_SETTINGS, ...userAdmin, answer((req) => savePlanningSettings(req.body, actor(req))));
+router.post(OPW_ROUTES.PLANNING_SEND, ...editor, answer((req) => sendPlanningNow(actor(req))));
+router.get(OPW_ROUTES.PICKLISTS, ...viewer, answer(() => picklistOverview()));
+router.post(OPW_ROUTES.PICKLIST_PREVIEW, ...viewer, answer((req) => previewPicklist(req.body)));
+router.post(OPW_ROUTES.PICKLISTS, ...picklist, answer((req) => createPicklist(req.body, actor(req)), 201));
+router.put(OPW_ROUTES.PICKLIST_SETTINGS, ...userAdmin, answer((req) => savePicklistSettings(req.body, actor(req))));
 // step 7: final actions (a decision record only: never Uniware / PO tables)
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));
 router.get(OPW_ROUTES.FINAL_PO, ...viewer, answer((req) => finalActionLog(req.params.uid)));
+// board 2026-12-15: escalate a PO (= Priority) / take it back (editors of the page)
+router.post(OPW_ROUTES.ESCALATIONS, ...editor, answer((req) => escalatePo(req.body, actor(req))));
+// rollout step A: a planner's working / dispatch date (editor; a record only, the engine runs again)
+router.post(OPW_ROUTES.DATES, ...editor, answer((req) => saveDateEdit(req.body, actor(req))));
 router.get(OPW_ROUTES.FINAL_ACCURACY, ...viewer, answer((req) => finalAccuracy(req.query as Record<string, unknown>)));
 // step 8: table capacity (read only)
 router.get(OPW_ROUTES.CAPACITY, ...viewer, answer((req) => capacityGrid(req.query as Record<string, unknown>)));
