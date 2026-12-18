@@ -2339,7 +2339,9 @@ describe('bulk orders: our team lowers qty / removes lines before the sale order
   });
 
   it('lower one line + remove another: totals, units, timeline with the reason; requester told by the bell; then processed with what is left', async () => {
-    const o = (await create(inst, order({ type: 'institutional', lines: [{ pepCode: 'SKU_A', qty: 10, discountPct: 30 }, { pepCode: 'SKU_B', qty: 3, discountPct: 12.5 }, { pepCode: 'SKU_A', qty: 2, discountPct: 30 }] })).expect(201)).body.data as { id: string; poNumber: string };
+    // a third SKU (one SKU per line in an order)
+    await insert('master_skus', { pep_code: 'SKU_C', brand_name: 'mCaffeine', product_name: 'Coffee Hand Cream 50g', mrp: 100, ean_code: '8900000000035', is_active: 1, bulk_orderable: 1, created_at: new Date(), updated_at: new Date() });
+    const o = (await create(inst, order({ type: 'institutional', lines: [{ pepCode: 'SKU_A', qty: 10, discountPct: 30 }, { pepCode: 'SKU_B', qty: 3, discountPct: 12.5 }, { pepCode: 'SKU_C', qty: 2, discountPct: 30 }] })).expect(201)).body.data as { id: string; poNumber: string };
     await approve(o.id);
     const d = (await trim(opsExec, o.id, { lines: [{ lineNo: 1, qty: 4 }], removeLines: [2], reason: 'other_channel' }).expect(200)).body.data;
     expect(d.lines.map((l: { lineNo: number; qty: number; lineTotal: number }) => [l.lineNo, l.qty, l.lineTotal])).toEqual([[1, 4, 280], [3, 2, 140]]);

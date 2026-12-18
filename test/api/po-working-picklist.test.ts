@@ -5,6 +5,7 @@ import { classifySaleOrder, uniwareProblem } from '../../src/modules/po-working/
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, insert, resetDb, rows } from '../helpers/db';
 import { covers } from '../helpers/routes';
+import { BB } from '../helpers/fixtures';
 
 /*
  * Open PO Working rollout item 9 (2026-12-17): picklists in Uniware. Preview reads saleorder/get only; Create (switch
@@ -48,6 +49,8 @@ const po = (poNumber: string, code: string | null, facility = 'MUM_WAREHOUSE2') 
 
 beforeEach(async () => {
   await resetDb();
+  // master_purchase_orders.channel links to master_channels.display_name (fk_master_po_channel)
+  await insert('master_channels', { id: BB.id, slug: BB.slug, display_name: BB.name, db_aliases: [BB.name, BB.slug], has_processor: 1, is_active: 1, channel_type: 'B2B' });
   calls = []; failPicklist = false; readStatus = null;
   orders = {
     'erp_ready': { code: 'erp_ready', status: 'PROCESSING', saleOrderItems: [item('i1', 'FULFILLABLE', 'SP9')], shippingPackages: [{ code: 'SP9', status: 'CREATED' }] },
