@@ -8,7 +8,7 @@
     "dev": "ts-node-dev --respawn --transpile-only src/dev.ts",
     "dev:full": "ts-node-dev --respawn --transpile-only src/server.ts",
     "worker": "ts-node --transpile-only src/worker.ts",
-    "build": "tsc",
+    "build": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc",
     "start": "node dist/server.js",
     "typecheck": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc --noEmit && node --max-old-space-size=6144 node_modules/typescript/bin/tsc -p test/tsconfig.json",
     "test": "vitest run",
