@@ -1,4 +1,5 @@
 import { COMMON_LEN, MASTER_ADD, PREFG_SKU_CLASS, UNIWARE_SKU_SYNC } from '../../constants';
+import { brandOfCode } from '../masters/brand-code-rule';
 import { isExcludedSkuCode } from '../common/registry';
 import { partsText, uniwareBundleParts, type Part } from '../intransit/masters-import';
 import type { ItemMasterItem } from './item-master';
@@ -139,6 +140,8 @@ export interface SyncPlan {
   /** Codes whose master_skus row must point at its common_skus row (existing + added; resolved when written). */
   linkCodes: string[];
   combos: ComboChange[];
+  /** Every registry field change, NOT capped like report.registryChanged (the SKU history writes them all; 2026-12-15). */
+  registryChanges: FieldChange[];
   report: SyncReport;
 }
 
@@ -199,7 +202,7 @@ export const planSync = (input: PlanInput): SyncPlan => {
     notAddedDisabled: list(), combosChanged: list(), combosLeft: list(), bundlesNotInSplit1: list(), missingFromExport: list(),
     prefg: input.prefgCodes ? { missing: list(), review: list() } : null,
   };
-  const plan: SyncPlan = { registryInserts: [], registryUpdates: [], seenCodes: [], skuInserts: [], skuUpdates: [], linkCodes: [], combos: [], report };
+  const plan: SyncPlan = { registryInserts: [], registryUpdates: [], seenCodes: [], skuInserts: [], skuUpdates: [], linkCodes: [], combos: [], registryChanges: [], report };
   const registry = new Map(input.registry.map((r) => [lc(r.code), r]));
   const skus = new Map(input.skus.map((s) => [lc(s.code), s]));
   // who holds each EAN in the registry now (an EAN freed in this run stays held until the next run, rule d)
@@ -265,7 +268,9 @@ export const planSync = (input: PlanInput): SyncPlan => {
         const same = typeof a === 'number' || typeof b === 'number' ? sameNum(a as number | null, b as number | null) : a === b;
         if (!same) {
           (set as Record<string, unknown>)[k] = b;
-          add(report.registryChanged, { code: it.code, field: k, old: k === 'uniware_enabled' && a === -1 ? null : a, new: b });
+          const change = { code: it.code, field: k, old: k === 'uniware_enabled' && a === -1 ? null : a, new: b };
+          add(report.registryChanged, change);
+          plan.registryChanges.push(change);
         }
       }
       if (Object.keys(set).length) plan.registryUpdates.push({ id: reg.id, code: reg.code, set });
@@ -294,8 +299,10 @@ export const planSync = (input: PlanInput): SyncPlan => {
       // The mapped rate ("18", "2.5"), not Uniware's code: validate-po reads this column as a number. Unmapped = kept.
       if (typeof gst === 'number') put('gst_tax_type', 'gstTaxType', sku.gstTaxType, gstText(gst), sku.gstTaxType === gstText(gst));
       else blank('gst_tax_type', sku.gstTaxType, 'postfg');
-      if (typeof brand !== 'string') put('brand_name', 'brand', sku.brand, brand.brand, sku.brand === brand.brand);
-      else if (brand === 'blank') blank('brand_name', sku.brand, 'postfg');
+      // 2026-12-17 (owner): the tool's brand is the code rule (HYP Hyphen, DND DND, else mCaffeine), not Uniware's;
+      // Uniware's brand is kept in the shared list (uniware_brand) for reference
+      const toolBrand = brandOfCode(it.code);
+      put('brand_name', 'brand', sku.brand, toolBrand, sku.brand === toolBrand);
       const active = it.enabled;
       if ((sku.isActive ?? true) !== active) {
         set.is_active = active ? 1 : 0;
@@ -313,7 +320,7 @@ export const planSync = (input: PlanInput): SyncPlan => {
           product_name: isBlank(it.name) ? null : cut(it.name, COMMON_LEN.SKU_NAME),
           mrp,
           ean_code: isBlank(it.ean) ? null : cut(it.ean, 50),
-          brand_name: typeof brand === 'string' ? null : brand.brand,
+          brand_name: brandOfCode(it.code),
           hsn_code: isBlank(it.hsn) ? null : cut(it.hsn, 50),
           is_active: 1,
           product_type: it.type === UNIWARE_SKU_SYNC.BUNDLE ? UNIWARE_SKU_SYNC.COMBO_PRODUCT_TYPE : null,

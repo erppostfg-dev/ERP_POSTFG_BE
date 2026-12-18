@@ -101,6 +101,12 @@ export const ERRORS = {
   UNIWARE_CREATE_TOO_MANY: define(400, (max: number) => `Pick at most ${max} POs to create in Uniware at once`),
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts)
   BULK_ORDER_NOT_FOUND: define(404, (id: string) => `Bulk order ${id} not found`),
+  D2C_REPUNCH_ORDER_NOT_FOUND: define(404, (code: string) => `No repunch or shipment found for ${code}`),
+  D2C_REPUNCH_CREATE_OFF: define(409, () => 'Creating repunches from POST FG is switched off until the old Repunch Console and the sheet stop'),
+  D2C_REPUNCH_NO_LOGIN: define(503, () => 'The Uniware login for repunching is not set'),
+  D2C_REPUNCH_TICKET: define(400, (why: string) => why),
+  D2C_REPUNCH_RUN_NOT_FOUND: define(404, (id: string) => `No repunch run ${id}`),
+  D2C_REPUNCH_NOT_RAPID: define(403, () => 'Rapid repunch is limited to named people (special permission "D2C Repunching: Rapid repunch"). Use the D2C Repunch Engine, which takes a date per order.'),
   STATE_NOT_IN_LIST: define(400, (field: string, typed: string) => `${field}: "${typed}" is not a state: pick the state from the list (e.g. Uttar Pradesh, not Noida)`),
   PINCODE_NOT_FOUND: define(404, (pin: string) => `Pincode ${pin} is not in our pincode list: type the city and state yourself`),
   BULK_TYPE_NOT_ALLOWED: define(403, (type: string, needed: string) => `You cannot ${needed} ${type} bulk orders: ask an admin for that role`),
@@ -172,6 +178,7 @@ export const ERRORS = {
   NOTICE_NOT_FOUND: define(404, (id: string) => `Notice ${id} not found (taken back or older than its days)`),
   NOTICE_NOT_YOURS: define(403, () => 'Only the sender (or an admin / developer) can do this on a notice'),
   NOTICE_TAKE_BACK_LATE: define(409, (minutes: number) => `A notice can be taken back only in the first ${minutes} minutes`),
+  PUSH_OFF: define(409, () => 'Pop-ups with POST FG closed are not set up on this server yet (VAPID keys missing)'),
   NOTICE_REPLY_NOT_ALLOWED: define(400, () => 'You can reply only to a notice sent to you (not to one sent to everyone, by you or by POST_FG)'),
   // --- Line items download (2026-10-26) ---
   LINE_ITEMS_TOO_MANY: define(400, (max: number) => `Pick at most ${max} POs for one line items download`),
@@ -225,6 +232,9 @@ export const ERRORS = {
   MASTER_ADD_NOT_ALLOWED: define(403, (who: string) => `Only ${who} can change this master`),
   MASTER_HISTORY_BAD_REQUEST: define(400, (what: string) => `Masters history: ${what}`),
   MASTER_ROW_NOT_FOUND: define(404, (type: string, id: string) => `No ${type} row ${id}`),
+  /** 2026-12-17: common_skus has no category / subcategory / lifecycle_status yet (prod: erp-common-db/14_add_sku_fields.cjs). */
+  SKU_SHARED_FIELDS_NOT_READY: define(409, () => 'Continue / Discontinued is not switched on yet: the shared SKU list does not have it (ask the ERP team)'),
+  SKU_NOT_LINKED: define(409, (code: string) => `${code} is not linked to the shared SKU list yet: it is linked by the next Uniware sync`),
   MASTER_EDIT_CONFLICT: define(409, () => 'Someone else changed this row while you were editing: reload it and save again'),
   // Masters bulk upload (2026-11-27)
   MASTER_BULK_NOT_SUPPORTED: define(400, (type: string, ok: string) => `Bulk upload is not available for "${type}" yet (now: ${ok})`),
@@ -295,6 +305,22 @@ export const ERRORS = {
   PO_FILE_MISSING: define(404, (uploadId: string) => `PO upload ${uploadId} has no PO file in S3`),
   UPLOAD_NOT_IN_REVIEW: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}, not in review any more; reload it`),
   UPLOAD_NOT_REJECTED: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}, not rejected; only a rejected PO can be reopened`),
+  // --- Re-punch a sale order (2026-11-03) ---
+  REPUNCH_NOT_READY: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}: only a processed PO with a sale order can be re-punched`),
+  REPUNCH_PENDING: define(409, (uploadId: string, submissionId: string) => `PO upload ${uploadId} has a sale order cancel / re-punch waiting for approval (request ${submissionId})`),
+  REPUNCH_LIMIT: define(409, (code: string, max: number) => `${code} was already re-punched ${max} times: ask an admin to look at it`),
+  REPUNCH_NO_LINES: define(422, () => 'Every line would be removed: keep at least one line, or reject the PO instead'),
+  REPUNCH_RETURNED: define(409, (count: number) => `The re-punch no longer passes the checks (${count} issue(s)); nothing was changed and the request is closed with the reason: ask again`),
+  REPUNCH_NOTE_REQUIRED: define(400, () => 'Say what happened in the note (required for "Other")'),
+  // --- Cancel / re-punch a sale order from POST FG (2026-12-16) ---
+  SO_DISPATCHED: define(409, (code: string) => `${code} is already dispatched in Uniware: it can no longer be cancelled or re-punched`),
+  SO_CANCEL_WAITING: define(409, (code: string) => `${code} must first be cancelled in Uniware: the new sale order is locked until then (cancel it in Uniware, or tick "cancelled by hand")`),
+  SO_CLOSED: define(409, (code: string) => `${code} was cancelled from POST FG: this PO has no sale order to use any more`),
+  SO_CANCEL_STATUS_INVALID: define(400, (allowed: string) => `Pick the cancel status for PO Overview: one of ${allowed}`),
+  SO_CANCEL_NOT_FOUND: define(404, (id: string) => `Cancel record ${id} not found`),
+  SO_CANCEL_NOT_OPEN: define(409, (id: string, status: string) => `Cancel record ${id} is ${status}: nothing to confirm`),
+  SO_ACTION_OFF: define(409, (what: string) => `${what} is switched off (Users & Roles > Settings > Sale orders)`),
+  NOT_COPT_APPROVER: define(403, () => 'Only the COPT team (or an admin / developer) can approve or reject a sale order cancel / re-punch'),
   REVIEW_INCOMPLETE: define(422, (count: number) => `${count} issue(s) are still open: correct them, accept them (where allowed) or reject the PO`),
   // --- PO review approvals (2026-10-15) ---
   SUBMISSION_NOT_FOUND: define(404, (id: string) => `No PO review submission ${id}`),

@@ -24,7 +24,8 @@ import {
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { cached } from '../modules/cache/cache.service';
 import { bulkApprove, bulkReject } from '../modules/po-review/approvals-bulk.service';
-import { rejectSubmission } from '../modules/po-review/po-review-actions.service';
+import { rejectDecision } from '../modules/po-review/po-review-repunch.service';
+import { canDecideSoAction, soActionOfSubmission } from '../modules/so-actions/so-cancel.service';
 import { approveWithPrices } from '../modules/po-review/price-check.service';
 import { getApproval, listApprovals } from '../modules/po-review/po-review-approvals.service';
 import { reviewEvents, reviewVersion } from '../modules/po-review/po-review.live';
@@ -69,6 +70,21 @@ const requireApprover = (req: Request, _res: Response, next: NextFunction) => {
     return next(appError(ERROR_CODES.NOT_AN_APPROVER, APPROVER_ROLES.join(' / ')));
   }
   next();
+};
+
+/**
+ * One decision (2026-12-16): a sale order cancel / re-punch = the COPT team or an admin / developer; any other
+ * submission = an approver role, as before.
+ */
+const requireDecider = (req: Request, res: Response, next: NextFunction) => {
+  const { id } = req.params;
+  if (!SUBMISSION_ID_PATTERN.test(id)) return next(appError(ERROR_CODES.SUBMISSION_NOT_FOUND, id));
+  soActionOfSubmission(id)
+    .then((so) => {
+      if (!so) return requireApprover(req, res, next);
+      return next(canDecideSoAction(req.auth) ? undefined : appError(ERROR_CODES.NOT_COPT_APPROVER));
+    })
+    .catch(next);
 };
 
 const actor = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email });
@@ -134,7 +150,9 @@ router.get('/po-reviews', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.
     // review change (bumpReview) (2026-11-10, modules/cache)
     const { items, total, counts, filterOptions } = await cached(CACHE_NS.APPROVALS, `list:${JSON.stringify(query)}`, () => listApprovals(query));
     const canDecide = !!req.auth?.roles.some((r) => (APPROVER_ROLES as readonly string[]).includes(r));
-    res.json({ data: items, meta: { page, pageSize, total, counts, canDecide, filterOptions } });
+    // sale order cancel / re-punch: also the COPT team (2026-12-16)
+    const canDecideSo = canDecideSoAction(req.auth);
+    res.json({ data: items, meta: { page, pageSize, total, counts, canDecide, canDecideSo, filterOptions } });
   } catch (err) {
     next(err);
   }
@@ -188,7 +206,7 @@ router.get('/po-reviews/:id', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LE
   }
 });
 
-router.post('/po-reviews/:id/approve', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.EDITOR), requireApprover, async (req, res, next) => {
+router.post('/po-reviews/:id/approve', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.EDITOR), requireDecider, async (req, res, next) => {
   try {
     const id = idOf(req);
     const problems: Problem[] = [];
@@ -200,13 +218,13 @@ router.post('/po-reviews/:id/approve', requireAuth, requirePage(PAGE.APPROVALS, 
   }
 });
 
-router.post('/po-reviews/:id/reject', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.EDITOR), requireApprover, async (req, res, next) => {
+router.post('/po-reviews/:id/reject', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.EDITOR), requireDecider, async (req, res, next) => {
   try {
     const id = idOf(req);
     const problems: Problem[] = [];
     const remark = bodyReader(problems).remark((req.body as Record<string, unknown> | undefined)?.[PO_REVIEW_BODY.REMARK], PO_REVIEW_BODY.REMARK, true);
     if (problems.length || !remark) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
-    res.json({ data: await rejectSubmission(id, remark, actor(req)) });
+    res.json({ data: await rejectDecision(id, remark, actor(req)) });
   } catch (err) {
     next(err);
   }

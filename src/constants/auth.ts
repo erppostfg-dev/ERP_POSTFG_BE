@@ -64,6 +64,14 @@ export const PAGES: readonly PageEntry[] = [
   { slug: '/planning/intransit-stock', label: 'In-transit Stock', section: 'Demand Planning' },
   { slug: '/planning/drr-aging', label: 'DRR & Aging', section: 'Demand Planning' },
   { slug: '/planning/analytics', label: 'Analytics', section: 'Demand Planning' },
+  // D2C Repunching (2026-12-17, PM Aadya): Abhiraj's Repunch Console rebuilt inside POST_FG (constants/d2c-repunch.ts).
+  // Role d2c-logistics (+ admin / developer); Rapid Repunch also needs CAPABILITY.D2C_REPUNCH_RAPID.
+  { slug: '/d2c-repunch', label: 'D2C Repunching', section: 'D2C Repunching' },
+  { slug: '/d2c-repunch/analytics', label: 'Analytics', section: 'D2C Repunching' },
+  { slug: '/d2c-repunch/explorer', label: 'Explorer & Lookup', section: 'D2C Repunching' },
+  { slug: '/d2c-repunch/engine', label: 'D2C Repunch Engine', section: 'D2C Repunching' },
+  { slug: '/d2c-repunch/rapid', label: 'Rapid Repunch', section: 'D2C Repunching' },
+  { slug: '/d2c-repunch/runs', label: 'Run Monitor', section: 'D2C Repunching' },
   { slug: '/approvals', label: 'Approvals', section: 'General' },
   { slug: '/admin', label: 'Users & Roles', section: 'General' },
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts): its OWN frontend, not the POST_FG sidebar. Editor on a
@@ -115,6 +123,12 @@ export const CAPABILITY = {
    * shipping packages + a picklist in Uniware for ticked POs (behind OPW_PICKLIST_ENABLED too). Admin / developer always.
    */
   OPW_PICKLIST: 'po-working:picklist',
+  /**
+   * D2C Repunching (2026-12-17): the Rapid Repunch page (one shared list date for a whole paste, cooldown may be lowered or
+   * switched off). Only named people (PM: 2). Admin / developer always. Checked by the API on every Rapid run, not only
+   * by hiding the page.
+   */
+  D2C_REPUNCH_RAPID: 'd2c-repunch:rapid',
 } as const;
 // v2 piece 5b (2026-11-24): the role bulk-finance has BULK_PAYMENT_VERIFY on (migration BulkFinance): invoices, payment
 // links, verify payments, verify customer GSTINs.
@@ -144,6 +158,10 @@ export const CAPABILITIES: readonly { key: Capability; label: string; descriptio
     key: CAPABILITY.OPW_RULES,
     label: 'Open PO Working: rules & masters',
     description: 'Change the channel rules, warehouse capacity, lanes / TAT and settings the recommendations are worked out with. Final actions and virtual stock need only Editor on Open PO Working.',
+  },  {
+    key: CAPABILITY.D2C_REPUNCH_RAPID,
+    label: 'D2C Repunching: Rapid repunch',
+    description: 'Use Rapid Repunch: one list date for the whole paste, and the cooldown may be lowered or switched off. Everyone else uses the D2C Repunch Engine (a date per order, fixed cooldown).',
   },
   {
     key: CAPABILITY.OPW_PICKLIST,
@@ -176,6 +194,12 @@ export const PAGE = {
   ADMIN: '/admin',
   FEEDBACK: '/feedback',
   BULK_ORDERS: '/bulk-orders',
+  D2C_REPUNCH: '/d2c-repunch',
+  D2C_REPUNCH_ANALYTICS: '/d2c-repunch/analytics',
+  D2C_REPUNCH_EXPLORER: '/d2c-repunch/explorer',
+  D2C_REPUNCH_ENGINE: '/d2c-repunch/engine',
+  D2C_REPUNCH_RAPID: '/d2c-repunch/rapid',
+  D2C_REPUNCH_RUNS: '/d2c-repunch/runs',
 } as const;
 
 /** Grants the seed writes: both roles editor on every page (2026-12-02: each page its own row, nothing inherits). */

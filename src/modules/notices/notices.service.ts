@@ -9,6 +9,7 @@ import { AppState, Notice, NoticeRead, NoticeSeen, Role, User, UserRole } from '
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { sendMail } from '../mail/mailer.service';
+import { pushInBackground } from './push.service';
 
 /*
  * Notices (2026-11-10, constants/notices.ts): one-way notes in the top-bar bell, no history.
@@ -352,10 +353,25 @@ export const sendNotice = async (body: Record<string, unknown>, actor: Actor): P
   }
 
   const now = new Date();
-  await repo.insert({ ...row, text, link, important, emailWanted, emailedAt: null, createdAt: now, expiresAt: new Date(now.getTime() + keepDays * DAY_MS) });
+  const saved = { ...row, text, link, important, emailWanted, emailedAt: null, createdAt: now, expiresAt: new Date(now.getTime() + keepDays * DAY_MS) };
+  const ins = await repo.insert(saved);
   await sweep();
   clearNoticeCache();
   const out = await myNotices(actor);
+  // 2026-12-16 Web Push: the computer's pop-up even with POST FG closed (push.service; nothing when it is not set up)
+  try {
+    const id = String(ins.identifiers[0]?.id ?? '');
+    const mineSent = out.items.find((i) => i.id === id);
+    if (id && mineSent) {
+      const n = { ...saved, id } as Notice;
+      pushInBackground({
+        id, fromUserId: actor.id, fromName: mineSent.from.name, groupLabel: mineSent.to === null || mineSent.to === NOTICE_TO_EVERYONE ? mineSent.toLabel : null,
+        text, link, important, mentions: row.mentions ?? null, isFor: (p) => forMe(n, p),
+      });
+    }
+  } catch (err) {
+    log.warn(LOG_SOURCE.APP, `[web-push] notice not pushed (the notice itself is sent): ${err instanceof Error ? err.message : String(err)}`);
+  }
   return emailLimitReached ? { ...out, emailLimitReached } : out;
 };
 
@@ -462,11 +478,20 @@ export const startNoticeMailer = (): NodeJS.Timeout => {
 export const sendSystemNotices = async (userIds: number[], text: string, link: string | null): Promise<number> => {
   if (!userIds.length || !(await readSettings())) return 0;
   const now = new Date();
-  await AppDataSource.getRepository(Notice).insert(userIds.map((toUserId) => ({
-    fromUserId: NOTICES.SYSTEM_FROM, toUserId, text: text.slice(0, NOTICES.TEXT_MAX), link, replyToId: null, replyQuote: null,
+  const body = text.slice(0, NOTICES.TEXT_MAX);
+  const ins = await AppDataSource.getRepository(Notice).insert(userIds.map((toUserId) => ({
+    fromUserId: NOTICES.SYSTEM_FROM, toUserId, text: body, link, replyToId: null, replyQuote: null,
     createdAt: now, expiresAt: new Date(now.getTime() + NOTICES.KEEP_MS),
   })));
   clearNoticeCache();
+  try {
+    userIds.forEach((toUserId, i) => {
+      const id = String(ins.identifiers[i]?.id ?? '');
+      if (id) pushInBackground({ id, fromUserId: NOTICES.SYSTEM_FROM, fromName: NOTICES.SYSTEM_NAME, groupLabel: null, text: body, link, important: false, mentions: null, isFor: (p) => p.id === toUserId });
+    });
+  } catch (err) {
+    log.warn(LOG_SOURCE.APP, `[web-push] app notices not pushed (saved anyway): ${err instanceof Error ? err.message : String(err)}`);
+  }
   return userIds.length;
 };
 

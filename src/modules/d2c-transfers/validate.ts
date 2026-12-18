@@ -1,8 +1,8 @@
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
-  BRAND_NAMES, D2C_DEFAULT_PRIORITY, D2C_LIMITS, D2C_PRICE, D2C_PRIORITIES, D2C_SEPARATE_GROUP, D2C_SEPARATE_NO, D2C_SEPARATE_YES,
-  D2C_UNDISPATCHED_STAGES, D2C_UPLOAD_LABEL, NO_BRAND, round2, TABLES,
+  BRAND_NAMES, D2C_DEFAULT_PRIORITY, D2C_LIMITS, D2C_PRIORITIES, D2C_SEPARATE_GROUP, D2C_SEPARATE_NO, D2C_SEPARATE_YES,
+  D2C_UNDISPATCHED_STAGES, D2C_UPLOAD_CHANNEL, D2C_UPLOAD_LABEL, d2cSoMrpShare, NO_BRAND, round2, TABLES,
 } from '../../constants';
 import { addDays, parseDay, parseUploadDay } from './reference';
 import { D2cSettings } from './settings';
@@ -24,7 +24,8 @@ import { isTestFacility } from './test-mode';
  *     blocked until filled); SKU name differs (master name used); same SKU twice in a transfer (merged, qty summed);
  *     same lane + SKU in another transfer not dispatched yet.
  *   Defaults: priority P2, type Regular, expiry = PO date + settings.defaultExpiryDays.
- * Prices (user, 2026-11-03): GMV = MRP x qty; PO value = 15% of MRP x qty (MRP = master_skus.mrp, else intransit_mrp).
+ * Prices (user, 2026-11-03): GMV = MRP x qty; PO value = 15% of MRP x qty (MRP = master_skus.mrp, else intransit_mrp);
+ * an MRP below 1 counts in full: PO value = MRP x qty (2026-12-15).
  * Upload mode (validateRows(rows, m, { upload: true }), user 2026-12-10; the form and the Open Sale mail never set it):
  *   - one order = same To + From + Date + Priority + Remark (+ channel, route, type, expiry), Separate No / 0 / blank;
  *     a different value makes a different order (no error); each Separate Yes / 1 SKU is its own order (the same SKU
@@ -37,6 +38,8 @@ export interface RawRow {
   /** File row (header = 1) or form line number. */
   row: number;
   channel: string;
+  /** Upload: the Channel cell was blank (channel = D2C_UPLOAD_CHANNEL, or the warehouse channel that has To). */
+  channelBlank?: boolean;
   location: string;
   /** Form: details_channels.id picked from the options (wins over `location`). */
   locationId?: string;
@@ -68,7 +71,11 @@ export interface ValidateOptions { upload?: boolean }
 export interface Issue { field: string; message: string }
 export interface RowResult { row: number; errors: Issue[]; warnings: Issue[] }
 
-export interface FacilityM { id: number; code: string; name: string | null; isActive: boolean; allowTransfer: boolean; aliases: string[] }
+export interface FacilityM {
+  id: number; code: string; name: string | null; isActive: boolean; allowTransfer: boolean; aliases: string[];
+  /** Masters > Warehouses city (pickup_location): the inward PO needs both (2026-12-15); undefined = not loaded. */
+  city?: string | null;
+}
 export interface LocationM {
   id: string; channel: string; code: string | null; facilityId: number | null; prefix: string | null; isActive: boolean; channelCategory: string | null;
 }
@@ -149,7 +156,7 @@ const brandOf = (b: string | null): string | null => {
 };
 
 /** GMV and PO value of a line (user, 2026-11-03). */
-export const pricesOf = (mrp: number, qty: number) => ({ gmv: round2(mrp * qty), poValue: round2(mrp * D2C_PRICE.SO_MRP_SHARE * qty) });
+export const pricesOf = (mrp: number, qty: number) => ({ gmv: round2(mrp * qty), poValue: round2(mrp * d2cSoMrpShare(mrp) * qty) });
 
 /** The MRP a transfer uses: master_skus.mrp, else intransit_mrp; null when neither is above 0. */
 export const mrpOf = (mrp: number | null, intransitMrp: number | null): number | null => {
@@ -247,6 +254,38 @@ const resolveLocation = (
   return found[0];
 };
 
+/** The locations of `channel` the To text names: by location name, else by the receiving facility's code / alias. */
+const locationsNamed = (text: string, channel: string, m: D2cMasters): LocationM[] => {
+  const ofChannel = m.locations.filter((l) => lower(l.channel) === lower(channel));
+  const byName = ofChannel.filter((l) => lower(l.code) === lower(text));
+  if (byName.length) return byName;
+  const f = findFacility(m.facilities, text).facility;
+  return f ? ofChannel.filter((l) => l.facilityId === f.id) : [];
+};
+
+/**
+ * Upload with a blank Channel (2026-12-15 / 12-16): the row is D2C_UPLOAD_CHANNEL. When To is not one of its
+ * locations, the other transfer channel that has it is used (the warehouse channels KOL_WAREHOUSE, MUM_WAREHOUSE2,
+ * GGN_WAREHOUSE carry the warehouse-to-warehouse locations). Matches in 2+ channels are narrowed to an active route from
+ * the sender; still 2+ = null with a message naming them; none = null (the usual "not a transfer location" error).
+ */
+const uploadChannelFor = (r: RawRow, sender: FacilityM | null, m: D2cMasters): { channel: string | null; error: string | null } => {
+  const text = r.location.trim();
+  if (!text || locationsNamed(text, D2C_UPLOAD_CHANNEL, m).length) return { channel: null, error: null };
+  const routed = (l: LocationM) => l.isActive && !!sender && m.routes.some((x) => x.senderId === sender.id && x.locationId === l.id && x.isActive);
+  // a channel written twice in the settings counts once
+  const others = [...new Map(m.settings.channels.map((c) => [lower(c), c] as const)).values()].filter((c) => lower(c) !== lower(D2C_UPLOAD_CHANNEL));
+  let hits = others
+    .map((c) => ({ channel: c, locations: locationsNamed(text, c, m) })).filter((h) => h.locations.length);
+  if (hits.length > 1) {
+    const withRoute = hits.filter((h) => h.locations.some(routed));
+    if (withRoute.length) hits = withRoute;
+  }
+  if (hits.length === 1) return { channel: hits[0].channel, error: null };
+  if (hits.length > 1) return { channel: null, error: `To ${text} is a location of several channels (${hits.map((h) => h.channel).join(', ')}): use the location name` };
+  return { channel: null, error: null };
+};
+
 const daysApart = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
 
 const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions = {}): Resolved => {
@@ -286,6 +325,16 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
     else if (!res.sender.allowTransfer) err('sender', `Dispatch facility ${res.sender.code} is not allowed for internal transfers (Masters > Warehouses)`);
   }
 
+  // upload, Channel blank: To not a McaffeineB2C location -> the warehouse channel that has it (2026-12-15)
+  if (o.upload && r.channelBlank !== false && res.channel && lower(res.channel) === lower(D2C_UPLOAD_CHANNEL)) {
+    const other = uploadChannelFor(r, res.sender, m);
+    if (other.channel) res.channel = other.channel;
+    else if (other.error) {
+      err('location', other.error);
+      res.channel = null;
+    }
+  }
+
   // receiving location + route
   if (res.channel) {
     const l = resolveLocation(r, res.channel, res.sender, m, err, L('location', 'Location'));
@@ -315,6 +364,10 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
     if (pick.error) err(pick.field, pick.error);
     else if (res.route) {
       if (!res.route.vendorCode?.trim()) warn('location', `Route ${lane} has no vendor code: the inward PO is blocked until it is filled`);
+      // 2026-12-15: the inward PO needs both warehouses' cities (same city or not decides its reference number)
+      for (const [f, field] of [[res.sender, 'sender'], [res.receiving, 'location']] as const) {
+        if (f && f.city !== undefined && !f.city?.trim()) warn(field, `Warehouse ${f.code} has no city (Masters > Warehouses): the inward PO is blocked until it is filled`);
+      }
       if (!res.route.customerCode?.trim()) warn('location', `Route ${lane} has no customer code: the sale order is blocked until it is filled`);
       if (!res.route.uniwareChannelCode?.trim()) warn('location', `Route ${lane} has no Uniware channel code: the sale order is blocked until it is filled`);
     }
@@ -589,8 +642,8 @@ export const loadMasters = async (
   const codes = [...new Set(skuCodes.map((c) => c.trim()).filter(Boolean))];
   const pos = [...new Set(poNumbers.map((p) => p.trim()).filter(Boolean))];
   const [facilities, locations, routes, skus, open, used] = await Promise.all([
-    q.query<{ id: number; code: string; name: string | null; is_active: unknown; allow_internal_transfer: unknown; aliases: unknown }[]>(
-      `SELECT id, code, name, is_active, allow_internal_transfer, aliases FROM ${TABLES.MASTER_FACILITIES}`,
+    q.query<{ id: number; code: string; name: string | null; is_active: unknown; allow_internal_transfer: unknown; aliases: unknown; pickup_location: string | null }[]>(
+      `SELECT id, code, name, is_active, allow_internal_transfer, aliases, pickup_location FROM ${TABLES.MASTER_FACILITIES}`,
     ),
     q.query<{ id: string | number; channel_name: string; channel_location_code: string | null; transfer_facility_id: number | null; transfer_po_prefix: string | null; is_active: unknown; channel_category: string | null }[]>(
       `SELECT id, channel_name, channel_location_code, transfer_facility_id, transfer_po_prefix, is_active, channel_category
@@ -649,7 +702,7 @@ export const loadMasters = async (
   return {
     settings,
     today,
-    facilities: facilities.map((f) => ({ id: Number(f.id), code: f.code, name: f.name, isActive: bool(f.is_active), allowTransfer: bool(f.allow_internal_transfer), aliases: aliasesOf(f.aliases) })),
+    facilities: facilities.map((f) => ({ id: Number(f.id), code: f.code, name: f.name, isActive: bool(f.is_active), allowTransfer: bool(f.allow_internal_transfer), aliases: aliasesOf(f.aliases), city: f.pickup_location ?? null })),
     locations: locations.map((l) => ({
       id: String(l.id), channel: l.channel_name, code: l.channel_location_code, facilityId: l.transfer_facility_id === null ? null : Number(l.transfer_facility_id),
       prefix: l.transfer_po_prefix, isActive: bool(l.is_active), channelCategory: l.channel_category,

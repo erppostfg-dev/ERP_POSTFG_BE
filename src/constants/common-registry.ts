@@ -46,12 +46,23 @@ export const COMMON_OBJECTS: readonly string[] = [
 
 /** history_details_skus words (Pre-FG's import uses the same: source prefg_import, target prefg). */
 export const COMMON_SKU_ACTIVITY = {
-  SOURCE: { UNIWARE_SYNC: 'uniware_sync', UNIWARE_DETAILS: 'uniware_details' },
+  SOURCE: { UNIWARE_SYNC: 'uniware_sync', UNIWARE_DETAILS: 'uniware_details', POSTFG: 'postfg' },
   TARGET: { SHARED: 'shared', POSTFG: 'postfg' },
   ACTION: { ADDED: 'added', CHANGED: 'changed', ACTIVATED: 'activated', DEACTIVATED: 'deactivated' },
   VALUE_MAX: 1000,
   CHUNK: 500,
 } as const;
+
+/**
+ * Shared SKU fields (owner, 2026-12-17) on common_skus, added on prod by erp-common-db/14_add_sku_fields.cjs (dev / test:
+ * migration CommonSkuFields): category / subcategory owned by Pre-FG (read-only here); lifecycle_status set by either
+ * app, a label only (a discontinued SKU stays active: nothing is blocked; inactive still blocks).
+ */
+export const SKU_LIFECYCLE = { CONTINUE: 'continue', DISCONTINUED: 'discontinued' } as const;
+export type SkuLifecycle = (typeof SKU_LIFECYCLE)[keyof typeof SKU_LIFECYCLE];
+export const SKU_SHARED_FIELDS = ['category', 'subcategory', 'lifecycle_status'] as const;
+/** How long the "do the shared columns exist yet" answer is kept (prod gets them by script, after the deploy). */
+export const SKU_SHARED_FIELDS_CHECK_MS = 5 * 60_000;
 
 /** Codes never change (owner, 2026-12-09: users identify by them, case included): what to do instead. */
 export const COMMON_CODE_FIX = 'create the new code in Uniware and switch the old one off';

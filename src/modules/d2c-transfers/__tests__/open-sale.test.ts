@@ -112,17 +112,20 @@ describe('sheet', () => {
 });
 
 describe('one draft per From + To + Remark', () => {
-  it('two remarks on one lane are two drafts; all P0, reference tag P0 (2026-12-11)', () => {
+  it('two remarks on one lane are two drafts; Priority = the Remark, reference tag P0 (2026-12-18)', () => {
     const g = groupsOf([line(), line({ sku: 'MCAFF_B', remark: 'lowAgeSKU' }, 3), line({ remark: 'opensalesuperurgent ' }, 4)], facts);
     expect(g.map((x) => [x.group, x.priority, x.tag, x.lines.length])).toEqual([
-      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #opensalesuperurgent', 'P0', 'P0', 2],
-      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #lowagesku', 'P0', 'P0', 1],
+      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #opensalesuperurgent', 'OpenSaleSuperUrgent', 'P0', 2],
+      ['OpenSale 08Dec2026 MUM_WAREHOUSE2->Mumbai2 #lowagesku', 'lowAgeSKU', 'P0', 1],
     ]);
   });
 
-  it('a blank remark is its own draft, tag P0; a long remark stays under the group limit', () => {
+  it('a blank remark is its own draft, Priority and tag P0; a long remark stays under the group limit', () => {
     const g = groupsOf([line({ remark: '' }), line({ remark: 'x'.repeat(300) }, 3)], facts);
     expect(g[0].tag).toBe('P0');
+    expect(g[0].priority).toBe('P0');
+    expect(g[1].priority).toBe('x'.repeat(300));
+    expect(g[1].tag).toBe('P0');
     expect(g[0].group.endsWith(' #')).toBe(true);
     expect(g[1].group.length).toBeLessThanOrEqual(100);
     expect(groupKeyOfName(g[1].group)).toBe(g[1].key);
@@ -137,7 +140,7 @@ describe('one draft per From + To + Remark', () => {
   it('rows: Internal, McaffeineB2C, PO date = mail day in India, same remarks in a draft', () => {
     const rows = rowsOf(groupsOf([line(), line({ sku: 'MCAFF_B', note: 'open purchase 10' }, 3)], facts), facts);
     expect(rows.map((r) => [r.channel, r.type, r.poDate, r.priority, r.expiry])).toEqual([
-      ['McaffeineB2C', 'Internal', '2026-12-09', 'P0', ''], ['McaffeineB2C', 'Internal', '2026-12-09', 'P0', ''],
+      ['McaffeineB2C', 'Internal', '2026-12-09', 'OpenSaleSuperUrgent', ''], ['McaffeineB2C', 'Internal', '2026-12-09', 'OpenSaleSuperUrgent', ''],
     ]);
     expect(rows[0].remarks).toBe(rows[1].remarks);
     expect(rows[0].remarks).toContain('Open Sale mail up to 08 Dec 2026 (recv 09 Dec 12:56). 2 OpenSaleSuperUrgent lines.');

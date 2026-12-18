@@ -2,6 +2,8 @@ import { randomUUID } from 'crypto';
 import { pincodeInfo, stateOf } from '../pincodes/pincodes';
 import { EntityManager, In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
+import { soRecordsOf } from '../so-actions/so-state';
+import { SO_ACTION } from '../../constants/so-actions';
 import {
   ACCESS_LEVEL,
   AccessLevel,
@@ -236,7 +238,9 @@ export interface BulkSku { pepCode: string; name: string | null; mrp: number; ea
 /** v2 1f: a SKU's brand key (lower case, trimmed) or '' = no brand (empty / "0" in the master). */
 export const brandKey = (b: string | null | undefined): string => {
   const k = (b ?? '').trim();
-  return BULK_ORDERS.NO_BRAND.includes(k) ? '' : k.toLowerCase();
+  if (BULK_ORDERS.NO_BRAND.includes(k)) return '';
+  // 2026-12-17: the tool's brand is the code rule (DND); orders made as "Drip N Dip" are the same brand
+  return k.toLowerCase() === 'drip n dip' ? 'dnd' : k.toLowerCase();
 };
 /** Shown in Bulk Orders: active, with an MRP, and on the Bulk Orders list (master_skus.bulk_orderable, 2026-11-24). */
 const orderable = (s: MasterSku) => s.isActive !== false && Number(s.mrp) > 0 && s.bulkOrderable === true;
@@ -1370,7 +1374,9 @@ const pageOfOrders = async (types: BulkOrderType[], l: ListQuery, me: number | n
     editCounts(found.map((o) => String(o.id))),
     customersVerified(found.map((o) => o.institutionCustomerId)),
   ]);
-  return { items: found.map((o) => orderOut(o, names, edits.get(String(o.id)) ?? 0, verified)), meta: { total, page: l.page, pageSize: l.size } };
+  // 2026-12-16: orders with a sale order Uniware says CANCELLED (cancelled there, outside POST FG): the list's red badge
+  const cancelled = await uniwareCancelledOrders(found.filter((o) => o.status === BULK_ORDER_STATUS.PROCESSING).map((o) => String(o.id)));
+  return { items: found.map((o) => ({ ...orderOut(o, names, edits.get(String(o.id)) ?? 0, verified), uniwareCancelled: cancelled.has(String(o.id)) })), meta: { total, page: l.page, pageSize: l.size } };
 };
 
 /** Orders of the types the person may see (portal), newest first; filters type / status / search (PO number, ordered by, receiver, city). */
@@ -1401,6 +1407,38 @@ const hideFreeMoney = <T extends { type: string; totalMrp: number | null; totalV
   return out;
 };
 
+/** Orders (of these ids) with a live sale order that Uniware says CANCELLED (po_uniware_state: same code). One read. */
+const uniwareCancelledOrders = async (orderIds: string[]): Promise<Set<string>> => {
+  if (!orderIds.length) return new Set();
+  const marks = orderIds.map(() => '?').join(', ');
+  const rows = await AppDataSource.query<{ order_id: string | number }[]>(
+    `SELECT DISTINCT r.order_id FROM ${TABLES.BULK_ORDER_RECEIVERS} r JOIN ${TABLES.PO_UNIWARE_STATE} s ON s.po_uid = r.po_uid AND s.so_code = r.sale_order_code
+      WHERE s.so_status = 'CANCELLED' AND r.receiver_status <> ? AND r.order_id IN (${marks})
+     UNION SELECT DISTINCT o.id FROM ${TABLES.BULK_ORDERS} o JOIN ${TABLES.PO_UNIWARE_STATE} s ON s.po_uid = o.po_uid AND s.so_code = o.sale_order_code
+      WHERE s.so_status = 'CANCELLED' AND o.id IN (${marks})`,
+    [BULK_ORDER_STATUS.CANCELLED, ...orderIds, ...orderIds],
+  );
+  return new Set(rows.map((r) => String(r.order_id)));
+};
+
+/** Per receiver code: Uniware says CANCELLED (po_uniware_state), and the cancel / re-punch record of its upload. */
+const receiverSoStates = async (receivers: BulkOrderReceiver[], o: BulkOrder) => {
+  const pairs = receivers.map((r) => ({ poUid: r.poUid ?? o.poUid, code: r.saleOrderCode, uploadId: r.uploadId ?? o.uploadId }));
+  const withCode = pairs.filter((p) => p.poUid && p.code);
+  const cancelled = withCode.length
+    ? await AppDataSource.query<{ po_uid: string | number; so_code: string }[]>(
+        `SELECT po_uid, so_code FROM ${TABLES.PO_UNIWARE_STATE} WHERE so_status = 'CANCELLED' AND po_uid IN (${withCode.map(() => '?').join(', ')})`,
+        withCode.map((p) => p.poUid),
+      )
+    : [];
+  const records = await soRecordsOf([...new Set(pairs.map((p) => p.uploadId).filter((x): x is string => !!x).map(String))]);
+  return pairs.map((p) => ({
+    uploadId: p.uploadId ? String(p.uploadId) : null,
+    uniwareCancelled: !!p.code && cancelled.some((c) => String(c.po_uid) === String(p.poUid) && c.so_code === p.code),
+    soAction: p.uploadId ? records.get(String(p.uploadId)) ?? null : null,
+  }));
+};
+
 /** One order with lines + timeline (no access check: the callers check). */
 export const orderFull = async (o: BulkOrder) => {
   const id = String(o.id);
@@ -1411,6 +1449,7 @@ export const orderFull = async (o: BulkOrder) => {
     AppDataSource.getRepository(BulkOrderReceiver).find({ where: { orderId: id }, order: { receiverNo: 'ASC' } }),
   ]);
   const names = await userNames([o.createdBy, o.decidedBy ?? 0, o.paymentBy ?? 0, o.processedBy ?? 0, ...events.map((e) => e.byUserId), ...docs.map((d) => d.uploadedBy)]);
+  const so = await receiverSoStates(receivers, o);
   return {
     ...orderOut(o, names, events.filter((e) => e.action === BULK_EVENT.EDITED).length, await customersVerified([o.institutionCustomerId])),
     // v2 piece 3: when the requester may remind our team (null = not waiting to be placed)
@@ -1422,8 +1461,12 @@ export const orderFull = async (o: BulkOrder) => {
     })),
     events: events.map((e) => ({ action: e.action, by: { id: e.byUserId, name: names.get(e.byUserId) ?? null }, at: e.createdAt, note: e.note, changes: e.changes })),
     // v2 piece 2: every receiver (1 on most orders) with its units; its sale order + tracking once processed (piece 2b)
-    receivers: receivers.map((r) => ({
+    // 2026-12-16: a sale order Uniware says CANCELLED (the team picks Re-punch or Cancel in POST FG)
+    uniwareCancelled: so.some((x) => x.uniwareCancelled && x.soAction?.action !== SO_ACTION.CANCEL),
+    receivers: receivers.map((r, i) => ({
       receiverNo: r.receiverNo, receiverName: r.receiverName, receiverPhone: r.receiverPhone,
+      // cancel / re-punch (2026-12-16): its upload (the actions work on it), Uniware CANCELLED, the newest record
+      uploadId: so[i].uploadId, uniwareCancelled: so[i].uniwareCancelled, soAction: so[i].soAction,
       location: { id: r.locationId ? String(r.locationId) : null, label: r.locationLabel, address: { line: r.addressLine, city: r.city, state: r.state, pincode: r.pincode } },
       totalUnits: r.totalUnits, status: r.receiverStatus, saleOrderCode: r.saleOrderCode,
       // 2026-12-04: the warehouse its sale order ships from (each receiver its own); null until processed

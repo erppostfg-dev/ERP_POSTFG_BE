@@ -106,6 +106,17 @@ export class CommonSku {
   @Column({ name: 'postfg_has', type: 'boolean', default: false })
   postfgHas: boolean;
 
+  /** 2026-12-17: Pre-FG's category / subcategory (Pre-FG owns them; read-only in Post-FG). */
+  @Column({ name: 'category', type: 'varchar', length: 100, nullable: true })
+  category: string | null;
+
+  @Column({ name: 'subcategory', type: 'varchar', length: 100, nullable: true })
+  subcategory: string | null;
+
+  /** 2026-12-17: continue / discontinued, set by either app; a label only (nothing is blocked). */
+  @Column({ name: 'lifecycle_status', type: 'enum', enum: ['continue', 'discontinued'], default: 'continue' })
+  lifecycleStatus: 'continue' | 'discontinued';
+
   @Column({ name: 'created_by_app', type: 'enum', enum: [COMMON_APP.PREFG, COMMON_APP.POSTFG, COMMON_APP.UNIWARE, COMMON_APP.LINK] })
   createdByApp: CommonApp;
 

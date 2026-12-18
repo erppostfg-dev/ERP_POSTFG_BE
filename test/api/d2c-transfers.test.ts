@@ -63,7 +63,7 @@ const ref = (serial: number, tag = '') => `TEST_PFX|${refDateToken(today)}|${tag
 /** An uploaded transfer's reference (2026-12-10): <prefix>|<date>|<NN>|<first 2 letters / digits of Priority>. */
 const refT = (serial: number, tag = 'P1') => `TEST_PFX|${refDateToken(today)}|${String(serial).padStart(2, '0')}|${tag}`;
 /** The new upload format (2026-12-10): Date, To, From, SKU, Qty, Priority, Remark, Separate (channel McaffeineB2C, PO number generated). */
-const NEW_HEAD = 'Date,To,From,SKU,Qty,Priority,Remark,Separate';
+const NEW_HEAD = 'Date,To,From,SKU,Qty,Priority,Remark,Separate';  // Channel optional (2026-12-16): left out = McaffeineB2C
 const csvNew = (...lines: string[]) => Buffer.from(`${NEW_HEAD}\r\n${lines.join('\r\n')}\r\n`);
 const lineNew = (o: { sku?: string; qty?: number; priority?: string; remark?: string; separate?: string } = {}) =>
   `${today.split('-').reverse().join('-')},TestLoc,TEST_SEND,${o.sku ?? 'MCAFF_TEST_001'},${o.qty ?? 10},${o.priority ?? 'P1'},${o.remark ?? ''},${o.separate ?? ''}`;
@@ -78,7 +78,7 @@ describe('upload', () => {
     const res = await api().get(`${P}/template`).set('Cookie', admin.cookie).expect(200);
     expect(res.headers['content-type']).toContain('text/csv');
     const lines = res.text.split('\r\n');
-    expect(lines[0]).toBe('Date,To,From,SKU,Qty,Priority,Remark,Separate');
+    expect(lines[0]).toBe('Date,To,From,SKU,Qty,Priority,Remark,Separate,Channel');
     expect(lines).toHaveLength(8);
     expect(lines[1].startsWith(`${today.split('-').reverse().join('-')},Mumbai2,MUM_WAREHOUSE2,SAMPLE_SKU_1,`)).toBe(true);
   });
@@ -248,7 +248,7 @@ describe('form + reads', () => {
     expect(d.expiryDate > today).toBe(true);
     expect(d.lines).toHaveLength(1);
     // TEST_SEND / TEST_RECV are not test facilities and the gate is closed: Uniware writes off, Create SO still offered
-    expect(d.can).toEqual({ edit: true, cancel: true, changeExpiry: true, createSo: true, closeShort: false, uniwareWrite: false });
+    expect(d.can).toEqual({ edit: true, cancel: true, changeExpiry: true, createSo: true, closeShort: false, uniwareWrite: false, repunchSo: false });
     expect(d.route).toMatchObject({ customerCode: 'CUST_T', vendorCode: 'VEND_T' });
     expect(d.timeline.map((t: { action: string; tag: string }) => [t.action, t.tag])).toEqual([['created', 'TOOL']]);
     const bad = await api().post(P).set('Cookie', admin.cookie).send({ senderId, channel: 'McaffeineB2C', locationId: String(locationId), lines: [{ skuCode: 'COMBO_TEST', qty: 1 }] });

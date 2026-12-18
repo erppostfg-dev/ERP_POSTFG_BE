@@ -31,6 +31,10 @@ export interface ApprovalListItem {
   fixedIssues: { type: string; fixed: number; accepted: number }[];
   /** Price check lines that change our master on approval (channel SKU rate / MRP). */
   masterUpdates: number;
+  /** Re-punch requests (2026-11-03): old -> new sale order code and why; null for the others. */
+  repunch: { fromCode: string; toCode: string; reason: string; note: string | null; codeOnly: boolean; removedLines: number } | null;
+  /** Cancel of the sale order from POST FG (2026-12-16): the code, the PO Overview cancel status, note, Uniware's last status. */
+  cancel: { fromCode: string; status: string; note: string | null; uniwareStatus: string | null } | null;
   /** Submitted after the PO was reopened from Rejected (2026-11-03): the tag + the rejection it undid. */
   reopened: { rejectedReason: string | null; rejectedFrom: string | null } | null;
   /** Issues the reviewer resolved (fixed or accepted). */
@@ -89,10 +93,21 @@ const fixesOf = (v: Row['fixes']): ReviewFixes | null => (typeof v === 'string' 
 const masterUpdatesOf = (f: ReviewFixes | null): number => (f?.choices ?? []).filter((c) => c.updateMaster).length;
 
 /** The approval's kind (APPROVAL_KIND); later kinds (appointment change, qty update ...) are added here. */
-export const kindOf = (f: ReviewFixes | null): ApprovalKind => (masterUpdatesOf(f) > 0 ? APPROVAL_KIND.MASTER_UPDATE : APPROVAL_KIND.REVIEW);
+export const kindOf = (f: ReviewFixes | null): ApprovalKind =>
+  f?.cancel ? APPROVAL_KIND.CANCEL : f?.repunch ? APPROVAL_KIND.REPUNCH : masterUpdatesOf(f) > 0 ? APPROVAL_KIND.MASTER_UPDATE : APPROVAL_KIND.REVIEW;
 
 /** SQL for the same kind test on po_review_submissions.fixes (s.fixes), so the filter covers every page. */
 const MASTER_UPDATE_SQL = `JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.choices[*].updateMaster'), JSON_ARRAY()), 'true')`;
+/** A re-punch request (2026-11-03): fixes.repunch is there. */
+const REPUNCH_SQL = `JSON_EXTRACT(s.fixes, '$.repunch') IS NOT NULL`;
+/** A sale order cancel request (2026-12-16): fixes.cancel is there. */
+const CANCEL_SQL = `JSON_EXTRACT(s.fixes, '$.cancel') IS NOT NULL`;
+const KIND_SQL: Record<ApprovalKind, string> = {
+  [APPROVAL_KIND.REPUNCH]: REPUNCH_SQL,
+  [APPROVAL_KIND.CANCEL]: CANCEL_SQL,
+  [APPROVAL_KIND.MASTER_UPDATE]: `NOT ${REPUNCH_SQL} AND NOT ${CANCEL_SQL} AND ${MASTER_UPDATE_SQL}`,
+  [APPROVAL_KIND.REVIEW]: `NOT ${REPUNCH_SQL} AND NOT ${CANCEL_SQL} AND NOT ${MASTER_UPDATE_SQL}`,
+};
 
 const fixedIssuesOf = (f: ReviewFixes | null): ApprovalListItem['fixedIssues'] => {
   const by = new Map<string, { type: string; fixed: number; accepted: number }>();
@@ -123,9 +138,13 @@ const toItem = (r: Row): ApprovalListItem => {
     kind: kindOf(fixes),
     fixedIssues: fixedIssuesOf(fixes),
     masterUpdates: masterUpdatesOf(fixes),
+    cancel: fixes?.cancel ? { fromCode: fixes.cancel.fromCode, status: fixes.cancel.status, note: fixes.cancel.note, uniwareStatus: fixes.cancel.uniwareStatus } : null,
+    repunch: fixes?.repunch
+      ? { fromCode: fixes.repunch.fromCode, toCode: fixes.repunch.toCode, reason: fixes.repunch.reasonLabel, note: fixes.repunch.note, codeOnly: fixes.repunch.codeOnly, removedLines: fixes.repunch.removedLines.length }
+      : null,
     reopened: r.reopen_id === null || r.reopen_id === undefined ? null : { rejectedReason: r.reopen_reason, rejectedFrom: r.reopen_from },
     issueCount: fixes?.issues.length ?? 0,
-    changeCount: (fixes?.location ? 1 : 0) + (fixes?.lines.reduce((n, l) => n + l.changes.length, 0) ?? 0),
+    changeCount: (fixes?.location ? 1 : 0) + (fixes?.lines.reduce((n, l) => n + l.changes.length, 0) ?? 0) + (fixes?.repunch?.removedLines.length ?? 0),
     decidedBy: r.dec_email || r.dec_name ? { name: r.dec_name, email: r.dec_email } : null,
     decidedAt: r.decided_at ? new Date(r.decided_at).toISOString() : null,
     decisionRemark: r.decision_remark,
@@ -149,7 +168,7 @@ export const listApprovals = async (query: ApprovalListQuery) => {
     params.push(...list);
   };
   anyOf(query.channels, 's.channel');
-  if (query.kind) where.push(query.kind === APPROVAL_KIND.MASTER_UPDATE ? MASTER_UPDATE_SQL : `NOT ${MASTER_UPDATE_SQL}`);
+  if (query.kind) where.push(`(${KIND_SQL[query.kind]})`);
   if (query.issues?.length) {
     where.push(`(${query.issues.map(() => `JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.issues[*].type'), JSON_ARRAY()), JSON_QUOTE(?))`).join(' OR ')})`);
     params.push(...query.issues);

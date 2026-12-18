@@ -120,7 +120,7 @@ const lockUpload = async (m: EntityManager, uploadId: string, status?: UploadSta
   inStatus(await m.getRepository(PoUpload).findOne({ where: { id: uploadId }, lock: { mode: 'pessimistic_write' } }), uploadId, status);
 
 /** processed.json with the reviewer's line corrections (a copy; the original stays as it is). */
-const corrected = (po: ProcessedPo, lines: LineCorrection[]): ProcessedPo => {
+export const corrected = (po: ProcessedPo, lines: LineCorrection[]): ProcessedPo => {
   const out = structuredClone(po);
   for (const c of lines) {
     const line = out.line_items.find((l) => String(l.line_no) === c.lineNo);
