@@ -4,8 +4,8 @@
  * Founder's Office (an .xlsx; its "Transfer detail" sheet lists SKU, mother warehouse, city, qty) becomes one DRAFT
  * transfer per warehouse -> city. User decisions (2026-12-09): drafts only (Ops presses Create SO); the newest mail
  * replaces earlier mail drafts still untouched; "MWH to close first" lines kept with their note in Remarks; only the
- * report's sender is trusted; type Internal, channel McaffeineB2C (Hyphen warehouses too); every draft P0 (user,
- * 2026-12-10; was P0 only for OpenSaleSuperUrgent, else P1); bad lines skipped and listed, a failed pair keeps its earlier draft; an earlier draft
+ * report's sender is trusted; type Internal, channel McaffeineB2C (Hyphen warehouses too); reference ends |P0 and the
+ * Priority is the mail's Remark (user 2026-12-18; was P0 for all since 2026-12-10); bad lines skipped and listed, a failed pair keeps its earlier draft; an earlier draft
  * kept (edited / Create SO tried) gets an overlap note on the new one; an older report is ignored.
  * Drafts are written ONLY on the prod database with D2C_OPEN_SALE_MAIL_LIVE=true (open-sale/mode.ts); anywhere else a
  * run is a dry run that writes nothing but its own record.
@@ -38,7 +38,10 @@ export const OPEN_SALE_MAIL = {
   /** A route with 2+ Uniware channels: the one to use, by `${SENDER}>${Location}` (none today: such a pair is skipped). */
   UNIWARE_CHANNEL_BY_LANE: {} as Readonly<Record<string, string>>,
   TYPE: 'Internal',
-  /** Every Open Sale draft's priority (user, 2026-12-10: all P0, whatever the Remark). */
+  /**
+   * The reference tag of every Open Sale draft: `<prefix>|<date>|<NN>|P0` (user, 2026-12-10). Since 2026-12-18 the
+   * draft's Priority is the mail's Remark (OpenSale, LowAgeSku, ...); this is also the Priority of a blank Remark.
+   */
   PRIORITY: 'P0',
   /** Group of a draft: `OpenSale <ddMonyyyy> <SENDER>-><Location>`; also how earlier mail drafts are found. */
   GROUP_PREFIX: 'OpenSale ',
