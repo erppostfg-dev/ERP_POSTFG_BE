@@ -301,7 +301,8 @@ export const planSync = (input: PlanInput): SyncPlan => {
       else blank('gst_tax_type', sku.gstTaxType, 'postfg');
       // 2026-12-17 (owner): the tool's brand is the code rule (HYP Hyphen, DND DND, else mCaffeine), not Uniware's;
       // Uniware's brand is kept in the shared list (uniware_brand) for reference
-      const toolBrand = brandOfCode(it.code);
+      // 2026-12-21: a SKU Uniware calls Fien stays Fien (Uniware's brand now, else what the registry keeps)
+      const toolBrand = brandOfCode(it.code, typeof brand !== 'string' ? brand.brand : reg?.brand ?? null);
       put('brand_name', 'brand', sku.brand, toolBrand, sku.brand === toolBrand);
       const active = it.enabled;
       if ((sku.isActive ?? true) !== active) {
@@ -320,7 +321,7 @@ export const planSync = (input: PlanInput): SyncPlan => {
           product_name: isBlank(it.name) ? null : cut(it.name, COMMON_LEN.SKU_NAME),
           mrp,
           ean_code: isBlank(it.ean) ? null : cut(it.ean, 50),
-          brand_name: brandOfCode(it.code),
+          brand_name: brandOfCode(it.code, typeof brand !== 'string' ? brand.brand : reg?.brand ?? null),
           hsn_code: isBlank(it.hsn) ? null : cut(it.hsn, 50),
           is_active: 1,
           product_type: it.type === UNIWARE_SKU_SYNC.BUNDLE ? UNIWARE_SKU_SYNC.COMBO_PRODUCT_TYPE : null,
