@@ -143,7 +143,7 @@ describe('planSync', () => {
     const brandOf = (code: string) => p.skuUpdates.find((u) => u.code === code)?.set.brand_name;
     expect(brandOf('HYPX1')).toBe('Hyphen');
     expect(brandOf('DNDX1')).toBe('DND');
-    expect(brandOf('MCaf349')).toBe('mCaffeine');
+    expect(brandOf('MCaf349')).toBeUndefined(); // Uniware says Fien: stays Fien (2026-12-21), no change
     expect(p.skuInserts.find((i) => i.code === 'NEW1')?.row.brand_name).toBe('mCaffeine');
   });
 

@@ -45,7 +45,7 @@ describe('brand vs code (2026-12-17)', () => {
     expect(brandMismatch('MCFMUBX0428F0250', 'Hyphen')).toBe('mCaffeine');
     expect(brandMismatch('HYPMUBX038F030', 'mCaffeine')).toBe('Hyphen');
     expect(brandMismatch('DNDKTBX001', 'Drip N Dip')).toBeNull();
-    expect(brandMismatch('MCaf349', 'Fien')).toBe('mCaffeine');
+    expect(brandMismatch('MCaf349', 'Fien')).toBeNull(); // Fien stays Fien (2026-12-21)
     expect(brandMismatch('MCaf349', '0')).toBeNull();
     expect(await listed()).toMatchObject({ brandCodeSays: null }); // MCAFF_TEST_001, mCaffeine
     // Uniware says Hyphen (the shared uniware_brand); the tool keeps the code's brand
