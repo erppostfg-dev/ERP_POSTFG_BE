@@ -55,6 +55,8 @@ const poDateTime = (d: string): string | null => (/^\d{4}-\d{2}-\d{2}$/.test(d) 
 export interface BuildOptions {
   /** One item per unit (quantity 1, codes <sku>, <sku>-2, ...): every bulk order. Address orders always are. */
   perUnit?: boolean;
+  /** Dev test mode only: force one way for every order ('quantity' = one row per SKU + qty). */
+  shape?: 'quantity' | 'perUnit';
 }
 
 export const buildCreateRequest = (csvText: string, address: OrderAddress | null, opts: BuildOptions = {}): { request?: CreateRequest; missing: string[] } => {
@@ -111,7 +113,7 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     // BOTH per unit, also with quantity (user 2026-12-03, erp_ins_20261203074: price x qty showed as the unit price).
     // bulk + address orders: one item per unit (Uniware ignored quantity there, 2026-12-14 / 2026-12-18); channel POs:
     // one item per line + quantity
-    const perUnit = !!shipTo || !!opts.perUnit;
+    const perUnit = opts.shape ? opts.shape === 'perUnit' : !!shipTo || !!opts.perUnit;
     for (let u = 0; u < (perUnit ? qty : 1); u++) {
       const nth = (codeUses.get(itemCode) ?? 0) + 1;
       codeUses.set(itemCode, nth);
@@ -132,7 +134,7 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     value += round2(price * qty);
     units += qty;
   });
-  if ((shipTo || opts.perUnit) && units > UNIWARE_CREATE.ADDRESS_MAX_UNITS) missing.push(`${units} units: more than ${UNIWARE_CREATE.ADDRESS_MAX_UNITS} for one bulk order (punch it by CSV)`);
+  if ((opts.shape ? opts.shape === 'perUnit' : shipTo || opts.perUnit) && units > UNIWARE_CREATE.ADDRESS_MAX_UNITS) missing.push(`${units} units: more than ${UNIWARE_CREATE.ADDRESS_MAX_UNITS} for one bulk order (punch it by CSV)`);
   if (missing.length) return { missing };
 
   const when = poDateTime(first['PO Date']);

@@ -15,6 +15,8 @@
  * code behaviour, items per order, address / phone with a customer code, the two verification flags below.
  */
 export const UNIWARE_CREATE = {
+  /** Dev test mode (test-mode.ts): where the result notice opens (Processed tab). */
+  TEST_LINK: '/operations/po-review?tab=processed',
   CREATE_SO: '/services/rest/v1/oms/saleOrder/create',
   /** Most POs in one click. */
   MAX_IDS: 50,

@@ -20,7 +20,9 @@ import { runPoSyncPass } from '../po-uniware-sync/sync.service';
 import { isThrottled, poUniwareClient, refusalMessages, UniwarePoster } from '../po-uniware-sync/uniware-client';
 import { unverifiedIds } from '../po-verify/po-verify.service';
 import { isMotherWarehouse } from '../bulk-orders/bulk-process.service';
-import { buildCreateRequest, type CreateKind } from './payload';
+import { buildCreateRequest, type BuildOptions, type CreateKind } from './payload';
+import { sentUnits, testCodeOf, testReport, toTestPayload, uniwareUnits } from './test-mode';
+import { sendSystemNotices } from '../notices/notices.service';
 import { soLockOf, soRecordsOf } from '../so-actions/so-state';
 import { forgetCache } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
@@ -85,10 +87,10 @@ const checkIds = async (ids: string[]): Promise<Checked[]> => {
     const reason = !upload ? 'no such upload'
       : upload.status !== UPLOAD_STATUS.COMPLETED || !upload.uniwareCsvUrl ? 'not processed: no sale order yet'
         : !po?.orderNo1 || !po.facility || po.transferCode ? 'its saved PO has no sale order code or facility'
-          : unverified.has(id) ? 'not verified yet'
-            : upload.uniwareUploadedAt ? 'already marked uploaded into Uniware'
+          : !env.uniwareTest.on && unverified.has(id) ? 'not verified yet'
+            : !env.uniwareTest.on && upload.uniwareUploadedAt ? 'already marked uploaded into Uniware'
               : open.some((o) => String(o.uploadId) === id) ? 'already being created'
-                : soLock ? soLock.message
+                : !env.uniwareTest.on && soLock ? soLock.message
                   : null;
     return { id, upload, po, reason };
   });
@@ -104,9 +106,11 @@ const checkIds = async (ids: string[]): Promise<Checked[]> => {
  */
 const requestFor = async (upload: Pick<PoUpload, 'id' | 'source' | 'uniwareCsvUrl'>, po: Pick<MasterPurchaseOrder, 'facility'>, fallbackPhone: string) => {
   const csv = await readText(upload.uniwareCsvUrl!);
-  if (upload.source !== UPLOAD_SOURCE.BULK) return buildCreateRequest(csv, null);
+  // dev test mode only: one way for every order (UNIWARE_TEST_SHAPE); prod: the rules below
+  const test: BuildOptions = env.uniwareTest.on && env.uniwareTest.shape ? { shape: env.uniwareTest.shape } : {};
+  if (upload.source !== UPLOAD_SOURCE.BULK) return buildCreateRequest(csv, null, test);
   // 2026-12-18: a bulk order from a MOTHER warehouse (customer code) also goes one item per unit (Uniware made 1 of 400)
-  if (po.facility && await isMotherWarehouse(po.facility)) return buildCreateRequest(csv, null, { perUnit: true });
+  if (po.facility && await isMotherWarehouse(po.facility)) return buildCreateRequest(csv, null, { perUnit: true, ...test });
   // the receiver(s) carrying this sale order, and its order
   const mine = await AppDataSource.getRepository(BulkOrderReceiver).find({ where: { uploadId: String(upload.id) } });
   const o = mine.length
@@ -125,7 +129,7 @@ const requestFor = async (upload: Pick<PoUpload, 'id' | 'source' | 'uniwareCsvUr
   return buildCreateRequest(csv, {
     name: to.receiverName, line1: to.addressLine, city: to.city || known?.city || '', state, pincode: to.pincode, gstin: o.gstin,
     phone: to.receiverPhone || fallbackPhone || null,
-  });
+  }, test);
 };
 
 /** Queues the ticked POs that can be created; the others come back with the reason. */
@@ -274,8 +278,54 @@ export const resetChannelSkuRefused = (): void => { channelSkuRefused = false; }
 
 const errorText = (err: unknown): string => (refusalMessages(err) ?? [err instanceof Error ? err.message : String(err)]).join(' | ').slice(0, 2000);
 
+const SHAPE_LABEL = { quantity: 'SKU + qty', perUnit: 'one row per unit', '': 'as prod' } as const;
+
+/**
+ * DEV TEST MODE (test-mode.ts): the same request as prod, moved to the test facility / channel as TEST-<code>-<row>;
+ * then read back and compared unit by unit. Nothing of the PO is marked or changed; the result goes to the bell of who
+ * asked + the log + this queue row (created = all units there, failed = short / refused, with the reason).
+ */
+const testCreateOne = async (row: UniwareCreate, api: UniwarePoster) => {
+  const upload = await AppDataSource.getRepository(PoUpload).findOne({ select: ['id', 'uniwareCsvUrl', 'source'], where: { id: row.uploadId } });
+  const po = await AppDataSource.getRepository(MasterPurchaseOrder).findOne({ select: ['uid', 'orderNo1', 'facility', 'channel'], where: { uid: row.poUid } });
+  if (!upload?.uniwareCsvUrl || !po) return finishTest(row, false, 'TEST: the PO or its sale order CSV is gone');
+  const built = await requestFor(upload, po, env.uniwareCreate.orderPhone);
+  if (!built.request) return finishTest(row, false, `TEST: not sent, missing: ${built.missing.join('; ')}`);
+  const { request } = built;
+  const code = testCodeOf(row.saleOrderCode, row.id);
+  const facility = env.uniwareTest.facility;
+  let payload = toTestPayload(request.payload, code);
+  const sizes = { items: request.items, orderValue: request.value.toFixed(2) };
+  try {
+    try {
+      await api.post(UNIWARE_CREATE.CREATE_SO, payload, facility);
+    } catch (err) {
+      if (isThrottled(err) || refusalMessages(err) === null || !hasChannelSku(payload)) throw err;
+      if (await readSaleOrder(api, code, facility).catch(() => null)) throw err;
+      payload = withoutChannelSku(payload);
+      await api.post(UNIWARE_CREATE.CREATE_SO, payload, facility);
+    }
+  } catch (err) {
+    if (isThrottled(err)) throw err;
+    if (!(await readSaleOrder(api, code, facility).catch(() => null))) return finishTest(row, false, `TEST ${code} in ${facility}: Uniware refused it: ${errorText(err)}`, sizes);
+  }
+  const back = await readSaleOrder(api, code, facility).catch(() => null);
+  const rep = testReport(code, SHAPE_LABEL[env.uniwareTest.shape], sentUnits(payload), back ? uniwareUnits(back) : null);
+  return finishTest(row, rep.ok, rep.text, sizes);
+};
+
+const finishTest = async (row: UniwareCreate, ok: boolean, text: string, extra: Partial<UniwareCreate> = {}) => {
+  await AppDataSource.getRepository(UniwareCreate).update({ id: row.id }, {
+    status: ok ? UNIWARE_CREATE_STATUS.CREATED : UNIWARE_CREATE_STATUS.FAILED, finishedAt: new Date(), error: text.slice(0, 2000), ...extra,
+  });
+  (ok ? log.info : log.warn)(LOG_SOURCE.APP, `${LOG} ${text}`);
+  await sendSystemNotices([row.requestedBy], text, UNIWARE_CREATE.TEST_LINK).catch((err) => logError(LOG_SOURCE.APP, `${LOG} test notice failed`, err));
+  bumpReview();
+};
+
 /** Works one claimed row; throws only a 429 (the round stops). */
 const createOne = async (row: UniwareCreate, api: UniwarePoster) => {
+  if (env.uniwareTest.on) return testCreateOne(row, api);
   // 1. already there?
   if (await readSaleOrder(api, row.saleOrderCode, row.facility)) return finish(row, UNIWARE_CREATE_STATUS.EXISTS);
 
@@ -378,6 +428,8 @@ export const startUniwareCreate = (): { stop: () => void } | undefined => {
     .then(() => kickUniwareCreate())
     .catch((err) => logError(LOG_SOURCE.APP, `${LOG} could not reset unfinished rows`, err));
   timer = setInterval(kickUniwareCreate, 60_000);
-  log.info(LOG_SOURCE.APP, `${LOG} on (creates sale orders in Uniware when asked)`);
+  log.info(LOG_SOURCE.APP, env.uniwareTest.on
+    ? `${LOG} TEST MODE: every create goes to ${env.uniwareTest.facility} / ${env.uniwareTest.channel} as TEST-<code>-<n>, shape ${env.uniwareTest.shape || 'as prod'}`
+    : `${LOG} on (creates sale orders in Uniware when asked)`);
   return { stop: () => clearInterval(timer) };
 };

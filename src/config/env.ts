@@ -80,6 +80,14 @@ const required = (key: string, fallback?: string): string => {
 };
 
 const flag = (key: string, fallback = 'false'): boolean => (process.env[key] ?? fallback) === 'true';
+/**
+ * Uniware TEST MODE (DEV ONLY, branch dev-uniware-test, 2026-12-22; never on prod: prod SSM has no UNIWARE_TEST_*):
+ * every Create in Uniware goes to the test facility + test channel with code TEST-<code>-<n>, nothing of the PO is
+ * touched, and every other Uniware write (cancel, picklists, D2C transfers, D2C repunch create) is OFF while it is on.
+ */
+const uniwareTestFacility = (process.env.UNIWARE_TEST_FACILITY ?? '').trim();
+const uniwareTestChannel = (process.env.UNIWARE_TEST_CHANNEL ?? '').trim();
+const uniwareTestOn = !laptopMode && !!uniwareTestFacility && !!uniwareTestChannel;
 
 const num = (key: string, fallback: number): number => {
   const v = Number(process.env[key]);
@@ -365,14 +373,21 @@ export const env = {
   uniwareOutside: { enabled: flag('UNIWARE_OUTSIDE_ENABLED', 'true') },
   // Create in Uniware (2026-11-09, constants/uniware-create.ts): the ONE write to Uniware (sale order create). OFF unless
   // UNIWARE_CREATE_ENABLED=true; always off on a laptop. orderPhone = the phone on the sale order address (required by the API).
-  uniwareCreate: { enabled: flag('UNIWARE_CREATE_ENABLED'), orderPhone: (process.env.UNIWARE_ORDER_PHONE ?? '').trim() },
+  uniwareCreate: { enabled: flag('UNIWARE_CREATE_ENABLED') || uniwareTestOn, orderPhone: (process.env.UNIWARE_ORDER_PHONE ?? '').trim() },
+  uniwareTest: {
+    on: uniwareTestOn, facility: uniwareTestFacility, channel: uniwareTestChannel,
+    /** empty = the order's own customer code */
+    customerCode: (process.env.UNIWARE_TEST_CUSTOMER_CODE ?? '').trim(),
+    /** '' = as prod (bulk one row per unit, channel POs SKU + qty); 'quantity' / 'perUnit' = every order that way */
+    shape: (['quantity', 'perUnit'].includes((process.env.UNIWARE_TEST_SHAPE ?? '').trim()) ? (process.env.UNIWARE_TEST_SHAPE ?? '').trim() : '') as '' | 'quantity' | 'perUnit',
+  },
   /** Open PO Working item 9 (2026-12-17): shipping packages + picklists created in Uniware. OFF unless 'true'; never on a laptop. */
-  opwPicklist: { enabled: flag('OPW_PICKLIST_ENABLED') && !laptopMode },
+  opwPicklist: { enabled: flag('OPW_PICKLIST_ENABLED') && !laptopMode && !uniwareTestOn },
   // Cancel a sale order in Uniware from the cancel / re-punch flow (2026-12-16): off until the Uniware admin confirms the
   // permission; off = the team cancels it in Uniware by hand. Always off on a laptop.
-  uniwareCancel: { enabled: flag('UNIWARE_CANCEL_ENABLED') },
+  uniwareCancel: { enabled: flag('UNIWARE_CANCEL_ENABLED') && !uniwareTestOn },
   d2c: {
-    uniwareWrites: d2cAllFacilities || flag('D2C_UNIWARE_WRITES'),
+    uniwareWrites: (d2cAllFacilities || flag('D2C_UNIWARE_WRITES')) && !uniwareTestOn,
     syncEnabled: flag('D2C_SYNC_ENABLED', 'true'),
     testOnly: d2cAllFacilities ? false : (process.env.D2C_TEST_ONLY ?? '').trim()
       ? (process.env.D2C_TEST_ONLY ?? '').trim().toLowerCase() !== 'false'
@@ -450,7 +465,7 @@ export const env = {
       username: (process.env.D2C_REPUNCH_UNIWARE_USERNAME ?? '').trim(),
       password: process.env.D2C_REPUNCH_UNIWARE_PASSWORD ?? '',
     },
-    createEnabled: !laptopMode && flag('D2C_REPUNCH_CREATE_ENABLED'),
+    createEnabled: !laptopMode && flag('D2C_REPUNCH_CREATE_ENABLED') && !uniwareTestOn,
   },
   // Night insights for Operations Analytics (2026-12-15): ON unless ANALYTICS_NIGHT_ENABLED=false; never on a laptop.
   analyticsNight: { enabled: (process.env.ANALYTICS_NIGHT_ENABLED ?? '').trim().toLowerCase() !== 'false' },
