@@ -195,11 +195,13 @@ export const D2C_REPUNCH_ROUTES = {
   LOOKUP: '/lookup',
   ENGINE_CONFIG: '/engine/config',
   PREFLIGHT: '/engine/preflight',
+  PREFLIGHT_JOB: '/engine/preflight/:jobId',
   RUN: '/engine/run',
   RUNS: '/engine/runs',
   RUN_ONE: '/engine/runs/:runId',
   RUN_STOP: '/engine/runs/:runId/stop',
   RAPID_PREFLIGHT: '/rapid/preflight',
+  RAPID_PREFLIGHT_JOB: '/rapid/preflight/:jobId',
   RAPID_RUN: '/rapid/run',
 } as const;
 
