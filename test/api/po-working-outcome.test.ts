@@ -77,3 +77,11 @@ describe('open POs carry the outcome of the engine run', () => {
     });
   });
 });
+
+describe('factsOf (pure, PM 2026-12-22)', () => {
+  it('a PO the engine does not plan keeps its PO qty / value / GMV, no planning numbers', async () => {
+    const { factsOf } = await import('../../src/modules/po-working/opw-outcome');
+    const o = factsOf([{ ordered: 10, remaining: 8, unitPrice: 50, mrp: 100 }, { ordered: 4, remaining: 4, unitPrice: 25, mrp: null }]);
+    expect(o).toMatchObject({ notWorked: true, poQty: 12, poValue: 500, gmvValue: 800, missingMrp: 1, fillNow: null, lossPo: 0, fullGmv: 0, filledGmv: 0 });
+  });
+});
