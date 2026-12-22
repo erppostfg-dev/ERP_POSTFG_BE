@@ -799,7 +799,7 @@ describe('bulk orders step 3b: Institutional requester details + our team create
     await api().post(`/api/v1/po-verify/${up.id}/send-back`).set('Cookie', opsExec.cookie).send({ remark: 'wrong warehouse' }).expect(200);
     const back = (await api().get(`${T}/${i.id}`).set('Cookie', opsExec.cookie).expect(200)).body.data;
     expect(back).toMatchObject({ status: 'approved', saleOrder: null });
-    expect(back.events.at(-1)).toMatchObject({ action: 'sent_back', note: 'wrong warehouse' });
+    expect(back.events.at(-1)).toMatchObject({ action: 'sent_back', note: 'Rejected at verification: wrong warehouse' });
     expect((await rows<{ statusActive: string }>('SELECT statusActive FROM master_purchase_orders'))[0].statusActive).toBe('Inactive');
     expect((await rows<{ status: string }>('SELECT status FROM po_uploads'))[0].status).toBe('rejected');
     expect((await api().post(`/api/v1/po-review/${up.id}/reopen`).set('Cookie', opsExec.cookie).send({ remark: 'x' }).expect(409)).body.error.code).toBe('BULK_UPLOAD_NOT_REOPENABLE');
