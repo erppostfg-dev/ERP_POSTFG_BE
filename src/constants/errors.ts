@@ -212,6 +212,8 @@ export const ERRORS = {
   MANUAL_UPLOAD_WRONG_STATE: define(409, (id: string, status: string, action: string) => `Manual upload ${id} is ${status}: it cannot be ${action}`),
   // --- PO verification before Uniware (2026-10-22, constants/po-verify.ts) ---
   PO_NOT_VERIFIED: define(409, (ids: string) => `Verify the PO against the original first: upload(s) ${ids} not verified yet`),
+  /** 2026-12-22 (PM: Finance verifies): verify / reject need the special permission 'PO verification: verify / reject'. */
+  VERIFY_NOT_ALLOWED: define(403, () => 'Only Finance (or admin, developer, or a role with "PO verification: verify / reject") can verify or reject a PO'),
   VERIFY_NOT_READY: define(409, (id: string, status: string) => `Upload ${id} cannot be verified: it is ${status}, only processed (completed) POs are checked`),
   ALREADY_VERIFIED: define(409, (id: string) => `Upload ${id} is already verified`),
   INTAKE_CHANNEL_NOT_FOUND: define(404, (channel: string) => `No channel "${channel}" that comes by email or API`),

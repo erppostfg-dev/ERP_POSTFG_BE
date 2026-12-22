@@ -343,6 +343,7 @@
   "POST /po-review/uniware-uploaded",
   "POST /po-verify/:uploadId/send-back",
   "POST /po-verify/:uploadId/verify",
+  "POST /po-verify/reject",
   "POST /po-verify/verify",
   "POST /po-working/dates",
   "POST /po-working/engine/run",

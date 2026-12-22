@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, count, db, insert, resetDb, rows } from '../helpers/db';
+import { closeDb, count, db, insert, resetDb, rows, grantCapability } from '../helpers/db';
 import { bigBasketPo, seedMasters, type Masters } from '../helpers/fixtures';
 import { runPo, type Upload } from '../helpers/po-flow';
 import { covers } from '../helpers/routes';
@@ -22,6 +22,7 @@ const stateOf = async (u: Upload) => (await api().get(`${V}?uploadIds=${u.id}`).
 
 beforeEach(async () => {
   await resetDb();
+  await grantCapability(['operations-executive', 'operations-manager'], 'po-verify:verify');
   m = await seedMasters();
   reviewer = await loginAs('operations-executive');
 });

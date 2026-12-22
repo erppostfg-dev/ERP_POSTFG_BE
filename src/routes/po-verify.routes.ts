@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response, Router } from 'express';
-import { ACCESS_LEVEL, ERROR_CODES, PAGE, PO_VERIFY, UPLOAD_ID_PATTERN } from '../constants';
+import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, PAGE, PO_VERIFY, UPLOAD_ID_PATTERN } from '../constants';
+import { hasCapability } from '../modules/auth/access.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { listChannelSettings, sendBack, updateChannelSetting, VerifyBody, verifyDetail, verifyMany, verifyPo, verifyStates } from '../modules/po-verify/po-verify.service';
 import { USER_ADMIN_ROLES } from '../constants/users';
@@ -18,7 +19,18 @@ import { appError } from '../utils/AppError';
 
 const router = Router();
 const viewer = [requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER)];
-const editor = [requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.EDITOR)];
+/** 2026-12-22 (PM): verify / reject = the special permission po-verify:verify (Finance; admin / developer always), on top of
+ * seeing PO Processing & Review. Was: editor of the page. */
+const requireVerify = (req: Request, _res: Response, next: NextFunction) => {
+  if (!req.auth) return next(appError(ERROR_CODES.UNAUTHENTICATED));
+  hasCapability(req.auth.user.id, req.auth.roles, CAPABILITY.PO_VERIFY)
+    .then((ok) => next(ok ? undefined : appError(ERROR_CODES.VERIFY_NOT_ALLOWED)))
+    .catch(next);
+};
+const editor = [requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), requireVerify];
+/** The checker's remark with who stopped the PO in front (Finance or another verifier). */
+const rejectRemark = (req: Request, remark: string): string =>
+  `${req.auth!.roles.includes(PO_VERIFY.FINANCE_ROLE) ? PO_VERIFY.REJECTED_BY_FINANCE : PO_VERIFY.REJECTED_AT_VERIFY}${remark}`.slice(0, PO_VERIFY.REMARK_MAX);
 
 const uploadIdOf = (req: Request): string => {
   const { uploadId } = req.params;
@@ -109,6 +121,41 @@ router.post(PO_VERIFY.ROUTES.VERIFY_MANY, ...editor, async (req, res, next) => {
   }
 });
 
+/**
+ * POST /po-verify/reject { items: [{ uploadId, remark }] (1..REJECT_MAX) } (2026-12-22, the line items file with Is Verified
+ * = Rejected): each PO is sent back to In Review with its remark, one after another; one failing never stops the rest.
+ * Answer: { rejected, failed: [{ uploadId, code, message }] }.
+ */
+router.post(PO_VERIFY.ROUTES.REJECT_MANY, ...editor, async (req, res, next) => {
+  try {
+    const raw = (req.body as Record<string, unknown> | undefined)?.[PO_VERIFY.BODY_ITEMS];
+    const items = Array.isArray(raw) ? raw.map((x) => (x ?? {}) as Record<string, unknown>) : [];
+    const bad = !items.length || items.length > PO_VERIFY.REJECT_MAX || items.some((x) => typeof x.uploadId !== 'string' || !UPLOAD_ID_PATTERN.test(x.uploadId)
+      || typeof x.remark !== 'string' || !x.remark.trim() || x.remark.trim().length > PO_VERIFY.REMARK_MAX);
+    if (bad) {
+      throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{
+        field: PO_VERIFY.BODY_ITEMS, code: ERROR_CODES.FIELD_REQUIRED,
+        message: `${PO_VERIFY.BODY_ITEMS}: 1 to ${PO_VERIFY.REJECT_MAX} of { uploadId, remark } (remark required, at most ${PO_VERIFY.REMARK_MAX} characters)`,
+      }]);
+    }
+    const by = { id: req.auth!.user.id, email: req.auth!.user.email };
+    let rejected = 0;
+    const failed: { uploadId: string; code: string; message: string }[] = [];
+    for (const x of items) {
+      try {
+        await sendBack(x.uploadId as string, rejectRemark(req, (x.remark as string).trim()), by);
+        rejected++;
+      } catch (e) {
+        const err = e as { code?: string; message?: string };
+        failed.push({ uploadId: x.uploadId as string, code: err.code ?? 'ERROR', message: err.message ?? String(e) });
+      }
+    }
+    res.json({ data: { rejected, failed } });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post(PO_VERIFY.ROUTES.VERIFY, ...editor, async (req, res, next) => {
   try {
     const b = (req.body ?? {}) as Record<string, unknown>;
@@ -121,7 +168,7 @@ router.post(PO_VERIFY.ROUTES.VERIFY, ...editor, async (req, res, next) => {
 
 router.post(PO_VERIFY.ROUTES.SEND_BACK, ...editor, async (req, res, next) => {
   try {
-    res.json({ data: await sendBack(uploadIdOf(req), remarkOf(req, true)!, { id: req.auth!.user.id, email: req.auth!.user.email }) });
+    res.json({ data: await sendBack(uploadIdOf(req), rejectRemark(req, remarkOf(req, true)!), { id: req.auth!.user.id, email: req.auth!.user.email }) });
   } catch (err) {
     next(err);
   }

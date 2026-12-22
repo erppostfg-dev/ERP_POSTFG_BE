@@ -3,7 +3,7 @@ import { myntraStrConnector } from '../../src/modules/channel-api/myntra/myntra-
 import { runStrRobot, setAfterStored, type StrFetcher } from '../../src/modules/channel-api/myntra/str.service';
 import { runConnector } from '../../src/modules/channel-api/runner';
 import { api, loginAs } from '../helpers/auth';
-import { closeDb, insert, resetDb, rows } from '../helpers/db';
+import { closeDb, insert, resetDb, rows, grantCapability } from '../helpers/db';
 import { clearS3 } from '../helpers/fake-s3';
 import { seedMasters, type Masters } from '../helpers/fixtures';
 
@@ -49,6 +49,7 @@ const openIssues = (po: string) => rows<{ issue_type: string; details: string }>
 beforeEach(async () => {
   setAfterStored(() => undefined);
   await resetDb();
+  await grantCapability(['operations-executive', 'operations-manager'], 'po-verify:verify');
   clearS3();
   m = await seedMasters();
   await seedMyntra();

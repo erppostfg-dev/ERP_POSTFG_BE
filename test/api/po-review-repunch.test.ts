@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, db, resetDb, rows } from '../helpers/db';
+import { closeDb, db, resetDb, rows, grantCapability } from '../helpers/db';
 import { bigBasketPo, seedMasters, type Masters } from '../helpers/fixtures';
 import { runPo, type Upload } from '../helpers/po-flow';
 import { covers } from '../helpers/routes';
@@ -36,6 +36,7 @@ const order = async (uid: string) => (await rows<{ orderNo1: string; statusActiv
 
 beforeEach(async () => {
   await resetDb();
+  await grantCapability(['operations-executive', 'operations-manager'], 'po-verify:verify');
   m = await seedMasters();
   admin = await loginAs('admin');
   reviewer = await loginAs('operations-executive');
