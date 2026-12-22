@@ -33,6 +33,9 @@ export interface PoOutcome {
   missingMrp: number;
   /** GMV of the full PO and of what is sent + available: a channel's fill rate = sum filledGmv / sum fullGmv. */
   fullGmv: number; filledGmv: number;
+  /** 2026-12-22 (PM: 'why are these blank'): a PO the engine does not plan (done in Uniware / not a mother warehouse)
+   * still shows its PO qty / value / GMV; every planning number is then left out (shown as '-'). */
+  notWorked?: boolean;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -84,5 +87,18 @@ export const outcomeOf = (lines: OutcomeLine[], options: OutcomeOption[], today:
     fillNow: pct(nowGmv, fullGmv), fillIfHold: holdQty > 0 ? pct(nowGmv + holdGmv, fullGmv) : null,
     holdQty, holdDays: holdQty > 0 && leaveDay ? Math.max(0, daysBetween(today, leaveDay)) : null, holdSources,
     cancelQty, cancelLoss: r2(cancelLoss), missingMrp, fullGmv: r2(fullGmv), filledGmv: r2(nowGmv),
+  };
+};
+
+/** The PO's own numbers for a PO the engine does not plan: open qty, value, GMV only (no fill, loss, hold). PURE. */
+export const factsOf = (lines: { remaining: number; unitPrice: number; ordered: number; mrp?: number | null }[]): PoOutcome => {
+  let poQty = 0, poValue = 0, gmvValue = 0, missingMrp = 0;
+  for (const l of lines) {
+    if ((l.mrp ?? null) === null && l.ordered > 0) missingMrp += 1;
+    poQty += l.remaining; poValue += l.remaining * l.unitPrice; gmvValue += l.remaining * (l.mrp ?? 0);
+  }
+  return {
+    poQty, poValue: r2(poValue), gmvValue: r2(gmvValue), availableQty: 0, lossPo: 0, lossGmv: 0, fillNow: null, fillIfHold: null,
+    holdQty: 0, holdDays: null, holdSources: [], cancelQty: 0, cancelLoss: 0, missingMrp, fullGmv: 0, filledGmv: 0, notWorked: true,
   };
 };
