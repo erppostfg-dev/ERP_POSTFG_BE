@@ -129,6 +129,12 @@ export const CAPABILITY = {
    * by hiding the page.
    */
   D2C_REPUNCH_RAPID: 'd2c-repunch:rapid',
+  /**
+   * PO verification before Uniware (2026-12-22, PM: 'Finance will verify here, then it goes to Uniware'): verify a
+   * processed PO (one, many, or from the line items file) and reject it back to In Review with a remark. Role finance
+   * has it (migration FinanceRole); admin / developer always; any other role = switch it on in the Roles tab.
+   */
+  PO_VERIFY: 'po-verify:verify',
 } as const;
 // v2 piece 5b (2026-11-24): the role bulk-finance has BULK_PAYMENT_VERIFY on (migration BulkFinance): invoices, payment
 // links, verify payments, verify customer GSTINs.
@@ -162,6 +168,11 @@ export const CAPABILITIES: readonly { key: Capability; label: string; descriptio
     key: CAPABILITY.D2C_REPUNCH_RAPID,
     label: 'D2C Repunching: Rapid repunch',
     description: 'Use Rapid Repunch: one list date for the whole paste, and the cooldown may be lowered or switched off. Everyone else uses the D2C Repunch Engine (a date per order, fixed cooldown).',
+  },
+  {
+    key: CAPABILITY.PO_VERIFY,
+    label: 'PO verification: verify / reject',
+    description: 'Verify processed POs before their sale order goes to Uniware (one, many, or from the line items file), or reject one back to In Review with a remark. Finance has it.',
   },
   {
     key: CAPABILITY.OPW_PICKLIST,

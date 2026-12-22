@@ -30,6 +30,8 @@ export const PO_VERIFY = {
     STATES: '/', ONE: '/:uploadId', VERIFY: '/:uploadId/verify', SEND_BACK: '/:uploadId/send-back',
     /** Many POs at once (2026-11-02: the Processed download with "Verified" typed in its Check column, uploaded back). */
     VERIFY_MANY: '/verify',
+    /** Reject many at once, each with its own remark (2026-12-22: the line items file with Is Verified = Rejected). */
+    REJECT_MANY: '/reject',
     /** The per-channel switch (Users & Roles -> Settings; admin / developer). Registered before /:uploadId. */
     SETTINGS: '/settings', SETTING: '/settings/:channel',
   },
@@ -42,6 +44,13 @@ export const PO_VERIFY = {
   BODY_IDS: 'uploadIds',
   /** Uploads per bulk verify call (the screen sends a longer list in chunks of this size, one after another). */
   BULK_MAX: 200,
+  /** Rejects per call (each is a full send-back: validation + cancel); body { items: [{ uploadId, remark }] }. */
+  REJECT_MAX: 50,
+  BODY_ITEMS: 'items',
+  /** Put before the checker's remark so the team sees who stopped the PO (PM 2026-12-22: Finance rejects). */
+  REJECTED_BY_FINANCE: 'Rejected by Finance: ',
+  REJECTED_AT_VERIFY: 'Rejected at verification: ',
+  FINANCE_ROLE: 'finance',
   /** Why a PO of a bulk verify was left as it was. */
   SKIP: {
     NOT_FOUND: 'not_found',
