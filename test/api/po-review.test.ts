@@ -2,7 +2,7 @@ import type { AddressInfo } from 'net';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import app from '../../src/app';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, count, insert, resetDb, rows } from '../helpers/db';
+import { closeDb, count, insert, resetDb, rows, grantCapability } from '../helpers/db';
 import { s3Objects } from '../helpers/fake-s3';
 import { BB, bigBasketPo, seedMasters, type Masters } from '../helpers/fixtures';
 import { runPo, type Upload } from '../helpers/po-flow';
@@ -38,6 +38,7 @@ const statusOf = async (u: Upload) => (await rows<{ status: string }>('SELECT st
 
 beforeEach(async () => {
   await resetDb();
+  await grantCapability(['operations-executive', 'operations-manager'], 'po-verify:verify');
   m = await seedMasters();
   admin = await loginAs('admin');
   reviewer = await loginAs('operations-executive');

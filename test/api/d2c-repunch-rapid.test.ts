@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Response } from 'supertest';
 import { env } from '../../src/config/env';
 import { repunchWorkerIdle } from '../../src/modules/d2c-repunch/engine';
 import { setRepunchClient, type RepunchUc } from '../../src/modules/d2c-repunch/uc-client';
@@ -6,7 +7,7 @@ import { api, loginAs } from '../helpers/auth';
 import { closeDb, insert, resetDb, rows } from '../helpers/db';
 import { covers } from '../helpers/routes';
 
-covers(['POST /d2c-repunch/rapid/preflight', 'POST /d2c-repunch/rapid/run']);
+covers(['POST /d2c-repunch/rapid/preflight', 'GET /d2c-repunch/rapid/preflight/:jobId', 'POST /d2c-repunch/rapid/run']);
 
 /*
  * Rapid repunch (2026-12-17, his Rapid tab): only the Rapid role (page + special permission) / admin / developer; one
@@ -44,7 +45,21 @@ beforeEach(async () => {
 afterEach(() => { setRepunchClient(null); sw.createEnabled = false; });
 afterAll(closeDb);
 
-const pf = (cookie: string, body: Obj) => api().post('/api/v1/d2c-repunch/rapid/preflight').set('Cookie', cookie).send(body);
+
+/** 2026-12-22: Run checks is a long job (202 + jobId); wait for it and answer like the old call (200 + the result). */
+const viaJob = async (start: () => Promise<{ status: number; body: Response['body'] }>, base: string, cookie: string): Promise<{ status: number; body: Response['body'] }> => {
+  const r = await start();
+  if (r.status !== 202) return r;
+  for (let i = 0; i < 200; i++) {
+    const j = await api().get(`${base}/${r.body.data.jobId}`).set('Cookie', cookie);
+    if (j.status !== 200) return j;
+    if (j.body.data.status === 'done') return { status: 200, body: { data: j.body.data.result } };
+    if (j.body.data.status === 'failed') return { status: 500, body: { error: j.body.data.error } };
+    await new Promise((ok) => setTimeout(ok, 20));
+  }
+  throw new Error('check job did not finish');
+};
+const pf = (cookie: string, body: Obj) => viaJob(() => api().post('/api/v1/d2c-repunch/rapid/preflight').set('Cookie', cookie).send(body), '/api/v1/d2c-repunch/rapid/preflight', cookie);
 const go = (cookie: string, body: Obj) => api().post('/api/v1/d2c-repunch/rapid/run').set('Cookie', cookie).send(body);
 const verdicts = (r: { body: { data: { results: { code: string; verdict: string }[] } } }) => Object.fromEntries(r.body.data.results.map((x) => [x.code, x.verdict]));
 

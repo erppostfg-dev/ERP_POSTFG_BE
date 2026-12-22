@@ -5,7 +5,7 @@ import { csvWithCode } from '../../src/modules/po-review/po-review-repunch.servi
 import { canDecideSoAction, runCancelCheckRound, runCancelRound } from '../../src/modules/so-actions/so-cancel.service';
 import type { UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, db, insert, resetDb, rows } from '../helpers/db';
+import { closeDb, db, insert, resetDb, rows, grantCapability } from '../helpers/db';
 import { bigBasketPo, seedMasters, type Masters } from '../helpers/fixtures';
 import { runPo, type Upload } from '../helpers/po-flow';
 import { covers } from '../helpers/routes';
@@ -58,6 +58,7 @@ const seedStatuses = async () => {
 
 beforeEach(async () => {
   await resetDb();
+  await grantCapability(['operations-executive', 'operations-manager'], 'po-verify:verify');
   m = await seedMasters();
   await seedStatuses();
   admin = await loginAs('admin');

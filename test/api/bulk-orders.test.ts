@@ -16,7 +16,7 @@ import { BulkBuyerOrgs1796600000000 } from '../../src/migrations/1796600000000-B
 import { MARKETING_UNIT_PRICE } from '../../src/constants';
 import { runPoSyncPass } from '../../src/modules/po-uniware-sync/sync.service';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, count, db, insert, resetDb, rows } from '../helpers/db';
+import { closeDb, count, db, insert, resetDb, rows, grantCapability } from '../helpers/db';
 import { s3Objects } from '../helpers/fake-s3';
 import { covers } from '../helpers/routes';
 
@@ -90,6 +90,7 @@ const asTeam = async (id: string) => (await api().get(`/api/v1/po-review/bulk-or
 
 beforeEach(async () => {
   await resetDb();
+  await grantCapability(['operations-executive', 'operations-manager'], 'po-verify:verify');
   const now = new Date();
   skuA = await insert('master_skus', { pep_code: 'SKU_A', brand_name: 'mCaffeine', product_name: 'Coffee Body Scrub 100g', mrp: 100, ean_code: '8900000000011', is_active: 1, bulk_orderable: 1, created_at: now, updated_at: now });
   await insert('master_skus', { pep_code: 'SKU_B', brand_name: 'mCaffeine', product_name: 'Coffee Face Wash 100ml', mrp: 349, ean_code: '8900000000028', is_active: 1, bulk_orderable: 1, created_at: now, updated_at: now });
@@ -798,7 +799,7 @@ describe('bulk orders step 3b: Institutional requester details + our team create
     await api().post(`/api/v1/po-verify/${up.id}/send-back`).set('Cookie', opsExec.cookie).send({ remark: 'wrong warehouse' }).expect(200);
     const back = (await api().get(`${T}/${i.id}`).set('Cookie', opsExec.cookie).expect(200)).body.data;
     expect(back).toMatchObject({ status: 'approved', saleOrder: null });
-    expect(back.events.at(-1)).toMatchObject({ action: 'sent_back', note: 'wrong warehouse' });
+    expect(back.events.at(-1)).toMatchObject({ action: 'sent_back', note: 'Rejected at verification: wrong warehouse' });
     expect((await rows<{ statusActive: string }>('SELECT statusActive FROM master_purchase_orders'))[0].statusActive).toBe('Inactive');
     expect((await rows<{ status: string }>('SELECT status FROM po_uploads'))[0].status).toBe('rejected');
     expect((await api().post(`/api/v1/po-review/${up.id}/reopen`).set('Cookie', opsExec.cookie).send({ remark: 'x' }).expect(409)).body.error.code).toBe('BULK_UPLOAD_NOT_REOPENABLE');

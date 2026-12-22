@@ -145,8 +145,15 @@ export const repunchExplorer = async (f: RepunchFilters, o: { search?: string; p
     p.push(term, term, term, term);
   }
   const [{ n }] = await AppDataSource.query<{ n: number }[]>(`SELECT COUNT(*) n FROM ${O}${w}`, p);
-  const rows = await AppDataSource.query<Row[]>(
-    `SELECT * FROM ${O}${w} ORDER BY ${o.sort} ${o.desc ? 'DESC' : 'ASC'}, sale_order_code LIMIT ? OFFSET ?`, [...p, o.size, (o.page - 1) * o.size]);
+  // 2026-12-22 (prod: SELECT * sorted with a mixed-direction tie-break hit the 30 s limit on 86K rows): pick the page's
+  // keys first (tie-break in the SAME direction, so the sort column's index (which carries the key) can be read in
+  // order), then read only those rows.
+  const dir = o.desc ? 'DESC' : 'ASC';
+  const keys = await AppDataSource.query<{ k: string }[]>(
+    `SELECT sale_order_code k FROM ${O}${w} ORDER BY ${o.sort} ${dir}, sale_order_code ${dir} LIMIT ? OFFSET ?`, [...p, o.size, (o.page - 1) * o.size]);
+  const found = keys.length ? await AppDataSource.query<Row[]>(`SELECT * FROM ${O} WHERE sale_order_code IN (?)`, [keys.map((x) => x.k)]) : [];
+  const byKey = new Map(found.map((r) => [String(r.sale_order_code), r]));
+  const rows = keys.map((x) => byKey.get(x.k)).filter((r): r is Row => !!r);
   return { total: Number(n), page: o.page, size: o.size, rows };
 };
 

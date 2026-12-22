@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import {
+  LONG_JOB_KIND,
   ACCESS_LEVEL, CAPABILITY, DAY_PATTERN, ERROR_CODES, errorMessage, PAGE, REPUNCH_COOLDOWN_DAYS, REPUNCH_ENGINE, REPUNCH_LOOKUP, REPUNCH_RAPID_COOLDOWN_CHOICES, REPUNCH_RUN_KIND,
   D2C_REPUNCH_ROUTES as R, REPUNCH_FILTER_KEYS, REPUNCH_GRAINS, REPUNCH_LIMITS as L, REPUNCH_QUERY as Q, REPUNCH_SORTS,
   type RepunchFilterKey, type RepunchGrain,
@@ -8,6 +9,7 @@ import { allows, hasCapability, resolveAccess } from '../modules/auth/access.ser
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { env } from '../config/env';
 import { repunchExplorer, repunchMeta, repunchOrder, repunchSummary, type RepunchFilters } from '../modules/d2c-repunch/analytics';
+import { getLongJob, startLongJob } from '../modules/long-jobs/long-jobs';
 import { cleanCodes, engineConfig, enqueueRun, getRun, listRuns, preflight, stopRun } from '../modules/d2c-repunch/engine';
 import { bulkLookup } from '../modules/d2c-repunch/lookup';
 import { fillSharedDate, parsePairs } from '../modules/d2c-repunch/paste';
@@ -237,10 +239,15 @@ const doPreflight = (rapid: boolean) => async (req: Request, res: Response, next
     const l = readList(req, rapid);
     if (l.problems.length) throw fail(l.problems);
     if (!repunchUcConfigured()) throw appError(ERROR_CODES.D2C_REPUNCH_NO_LOGIN);
-    const out = await preflight(l.paste.codes, l.cooldownDays, l.paste.cutoffs);
     const email = req.auth?.user.email ?? '';
-    const cut = new Map([...l.paste.cutoffs].filter(([c]) => out.eligible.includes(c)));
-    res.json({ data: { ...out, codes: l.paste.codes.length, cooldownDays: l.cooldownDays, dateErrors: l.errors, ticket: out.eligible.length ? issueTicket(out.eligible, l.signed, cut, email) : null, createEnabled: env.d2cRepunch.createEnabled } });
+    // 2026-12-22 (prod: 182 codes ~2 min, cut by the load balancer at 60 s): checks run as a long job; the screen reads
+    // GET .../preflight/:jobId for progress and this same result.
+    const job = startLongJob(rapid ? LONG_JOB_KIND.D2C_REPUNCH_RAPID_CHECK : LONG_JOB_KIND.D2C_REPUNCH_CHECK, req.auth!.user.id, l.paste.codes.length, async (progress) => {
+      const out = await preflight(l.paste.codes, l.cooldownDays, l.paste.cutoffs, progress);
+      const cut = new Map([...l.paste.cutoffs].filter(([c]) => out.eligible.includes(c)));
+      return { ...out, codes: l.paste.codes.length, cooldownDays: l.cooldownDays, dateErrors: l.errors, ticket: out.eligible.length ? issueTicket(out.eligible, l.signed, cut, email) : null, createEnabled: env.d2cRepunch.createEnabled };
+    });
+    res.status(202).json({ data: job });
   } catch (err) { next(err); }
 };
 
@@ -263,6 +270,13 @@ const doRun = (rapid: boolean) => async (req: Request, res: Response, next: Next
 
 router.post(R.PREFLIGHT, ...engineEdit, doPreflight(false));
 router.post(R.RUN, ...engineEdit, doRun(false));
+const readCheck = (rapid: boolean) => (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json({ data: getLongJob(rapid ? LONG_JOB_KIND.D2C_REPUNCH_RAPID_CHECK : LONG_JOB_KIND.D2C_REPUNCH_CHECK, String(req.params.jobId), req.auth!.user.id) });
+  } catch (err) { next(err); }
+};
+router.get(R.PREFLIGHT_JOB, ...engineEdit, readCheck(false));
+router.get(R.RAPID_PREFLIGHT_JOB, requireAuth, rapidOnly, readCheck(true));
 router.post(R.RAPID_PREFLIGHT, requireAuth, rapidOnly, doPreflight(true));
 router.post(R.RAPID_RUN, requireAuth, rapidOnly, doRun(true));
 

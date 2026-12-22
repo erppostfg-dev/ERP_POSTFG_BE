@@ -120,6 +120,13 @@ export const ROLE_CATALOG: readonly RoleDef[] = [
     key: 'd2c-logistics-rapid', label: 'D2C Logistics: Rapid', description: 'D2C Logistics + Rapid Repunch (one list date for a whole paste, cooldown can be switched off)', isSystem: false,
     grants: { ...all(D2C_REPUNCH_PAGES, E), 'd2c-repunch:rapid': E },
   },
+  // Finance (2026-12-22, PM: process change): verifies POs before Uniware (MRP, margin, GST; was done in Uniware) and
+  // gives the final approval of margin changes (MARGIN_APPROVAL.L2_ROLES). Sees PO Processing & Review, Approvals and the
+  // SKU masters; changes nothing else (migration FinanceRole).
+  {
+    key: 'finance', label: 'Finance', description: 'Verifies processed POs before they go to Uniware (MRP, margin, GST) and gives the final approval of margin changes', isSystem: false,
+    grants: { '/operations': V, '/operations/po-review': V, '/approvals': V, '/masters': V, '/masters/pep-skus': V, '/masters/channel-skus': V, 'po-verify:verify': E },
+  },
 ];
 
 /**

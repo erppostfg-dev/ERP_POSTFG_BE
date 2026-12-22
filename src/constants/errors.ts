@@ -105,6 +105,10 @@ export const ERRORS = {
   D2C_REPUNCH_CREATE_OFF: define(409, () => 'Creating repunches from POST FG is switched off until the old Repunch Console and the sheet stop'),
   D2C_REPUNCH_NO_LOGIN: define(503, () => 'The Uniware login for repunching is not set'),
   D2C_REPUNCH_TICKET: define(400, (why: string) => why),
+  /** 2026-12-22: long jobs (constants/long-jobs.ts). */
+  LONG_JOB_NOT_FOUND: define(404, () => 'This check is no longer on the server (it finished more than 30 minutes ago, or the server restarted): please run it again'),
+  LONG_JOB_BUSY: define(503, () => 'The server is running many big checks right now: please try again in a minute'),
+  LONG_JOB_ONE_AT_A_TIME: define(409, () => 'You already have big checks running: wait for them to finish, then start the next one'),
   D2C_REPUNCH_RUN_NOT_FOUND: define(404, (id: string) => `No repunch run ${id}`),
   D2C_REPUNCH_NOT_RAPID: define(403, () => 'Rapid repunch is limited to named people (special permission "D2C Repunching: Rapid repunch"). Use the D2C Repunch Engine, which takes a date per order.'),
   STATE_NOT_IN_LIST: define(400, (field: string, typed: string) => `${field}: "${typed}" is not a state: pick the state from the list (e.g. Uttar Pradesh, not Noida)`),
@@ -212,6 +216,8 @@ export const ERRORS = {
   MANUAL_UPLOAD_WRONG_STATE: define(409, (id: string, status: string, action: string) => `Manual upload ${id} is ${status}: it cannot be ${action}`),
   // --- PO verification before Uniware (2026-10-22, constants/po-verify.ts) ---
   PO_NOT_VERIFIED: define(409, (ids: string) => `Verify the PO against the original first: upload(s) ${ids} not verified yet`),
+  /** 2026-12-22 (PM: Finance verifies): verify / reject need the special permission 'PO verification: verify / reject'. */
+  VERIFY_NOT_ALLOWED: define(403, () => 'Only Finance (or admin, developer, or a role with "PO verification: verify / reject") can verify or reject a PO'),
   VERIFY_NOT_READY: define(409, (id: string, status: string) => `Upload ${id} cannot be verified: it is ${status}, only processed (completed) POs are checked`),
   ALREADY_VERIFIED: define(409, (id: string) => `Upload ${id} is already verified`),
   INTAKE_CHANNEL_NOT_FOUND: define(404, (channel: string) => `No channel "${channel}" that comes by email or API`),
