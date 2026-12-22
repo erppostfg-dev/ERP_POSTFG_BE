@@ -191,7 +191,8 @@ export interface PreflightRow {
 }
 export interface PreflightResult { results: PreflightRow[]; prescreen: PrescreenStats; settledLocally: number; hitApi: number; refundCopyOnly: true; eligible: string[] }
 
-export const preflight = async (codes: string[], cooldownDays: number, cutoffs: Cutoffs): Promise<PreflightResult> => {
+/** `progress(n)` = codes settled so far (long job: the screen shows n / total). */
+export const preflight = async (codes: string[], cooldownDays: number, cutoffs: Cutoffs, progress: (done: number) => void = () => undefined): Promise<PreflightResult> => {
   const { out: pre, stats } = await prescreen(codes, cooldownDays, cutoffs);
   for (const [c, v] of cutoffs) if (v === null && codes.includes(c) && !pre.has(c)) pre.set(c, { verdict: O.SKIPPED_BAD_DATE, detail: T.BAD_DATE });
   const survivors = codes.filter((c) => !pre.has(c));
@@ -201,6 +202,7 @@ export const preflight = async (codes: string[], cooldownDays: number, cutoffs: 
   let uc: RepunchUc | null = null;
   for (const code of codes) {
     const p = pre.get(code);
+    progress(results.length);
     if (p) { results.push({ code, verdict: p.verdict, detail: p.detail, willPunch: false, settledLocally: true }); continue; }
     try {
       uc ??= repunchUc();

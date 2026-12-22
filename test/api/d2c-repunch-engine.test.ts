@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Response } from 'supertest';
 import { env } from '../../src/config/env';
 import { closeInterruptedRuns, repunchWorkerIdle } from '../../src/modules/d2c-repunch/engine';
 import { setRepunchClient, type CreateResult, type RepunchUc } from '../../src/modules/d2c-repunch/uc-client';
@@ -7,7 +8,7 @@ import { closeDb, count, insert, resetDb, rows } from '../helpers/db';
 import { covers } from '../helpers/routes';
 
 covers([
-  'GET /d2c-repunch/engine/config', 'POST /d2c-repunch/engine/preflight', 'POST /d2c-repunch/engine/run',
+  'GET /d2c-repunch/engine/config', 'POST /d2c-repunch/engine/preflight', 'GET /d2c-repunch/engine/preflight/:jobId', 'POST /d2c-repunch/engine/run',
   'GET /d2c-repunch/engine/runs', 'GET /d2c-repunch/engine/runs/:runId', 'POST /d2c-repunch/engine/runs/:runId/stop',
 ]);
 
@@ -61,7 +62,21 @@ beforeEach(async () => {
 afterEach(() => { setRepunchClient(null); sw.createEnabled = false; });
 afterAll(closeDb);
 
-const preflight = (cookie: string, body: Obj) => api().post('/api/v1/d2c-repunch/engine/preflight').set('Cookie', cookie).send(body);
+
+/** 2026-12-22: Run checks is a long job (202 + jobId); wait for it and answer like the old call (200 + the result). */
+const viaJob = async (start: () => Promise<{ status: number; body: Response['body'] }>, base: string, cookie: string): Promise<{ status: number; body: Response['body'] }> => {
+  const r = await start();
+  if (r.status !== 202) return r;
+  for (let i = 0; i < 200; i++) {
+    const j = await api().get(`${base}/${r.body.data.jobId}`).set('Cookie', cookie);
+    if (j.status !== 200) return j;
+    if (j.body.data.status === 'done') return { status: 200, body: { data: j.body.data.result } };
+    if (j.body.data.status === 'failed') return { status: 500, body: { error: j.body.data.error } };
+    await new Promise((ok) => setTimeout(ok, 20));
+  }
+  throw new Error('check job did not finish');
+};
+const preflight = (cookie: string, body: Obj) => viaJob(() => api().post('/api/v1/d2c-repunch/engine/preflight').set('Cookie', cookie).send(body), '/api/v1/d2c-repunch/engine/preflight', cookie);
 const run = (cookie: string, body: Obj) => api().post('/api/v1/d2c-repunch/engine/run').set('Cookie', cookie).send(body);
 
 describe('access + config', () => {
@@ -82,6 +97,22 @@ describe('access + config', () => {
 });
 
 describe('preflight', () => {
+  it('runs as a long job: 202 + jobId at once, progress up to the total, only its starter reads it', async () => {
+    const me = await loginAs('d2c-logistics');
+    const other = await loginAs('admin');
+    const start = await api().post('/api/v1/d2c-repunch/engine/preflight').set('Cookie', me.cookie).send({ pairs: PASTE, reason: 'Intransit_delay' });
+    expect(start.status).toBe(202);
+    expect(start.body.data).toMatchObject({ status: 'running', done: 0, result: null });
+    const url = `/api/v1/d2c-repunch/engine/preflight/${start.body.data.jobId}`;
+    expect((await api().get(url).set('Cookie', other.cookie)).body.error.code).toBe('LONG_JOB_NOT_FOUND');
+    expect((await api().get('/api/v1/d2c-repunch/engine/preflight/nope').set('Cookie', me.cookie)).status).toBe(404);
+    let j = (await api().get(url).set('Cookie', me.cookie)).body.data;
+    for (let i = 0; i < 200 && j.status === 'running'; i++) { await new Promise((ok) => setTimeout(ok, 20)); j = (await api().get(url).set('Cookie', me.cookie)).body.data; }
+    expect(j.status).toBe('done');
+    expect(j.done).toBe(j.total);
+    expect(j.result.results.length).toBe(j.total);
+  });
+
   it('checks in order: copy, refund copy, Uniware; ticket only for the punchable codes; nothing written', async () => {
     const me = await loginAs('d2c-logistics');
     const r = await preflight(me.cookie, { pairs: PASTE, reason: 'Intransit_delay' });
