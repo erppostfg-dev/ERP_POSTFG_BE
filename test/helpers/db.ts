@@ -55,3 +55,14 @@ export const count = async (table: string, where = '1 = 1', params: unknown[] = 
 export const closeDb = async (): Promise<void> => {
   if (AppDataSource.isInitialized) await AppDataSource.destroy();
 };
+
+/**
+ * Give roles a special permission for this test (resetDb puts the seeded grants back). 2026-12-22: verify / reject need
+ * po-verify:verify (Finance); tests written before that verify as Operations Executive / Manager and get it here.
+ */
+export const grantCapability = async (roles: string[], key: string): Promise<void> => {
+  const ds = await db();
+  for (const role of roles) {
+    await ds.query('INSERT INTO page_permissions (role, page_slug, access_level) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE access_level = VALUES(access_level)', [role, key, 'editor']);
+  }
+};

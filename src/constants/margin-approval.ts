@@ -28,8 +28,8 @@ export type MarginRequestSource = (typeof MARGIN_REQUEST_SOURCE)[keyof typeof MA
 export const MARGIN_APPROVAL = {
   /** Layer 1: Operations Manager (admin / developer may act too). */
   L1_ROLES: ['operations-manager', ROLES.ADMIN, ROLES.DEVELOPER] as readonly string[],
-  /** Layer 2, the final approval: Admin (developer may act too). */
-  L2_ROLES: [ROLES.ADMIN, ROLES.DEVELOPER] as readonly string[],
+  /** Layer 2, the final approval: Finance (2026-12-22, PM; was Admin). Admin / developer may still act as backup. */
+  L2_ROLES: ['finance', ROLES.ADMIN, ROLES.DEVELOPER] as readonly string[],
   /** How many approvals each kind needs (add = new channel SKU: one; edit = existing row's margin / rate: two). */
   APPROVALS_NEEDED: { add: 1, edit: 2 } as Readonly<Record<MarginRequestKind, 1 | 2>>,
   /** The Masters edit form keys that need the approvals (master_channel_skus margin / rate_after_margin). */
@@ -39,7 +39,7 @@ export const MARGIN_APPROVAL = {
     ASKED: 'you asked for this change',
     ADD_ROLE: 'a new channel SKU is approved by Operations Manager or Admin',
     STEP1_ROLE: 'step 1 is for Operations Manager',
-    STEP2_ROLE: 'the final approval is for Admin',
+    STEP2_ROLE: 'the final approval is for Finance',
     SAME: 'you approved step 1: the final approval must be someone else',
   },
   /** Names in the 403 "Only <roles> can give <step>". */

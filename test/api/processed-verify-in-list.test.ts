@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, resetDb } from '../helpers/db';
+import { closeDb, resetDb, grantCapability } from '../helpers/db';
 import { bigBasketPo, seedMasters, type Masters } from '../helpers/fixtures';
 import { runPo } from '../helpers/po-flow';
 
@@ -15,6 +15,7 @@ let reviewer: TestLogin;
 
 beforeEach(async () => {
   await resetDb();
+  await grantCapability(['operations-executive', 'operations-manager'], 'po-verify:verify');
   m = await seedMasters();
   reviewer = await loginAs('operations-executive');
 });

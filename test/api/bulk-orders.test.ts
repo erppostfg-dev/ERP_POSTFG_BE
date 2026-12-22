@@ -16,7 +16,7 @@ import { BulkBuyerOrgs1796600000000 } from '../../src/migrations/1796600000000-B
 import { MARKETING_UNIT_PRICE } from '../../src/constants';
 import { runPoSyncPass } from '../../src/modules/po-uniware-sync/sync.service';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, count, db, insert, resetDb, rows } from '../helpers/db';
+import { closeDb, count, db, insert, resetDb, rows, grantCapability } from '../helpers/db';
 import { s3Objects } from '../helpers/fake-s3';
 import { covers } from '../helpers/routes';
 
@@ -90,6 +90,7 @@ const asTeam = async (id: string) => (await api().get(`/api/v1/po-review/bulk-or
 
 beforeEach(async () => {
   await resetDb();
+  await grantCapability(['operations-executive', 'operations-manager'], 'po-verify:verify');
   const now = new Date();
   skuA = await insert('master_skus', { pep_code: 'SKU_A', brand_name: 'mCaffeine', product_name: 'Coffee Body Scrub 100g', mrp: 100, ean_code: '8900000000011', is_active: 1, bulk_orderable: 1, created_at: now, updated_at: now });
   await insert('master_skus', { pep_code: 'SKU_B', brand_name: 'mCaffeine', product_name: 'Coffee Face Wash 100ml', mrp: 349, ean_code: '8900000000028', is_active: 1, bulk_orderable: 1, created_at: now, updated_at: now });
