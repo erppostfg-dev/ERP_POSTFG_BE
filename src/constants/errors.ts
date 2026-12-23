@@ -328,7 +328,11 @@ export const ERRORS = {
   SO_CANCEL_NOT_FOUND: define(404, (id: string) => `Cancel record ${id} not found`),
   SO_CANCEL_NOT_OPEN: define(409, (id: string, status: string) => `Cancel record ${id} is ${status}: nothing to confirm`),
   SO_ACTION_OFF: define(409, (what: string) => `${what} is switched off (Users & Roles > Settings > Sale orders)`),
-  NOT_COPT_APPROVER: define(403, () => 'Only the COPT team (or an admin / developer) can approve or reject a sale order cancel / re-punch'),
+  NOT_COPT_APPROVER: define(403, () => 'Only the COPT team (or an admin / developer) can tick a sale order as cancelled by hand'),
+  // --- Re-punch v2 step 1 (2026-12-23) ---
+  SO_STAGE_BLOCKED: define(409, (code: string, why: string) => `${code} cannot be cancelled or re-punched now: ${why}`),
+  NOT_SO_STAGE_APPROVER: define(403, (waiting: string) => `This request waits for ${waiting}: you cannot approve or reject it (admin / developer can)`),
+  SO_REMARK_REQUIRED: define(400, () => 'Write a remark: it is required for every cancel and re-punch'),
   REVIEW_INCOMPLETE: define(422, (count: number) => `${count} issue(s) are still open: correct them, accept them (where allowed) or reject the PO`),
   // --- PO review approvals (2026-10-15) ---
   SUBMISSION_NOT_FOUND: define(404, (id: string) => `No PO review submission ${id}`),

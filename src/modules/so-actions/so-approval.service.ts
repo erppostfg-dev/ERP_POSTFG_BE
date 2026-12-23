@@ -1,0 +1,141 @@
+import { AppDataSource } from '../../config/data-source';
+import {
+  ERROR_CODES, LOG_SOURCE, PO_TEAM, REVIEW_SUBMISSION_STATUS, REVIEW_SUBMISSION_TYPE, SO_ACTION, SO_NOTIFY, SO_PART,
+  SO_PART_ROLE, SO_STAGE, SoAction, SoApproval, SoPart,
+} from '../../constants';
+import { PoReviewSubmission, ReviewFixes } from '../../entities';
+import { appError } from '../../utils/AppError';
+import { log } from '../../utils/logger';
+import { approveRepunch, rejectDecision } from '../po-review/po-review-repunch.service';
+import { bumpReview } from '../po-review/po-review.live';
+import { peopleWithRoles } from '../po-working/opw-planning';
+import { approveCancel, returnSoRequest, soActionOf } from './so-cancel.service';
+import { approversOf, assertMayDecide, bell, coptPeople, Decider, partNames, partsFor, pendingParts, readStage } from './so-stage';
+import { uniwareStateOf } from './so-state';
+
+/*
+ * Re-punch v2 step 1 (2026-12-23): deciding a sale order cancel / re-punch part by part (constants/so-actions.ts).
+ *   decideSo   approve the parts this person may decide; parts still open = the request waits (bell to them + the
+ *              requester); the last part = the order is read again in Uniware: blocked now -> the request closes
+ *              ('returned'); moved to a stage that needs another manager -> that part is added and waits; else the
+ *              cancel / re-punch runs as before (approveCancel / approveRepunch).
+ *   rejectSo   any open-part approver (or a backup) rejects the whole request.
+ * Requests made before step 1 have no approval record: one Operations part (+ COPT, as they used to decide them).
+ */
+
+const LOG = '[so-approval]';
+const WHAT: Record<SoAction, string> = { cancel: 'Cancel', repunch: 'Re-punch' };
+
+interface Loaded { s: PoReviewSubmission; action: SoAction; approval: SoApproval; code: string; poUid: string; po: string; legacy: boolean }
+
+const legacyApproval = (): SoApproval => ({
+  stage: { source: SO_STAGE.SOURCE.SYNC, readAt: new Date().toISOString(), soStatus: null, packages: [], parts: [SO_PART.OPS], facility: null },
+  parts: [{ part: SO_PART.OPS, status: 'pending', byId: null, by: null, at: null, remark: null }], reason: null, reasonLabel: null,
+});
+
+const load = async (id: string): Promise<Loaded> => {
+  const s = await AppDataSource.getRepository(PoReviewSubmission).findOneBy({ id, type: REVIEW_SUBMISSION_TYPE.APPROVAL });
+  const action = soActionOf(s?.fixes);
+  if (!s || !action) throw appError(ERROR_CODES.SUBMISSION_NOT_FOUND, id);
+  if (s.status !== REVIEW_SUBMISSION_STATUS.PENDING) throw appError(ERROR_CODES.SUBMISSION_NOT_PENDING, id, s.status);
+  const f = s.fixes as ReviewFixes;
+  const code = f.cancel?.fromCode ?? f.repunch?.fromCode ?? '';
+  const poUid = f.cancel?.fromPoUid ?? f.repunch?.fromPoUid ?? '';
+  return { s, action, approval: f.approval ?? legacyApproval(), code, poUid, po: s.poNumber ?? '', legacy: !f.approval };
+};
+
+/** Old requests (no approval record): the COPT team may still decide them, as before step 1. */
+const assertLegacyOrStage = async (x: Loaded, who: Decider & { poTeam?: string | null }): Promise<SoPart[]> => {
+  if (x.legacy && who.poTeam === PO_TEAM.COPT) return pendingParts(x.approval);
+  return assertMayDecide(x.approval, who);
+};
+
+/** Write the approval record (only fixes.approval changes); inside a lock so two managers never overwrite each other. */
+const saveApproval = async (id: string, next: (a: SoApproval) => SoApproval): Promise<SoApproval> => {
+  let out: SoApproval | null = null;
+  await AppDataSource.transaction(async (m) => {
+    const s = await m.getRepository(PoReviewSubmission).findOne({ where: { id, type: REVIEW_SUBMISSION_TYPE.APPROVAL }, lock: { mode: 'pessimistic_write' } });
+    if (!s) throw appError(ERROR_CODES.SUBMISSION_NOT_FOUND, id);
+    if (s.status !== REVIEW_SUBMISSION_STATUS.PENDING) throw appError(ERROR_CODES.SUBMISSION_NOT_PENDING, id, s.status);
+    const f = s.fixes as ReviewFixes;
+    out = next(f.approval ?? legacyApproval());
+    await m.getRepository(PoReviewSubmission).save({ ...s, fixes: { ...f, approval: out } });
+  });
+  return out as unknown as SoApproval;
+};
+
+const approve = (a: SoApproval, parts: SoPart[], who: Decider, remark: string | null): SoApproval => ({
+  ...a,
+  parts: a.parts.map((p) => (p.status === 'pending' && parts.includes(p.part) ? { ...p, status: 'approved', byId: who.id, by: who.email, at: new Date().toISOString(), remark } : p)),
+});
+
+const opsManagers = () => peopleWithRoles([SO_PART_ROLE.ops]);
+
+export interface SoDecision { status: string; submissionId: string; approvedParts: SoPart[]; waitingFor: SoPart[]; saleOrderCode?: string; uniware?: string }
+
+/** Approve the parts this person may decide; the last part runs the cancel / re-punch. */
+export const decideSo = async (id: string, who: Decider & { poTeam?: string | null }, remark?: string): Promise<SoDecision> => {
+  const x = await load(id);
+  const mine = await assertLegacyOrStage(x, who);
+  const what = WHAT[x.action];
+  const left = pendingParts(x.approval).filter((p) => !mine.includes(p));
+  if (left.length) {
+    await saveApproval(id, (a) => approve(a, mine, who, remark ?? null));
+    const text = SO_NOTIFY.PART_DONE(what, x.code, partNames(mine), who.email, partNames(left));
+    for (const p of left) await bell(await approversOf(p, x.approval.stage.facility), text, SO_STAGE.LINK, who.id);
+    await bell(x.s.submittedBy ? [x.s.submittedBy] : [], text, SO_STAGE.PROCESSED_LINK, who.id);
+    log.info(LOG_SOURCE.APP, `${LOG} request ${id}: ${partNames(mine)} approved by ${who.email}; waiting for ${partNames(left)}`);
+    bumpReview();
+    return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId: id, approvedParts: mine, waitingFor: left };
+  }
+
+  // the last part: is the order still where it was? (no hold in Uniware yet, so it may have moved on)
+  if (!x.legacy) {
+    const stage = await readStage(x.code, x.approval.stage.facility, await uniwareStateOf(x.poUid, x.code));
+    if (stage.blocked) {
+      await bell(x.s.submittedBy ? [x.s.submittedBy] : [], SO_NOTIFY.RETURNED(what, x.code, stage.blocked), SO_STAGE.PROCESSED_LINK, who.id);
+      return returnSoRequest(id, appError(ERROR_CODES.SO_STAGE_BLOCKED, x.code, stage.blocked));
+    }
+    const done = x.approval.parts.filter((p) => p.status === 'approved').map((p) => p.part).concat(mine);
+    const added = stage.info.parts.filter((p) => !done.includes(p));
+    if (added.length) {
+      // the same person may decide the new part too (e.g. an admin): approved at once, else it waits for its manager
+      const mineNow = await partsFor({ ...x.approval, stage: stage.info, parts: added.map((part) => ({ part, status: 'pending' as const, byId: null, by: null, at: null, remark: null })) }, who);
+      if (mineNow.length !== added.length) {
+        await saveApproval(id, (a) => {
+          const next = approve(a, mine, who, remark ?? null);
+          return { ...next, stage: stage.info, parts: [...next.parts, ...added.map((part) => ({ part, status: 'pending' as const, byId: null, by: null, at: null, remark: null }))] };
+        });
+        const text = SO_NOTIFY.MOVED(what, x.code, partNames(added));
+        for (const p of added) await bell(await approversOf(p, stage.info.facility), text, SO_STAGE.LINK, who.id);
+        await bell(x.s.submittedBy ? [x.s.submittedBy] : [], text, SO_STAGE.PROCESSED_LINK, who.id);
+        log.info(LOG_SOURCE.APP, `${LOG} request ${id}: order moved in Uniware, now also waits for ${partNames(added)}`);
+        bumpReview();
+        return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId: id, approvedParts: mine, waitingFor: added };
+      }
+      mine.push(...added);
+    }
+  }
+
+  const by = { id: who.id, email: who.email };
+  const result = x.action === SO_ACTION.CANCEL ? await approveCancel(id, by, remark) : await approveRepunch(id, by, remark);
+  // the record shows who approved each part (the request is decided now: a plain update)
+  const s = await AppDataSource.getRepository(PoReviewSubmission).findOneBy({ id });
+  if (s?.fixes) {
+    const a = s.fixes.approval ?? legacyApproval();
+    await AppDataSource.getRepository(PoReviewSubmission).save({ ...s, fixes: { ...s.fixes, approval: approve(a, pendingParts(a), who, remark ?? null) } });
+  }
+  const text = SO_NOTIFY.APPROVED(what, x.code, who.email);
+  await bell([...(x.s.submittedBy ? [x.s.submittedBy] : []), ...(await coptPeople()), ...(await opsManagers())], text, SO_STAGE.PROCESSED_LINK, who.id);
+  return { ...result, status: REVIEW_SUBMISSION_STATUS.APPROVED, submissionId: id, approvedParts: mine, waitingFor: [], saleOrderCode: result.saleOrderCode ?? undefined };
+};
+
+/** Reject the whole request (any open part's approver, or a backup). */
+export const rejectSo = async (id: string, remark: string, who: Decider & { poTeam?: string | null }) => {
+  const x = await load(id);
+  await assertLegacyOrStage(x, who);
+  const out = await rejectDecision(id, remark, { id: who.id, email: who.email });
+  const text = SO_NOTIFY.REJECTED(WHAT[x.action], x.code, who.email, remark);
+  await bell([...(x.s.submittedBy ? [x.s.submittedBy] : []), ...(await coptPeople()), ...(await opsManagers())], text, SO_STAGE.PROCESSED_LINK, who.id);
+  return out;
+};

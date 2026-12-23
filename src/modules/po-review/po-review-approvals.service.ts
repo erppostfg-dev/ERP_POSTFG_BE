@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { APPROVAL_KIND, ApprovalKind, ERROR_CODES, IST_OFFSET_MS, REVIEW_SUBMISSION_STATUS, REVIEW_SUBMISSION_TYPE, ReviewSubmissionStatus, TABLES } from '../../constants';
+import { APPROVAL_KIND, ApprovalKind, ERROR_CODES, IST_OFFSET_MS, REVIEW_SUBMISSION_STATUS, REVIEW_SUBMISSION_TYPE, ReviewSubmissionStatus, TABLES, SoApproval, SoPart } from '../../constants';
 import { ReviewFixes } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { getPoReview, PoReviewDetail } from './po-review.service';
@@ -35,6 +35,10 @@ export interface ApprovalListItem {
   repunch: { fromCode: string; toCode: string; reason: string; note: string | null; codeOnly: boolean; removedLines: number } | null;
   /** Cancel of the sale order from POST FG (2026-12-16): the code, the PO Overview cancel status, note, Uniware's last status. */
   cancel: { fromCode: string; status: string; note: string | null; uniwareStatus: string | null } | null;
+  /** Re-punch v2 step 1 (2026-12-23): the order's stage at the request and each approver part (null = a PO review, or an
+   *  older request). `myParts` (the parts the person looking may decide) is added per person by the route. */
+  soApproval: SoApproval | null;
+  myParts?: SoPart[];
   /** Submitted after the PO was reopened from Rejected (2026-11-03): the tag + the rejection it undid. */
   reopened: { rejectedReason: string | null; rejectedFrom: string | null } | null;
   /** Issues the reviewer resolved (fixed or accepted). */
@@ -139,6 +143,7 @@ const toItem = (r: Row): ApprovalListItem => {
     fixedIssues: fixedIssuesOf(fixes),
     masterUpdates: masterUpdatesOf(fixes),
     cancel: fixes?.cancel ? { fromCode: fixes.cancel.fromCode, status: fixes.cancel.status, note: fixes.cancel.note, uniwareStatus: fixes.cancel.uniwareStatus } : null,
+    soApproval: fixes?.approval ?? null,
     repunch: fixes?.repunch
       ? { fromCode: fixes.repunch.fromCode, toCode: fixes.repunch.toCode, reason: fixes.repunch.reasonLabel, note: fixes.repunch.note, codeOnly: fixes.repunch.codeOnly, removedLines: fixes.repunch.removedLines.length }
       : null,

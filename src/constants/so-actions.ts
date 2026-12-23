@@ -62,7 +62,7 @@ export const SO_CANCEL_HOW_LABEL: Record<SoCancelHow, string> = {
 };
 
 /** Body fields of POST /po-review/:uploadId/cancel. */
-export const SO_CANCEL_BODY = { STATUS: 'status', NOTE: 'note' } as const;
+export const SO_CANCEL_BODY = { STATUS: 'status', REASON: 'reason', NOTE: 'note' } as const;
 
 /*
  * Settings > Sale orders (2026-12-16, user): Re-punch on / off, Cancel on / off, and for each "needs approval". One set
@@ -84,3 +84,99 @@ export type SoSettings = Record<SoSettingKey, boolean> & {
   updatedBy: string | null; updatedAt: string | null;
   history: { field: SoSettingKey; to: boolean; by: string; at: string }[];
 };
+
+/*
+ * Re-punch v2 step 1 (PRD tab 'B2B Order Repunching' + the PM's answers, 2026-12-23):
+ *   - the request reads the sale order LIVE in Uniware (saleorder/get, read only) and blocks a dispatched / complete one;
+ *   - the approver follows the order's stage: package CREATED (or no package yet on a CREATED order) = Operations Manager,
+ *     PICKING / PICKED / PACKED / READY_TO_SHIP (or PROCESSING with no package) = Warehouse Manager; packages in both
+ *     stages = both approve, each their part; one rejection rejects the request; nothing happens until every part says yes;
+ *   - the Warehouse Manager decides only for their own warehouses (user_facilities), all when none is assigned;
+ *   - admin / developer stay as backup (may decide every part); COPT no longer approves, gets a bell for every request
+ *     and still ticks "cancelled by hand";
+ *   - a reason (fixed list) and a remark are required for every cancel and re-punch.
+ * Not in step 1: hold / unhold, switch facility (Uniware admin first), linked orders, portal requests.
+ */
+export const SO_REASON = {
+  PRICE: 'price_issue',
+  WRONG_FACILITY: 'wrong_facility',
+  WRONG_SKU_QTY: 'wrong_sku_or_quantity',
+  ORDER_CHANGED: 'order_changed',
+  ADDRESS: 'address_or_receiver_change',
+  DUPLICATE: 'duplicate_order',
+  CHANNEL_CANCELLED: 'channel_cancelled_po',
+  OTHER: 'other',
+} as const;
+export type SoReason = (typeof SO_REASON)[keyof typeof SO_REASON];
+export const SO_REASON_LABEL: Record<SoReason, string> = {
+  price_issue: 'Price issue',
+  wrong_facility: 'Wrong facility',
+  wrong_sku_or_quantity: 'Wrong SKU or quantity',
+  order_changed: 'Order changed by customer or channel',
+  address_or_receiver_change: 'Address or receiver change',
+  duplicate_order: 'Duplicate order',
+  channel_cancelled_po: 'Channel cancelled the PO',
+  other: 'Others',
+};
+/** Which request each reason may be used for (PRD table "Reasons and remarks"). */
+export const SO_REASON_FOR: Record<SoReason, readonly SoAction[]> = {
+  price_issue: [SO_ACTION.CANCEL, SO_ACTION.REPUNCH],
+  wrong_facility: [SO_ACTION.REPUNCH],
+  wrong_sku_or_quantity: [SO_ACTION.CANCEL, SO_ACTION.REPUNCH],
+  order_changed: [SO_ACTION.CANCEL, SO_ACTION.REPUNCH],
+  address_or_receiver_change: [SO_ACTION.REPUNCH],
+  duplicate_order: [SO_ACTION.CANCEL],
+  channel_cancelled_po: [SO_ACTION.CANCEL],
+  other: [SO_ACTION.CANCEL, SO_ACTION.REPUNCH],
+};
+export const soReasonsFor = (action: SoAction): { value: SoReason; label: string }[] =>
+  (Object.keys(SO_REASON_LABEL) as SoReason[]).filter((r) => SO_REASON_FOR[r].includes(action)).map((value) => ({ value, label: SO_REASON_LABEL[value] }));
+
+/** Who approves which part of a request. */
+export const SO_PART = { OPS: 'ops', WAREHOUSE: 'warehouse' } as const;
+export type SoPart = (typeof SO_PART)[keyof typeof SO_PART];
+export const SO_PART_LABEL: Record<SoPart, string> = { ops: 'Operations Manager', warehouse: 'Warehouse Manager' };
+/** The role of each part (admin / developer decide every part as backup: APPROVER_ROLES). */
+export const SO_PART_ROLE: Record<SoPart, string> = { ops: 'operations-manager', warehouse: 'warehouse-manager' };
+
+export const SO_STAGE = {
+  /** Package statuses Operations decides (the floor has not started). */
+  OPS_PACKAGES: ['CREATED'] as readonly string[],
+  /** Package statuses the warehouse decides (the floor may be working on it). */
+  WAREHOUSE_PACKAGES: ['PICKING', 'PICKED', 'PACKED', 'READY_TO_SHIP'] as readonly string[],
+  /** Packages left out of the decision (they are gone already). */
+  IGNORED_PACKAGES: ['CANCELLED'] as readonly string[],
+  /** Sale order statuses that block a request. CANCELLED does not: nothing to cancel, a re-punch / close is still allowed. */
+  BLOCKED_ORDER: ['COMPLETE'] as readonly string[],
+  CANCELLED: 'CANCELLED',
+  PROCESSING: 'PROCESSING',
+  /** Where the answer came from: Uniware now, the PO sync's last read (Uniware not reachable / laptop), never in Uniware. */
+  SOURCE: { LIVE: 'live', SYNC: 'sync', NONE: 'not_in_uniware' } as const,
+  /** Approvals link in the bells. */
+  LINK: '/approvals',
+  PROCESSED_LINK: '/operations/po-review?tab=processed',
+} as const;
+export type SoStageSource = (typeof SO_STAGE.SOURCE)[keyof typeof SO_STAGE.SOURCE];
+
+/** The order's stage when the request was raised (or re-read at the last approval). */
+export interface SoStageInfo {
+  source: SoStageSource;
+  readAt: string;
+  soStatus: string | null;
+  packages: { code: string; status: string }[];
+  parts: SoPart[];
+  facility: string | null;
+}
+export interface SoPartDecision { part: SoPart; status: 'pending' | 'approved'; byId: number | null; by: string | null; at: string | null; remark: string | null }
+/** Stored in po_review_submissions.fixes.approval (JSON, no migration). */
+export interface SoApproval { stage: SoStageInfo; parts: SoPartDecision[]; reason: SoReason | null; reasonLabel: string | null }
+
+export const SO_NOTIFY = {
+  ASKED: (what: string, code: string, po: string, part: string) => `${what} of ${code} (PO ${po}) waits for you (${part})`,
+  ASKED_COPT: (what: string, code: string, po: string, by: string, reason: string) => `${what} of ${code} (PO ${po}) asked by ${by}: ${reason}`,
+  PART_DONE: (what: string, code: string, part: string, by: string, waiting: string) => `${what} of ${code}: ${part} part approved by ${by}; waiting for ${waiting}`,
+  APPROVED: (what: string, code: string, by: string) => `${what} of ${code} approved by ${by}`,
+  REJECTED: (what: string, code: string, by: string, remark: string) => `${what} of ${code} rejected by ${by}: ${remark}`,
+  RETURNED: (what: string, code: string, why: string) => `${what} of ${code} closed without a change: ${why}`,
+  MOVED: (what: string, code: string, part: string) => `${what} of ${code}: the order moved on in Uniware, now the ${part} must approve too`,
+} as const;
