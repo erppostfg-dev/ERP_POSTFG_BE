@@ -333,6 +333,11 @@ export const ERRORS = {
   SO_STAGE_BLOCKED: define(409, (code: string, why: string) => `${code} cannot be cancelled or re-punched now: ${why}`),
   NOT_SO_STAGE_APPROVER: define(403, (waiting: string) => `This request waits for ${waiting}: you cannot approve or reject it (admin / developer can)`),
   SO_REMARK_REQUIRED: define(400, () => 'Write a remark: it is required for every cancel and re-punch'),
+  /** Re-punch v2 step 2 (2026-12-23): cancel / change requests from the Bulk portal. */
+  SO_PORTAL_OFF: define(403, () => 'Asking to cancel or change a placed order is switched off (ask our team)'),
+  SO_PORTAL_NO_SALE_ORDER: define(409, (po: string) => `${po} has no sale order yet: edit or cancel the order itself instead (reload it)`),
+  SO_PORTAL_CHANGE_ONE: define(400, () => 'Pick one receiver for a change: each receiver has its own sale order'),
+  SO_PORTAL_BAD_LINES: define(400, (why: string) => `Change not possible: ${why}`),
   REVIEW_INCOMPLETE: define(422, (count: number) => `${count} issue(s) are still open: correct them, accept them (where allowed) or reject the PO`),
   // --- PO review approvals (2026-10-15) ---
   SUBMISSION_NOT_FOUND: define(404, (id: string) => `No PO review submission ${id}`),

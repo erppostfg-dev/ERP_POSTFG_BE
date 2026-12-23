@@ -1,3 +1,4 @@
+import { applyBulkChange, BulkChangeLine } from '../bulk-orders/bulk-process.service';
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
@@ -111,6 +112,8 @@ interface StoredPlan extends Plan {
   fromCode: string;
   toCode: string;
   attempt: number;
+  /** Step 2: a bulk order's lines lowered / removed on approval. */
+  bulkChange?: BulkChangeLine[];
 }
 
 export interface RepunchLine {
@@ -420,7 +423,9 @@ export const checkRepunch = async (uploadId: string, body: RepunchBody): Promise
 
 // ---- request -------------------------------------------------------------------------------------------------------
 
-export const requestRepunch = async (uploadId: string, body: RepunchBody, by: Actor): Promise<{ status: string; submissionId: string; nextCode: string; approval: SoApproval }> => {
+export const requestRepunch = async (
+  uploadId: string, body: RepunchBody, by: Actor, opts: { portal?: boolean; bulkChange?: BulkChangeLine[] } = {},
+): Promise<{ status: string; submissionId: string; nextCode: string; approval: SoApproval }> => {
   const r = await ready(uploadId);
   if (r.blocked) throw r.blocked;
   const bulk = isBulk(r.upload);
@@ -437,9 +442,11 @@ export const requestRepunch = async (uploadId: string, body: RepunchBody, by: Ac
   // re-punch v2 step 1: the order as it is in Uniware NOW decides whether it may go ahead and who approves
   const stage = await readStage(r.code, r.facility, r.state);
   if (stage.blocked) throw appError(ERROR_CODES.SO_STAGE_BLOCKED, r.code, stage.blocked);
-  const approval = newApproval(stage.info, body.reason, reasonLabel(body.reason));
+  const approval = { ...newApproval(stage.info, body.reason, reasonLabel(body.reason)), ...(opts.portal ? { portal: true } : {}) };
+  // step 2: a bulk order's lines lowered / removed (asked from the portal; checked by the caller)
+  const bulkChange = bulk && opts.bulkChange?.length ? opts.bulkChange : undefined;
   const stored: StoredPlan = {
-    ...plan, repunch: true, reason: body.reason, note: body.note ?? null,
+    ...plan, repunch: true, reason: body.reason, note: body.note ?? null, ...(bulkChange ? { bulkChange } : {}),
     fromPoUid: String(r.upload.poUid), fromCode: r.code, toCode: r.toCode, attempt: r.attempt,
   };
   const fixes: ReviewFixes = {
@@ -453,7 +460,8 @@ export const requestRepunch = async (uploadId: string, body: RepunchBody, by: Ac
       reason: body.reason, reasonLabel: reasonLabel(body.reason), note: body.note ?? null,
       fromCode: r.code, toCode: r.toCode, attempt: r.attempt, fromPoUid: String(r.upload.poUid),
       removedLines: diff.removed.map((l) => ({ lineNo: l.lineNo, channelSku: l.channelSkuCode || null, description: l.description || null })),
-      codeOnly: !diff.location && !diff.lines.length && !diff.removed.length,
+      codeOnly: !bulkChange && !diff.location && !diff.lines.length && !diff.removed.length,
+      ...(bulkChange ? { bulkChange } : {}),
     },
     approval,
   };
@@ -605,7 +613,9 @@ const approveBulkRepunch = async (
       oldValue: plan.fromCode, newValue: code, remark: REPUNCH.LOG_REMARK(plan.fromCode, code, reasonLabel(plan.reason)).slice(0, PO_REVIEW_REMARK_MAX),
     });
     await m.getRepository(PoReviewSubmission).save({ ...locked, status: REVIEW_SUBMISSION_STATUS.APPROVED, decidedBy: by.id, decidedAt: now, decisionRemark: remark ?? null, poUid, saleOrderCode: code });
-    await writeS3Text(csvUrl, csvWithCode(oldCsv, plan.fromCode, code));
+    // step 2: a change asked from the portal = the lines lowered / removed + the PO and CSV made again; else the code only
+    const csv = plan.bulkChange?.length ? await applyBulkChange(m, upload, poUid, plan.bulkChange, code, by, now) : csvWithCode(oldCsv, plan.fromCode, code);
+    await writeS3Text(csvUrl, csv);
     await m.getRepository(PoUpload).update({ id: upload.id }, { uniwareCsvUrl: csvUrl, csvDownloadedAt: null, csvDownloadedBy: null, uniwareUploadedAt: null, uniwareUploadedBy: null, completedAt: now });
     await recordUniwareCancel(m, { upload, poUid, submissionId: id, action: SO_ACTION.REPUNCH, code: plan.fromCode, newCode: code, facility, state, by });
     await bulkFollow(m, poUid, SO_ACTION.REPUNCH, plan.fromCode, code, by, plan.note);

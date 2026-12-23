@@ -34,6 +34,7 @@ import {
   verifyInstitutionCustomerGstin,
 } from '../modules/bulk-orders/bulk-institution-customers.service';
 import { sendDocument } from './bulk-documents.send';
+import { askFromPortal, portalRequests } from '../modules/so-actions/so-portal.service';
 
 /*
  * Bulk Orders portal step 1 (2026-11-11, constants/bulk-orders.ts, modules/bulk-orders). Signed in; access = the
@@ -132,6 +133,9 @@ router.get(BULK_ORDERS.ROUTES.SETTINGS, requireAuth, send((req) => listBulkSetti
 router.put(BULK_ORDERS.ROUTES.SETTING, requireAuth, send((req) => updateBulkSetting(actor(req), String(req.params.type), body(req))));
 // v2 piece 3: the requester reminds our team to place it
 router.post(BULK_ORDERS.ROUTES.REMIND, requireAuth, send((req) => remindBulkOrder(actor(req), String(req.params.id))));
+// re-punch v2 step 2 (2026-12-23): ask to cancel / change a placed order (sale order made) -> the same approval as in POST FG
+router.post(BULK_ORDERS.ROUTES.SO_REQUEST, requireAuth, send((req) => askFromPortal({ ...actor(req), email: req.auth!.user.email }, String(req.params.id), body(req))));
+router.get(BULK_ORDERS.ROUTES.SO_REQUESTS, requireAuth, send((req) => portalRequests(actor(req), String(req.params.id))));
 router.get(BULK_ORDERS.ROUTES.ONE, requireAuth, send((req) => getBulkOrder(actor(req), String(req.params.id))));
 router.put(BULK_ORDERS.ROUTES.EDIT, requireAuth, send((req) => updateBulkOrder(actor(req), String(req.params.id), body(req))));
 router.post(BULK_ORDERS.ROUTES.CANCEL, requireAuth, send((req) => cancelBulkOrder(actor(req), String(req.params.id), body(req))));

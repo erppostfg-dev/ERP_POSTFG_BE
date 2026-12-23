@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { Brackets, In, IsNull } from 'typeorm';
+import { Brackets, EntityManager, In, IsNull } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
   BULK_BODY as F,
@@ -40,7 +40,7 @@ import { csvOf, poRows, takeSerial } from '../po-pipeline/po-save.service';
 import { ProcessedPo } from '../po-processing/common/processed-po';
 import { bumpReview } from '../po-review/po-review.live';
 import { punchCodeOf, todayIst, ValidatedLine, ValidationResult } from '../po-validation/validate-po';
-import { addEvent, Checker, channelForType, isId, teamBulkOrder } from './bulk-orders.service';
+import { addEvent, Checker, channelForType, isId, teamBulkOrder, totalsOf } from './bulk-orders.service';
 
 /*
  * Bulk Orders step 3b (2026-11-12, user; constants/bulk-orders.ts BULK_SALE): our team (PO review EDITOR) turns an
@@ -545,4 +545,104 @@ export const bulkSendBack = async (uploadId: string, remark: string, by: Process
   void flushChanges();
   bumpReview();
   return { status: UPLOAD_STATUS.REJECTED, issues: 0 };
+};
+
+// ---- re-punch v2 step 2 (2026-12-23): change a placed bulk sale order (lower qty / remove lines) --------------------------
+
+/** One line change of a bulk sale order: `qty` null = remove the line. */
+export interface BulkLineChange { lineNo: number; qty: number | null }
+export interface BulkChangeLine { lineNo: number; pepCode: string; from: number; to: number | null }
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** The receiver + order + lines of a bulk sale order (its saved PO uid). */
+const saleOf = async (m: EntityManager, poUid: string) => {
+  const rec = await m.getRepository(BulkOrderReceiver).findOne({ where: { poUid } });
+  const order = rec ? await m.getRepository(BulkOrder).findOneBy({ id: String(rec.orderId) }) : await m.getRepository(BulkOrder).findOneBy({ poUid });
+  if (!order) return null;
+  const receivers = await m.getRepository(BulkOrderReceiver).find({ where: { orderId: String(order.id) }, order: { receiverNo: 'ASC' } });
+  const several = receivers.length > 1;
+  const all = await m.getRepository(BulkOrderLine).find({ where: { orderId: String(order.id) }, order: { lineNo: 'ASC' } });
+  const lines = several && rec ? all.filter((l) => l.receiverNo === rec.receiverNo) : all;
+  return { order, rec, several, all, lines };
+};
+
+/**
+ * PURE check of a change against the sale order's lines: lower only (1 .. now - 1), remove, one line stays; returns what
+ * changes (for the request + Approvals) or why not.
+ */
+export const describeBulkChange = (lines: Pick<BulkOrderLine, 'lineNo' | 'pepCode' | 'qty'>[], change: BulkLineChange[]): { lines: BulkChangeLine[]; problem: string | null } => {
+  const byNo = new Map(lines.map((l) => [l.lineNo, l]));
+  const out: BulkChangeLine[] = [];
+  const seen = new Set<number>();
+  for (const c of change) {
+    const l = byNo.get(c.lineNo);
+    if (!l) return { lines: [], problem: `line ${c.lineNo} is not on this sale order` };
+    if (seen.has(c.lineNo)) return { lines: [], problem: `line ${c.lineNo} is given twice` };
+    seen.add(c.lineNo);
+    if (c.qty !== null && !(Number.isInteger(c.qty) && c.qty >= 1 && c.qty < l.qty)) return { lines: [], problem: `line ${c.lineNo}: a qty from 1 to ${l.qty - 1} (lower than now), or remove it` };
+    out.push({ lineNo: l.lineNo, pepCode: l.pepCode, from: l.qty, to: c.qty });
+  }
+  if (!out.length) return { lines: [], problem: 'nothing to change: lower a qty or remove a line' };
+  if (lines.every((l) => out.some((o) => o.lineNo === l.lineNo && o.to === null))) return { lines: [], problem: 'at least one line must stay: ask to cancel instead' };
+  return { lines: out.sort((a, b) => a.lineNo - b.lineNo), problem: null };
+};
+
+/** Request time: the change checked against the sale order as it is now. */
+export const checkBulkChange = async (poUid: string, change: BulkLineChange[]): Promise<BulkChangeLine[]> => {
+  const sale = await saleOf(AppDataSource.manager, poUid);
+  if (!sale) throw appError(ERROR_CODES.SO_PORTAL_BAD_LINES, 'its bulk order was not found');
+  const d = describeBulkChange(sale.lines, change);
+  if (d.problem) throw appError(ERROR_CODES.SO_PORTAL_BAD_LINES, d.problem);
+  return d.lines;
+};
+
+/**
+ * Approval time, inside the re-punch's transaction: the bulk order's lines lowered / removed (prices as approved), the
+ * receiver + order totals, the saved PO (header + lines) remade under `code`; returns the new Uniware CSV text.
+ */
+export const applyBulkChange = async (
+  m: EntityManager, upload: PoUpload, poUid: string, change: BulkChangeLine[], code: string, by: { id: number }, now: Date,
+): Promise<string> => {
+  const sale = await saleOf(m, poUid);
+  if (!sale) throw appError(ERROR_CODES.REPUNCH_NOT_READY, upload.id, 'its bulk order was not found');
+  const d = describeBulkChange(sale.lines, change.map((c) => ({ lineNo: c.lineNo, qty: c.to })));
+  if (d.problem) throw appError(ERROR_CODES.REPUNCH_NOT_READY, upload.id, d.problem);
+  const { order, rec } = sale;
+  const remove = d.lines.filter((c) => c.to === null).map((c) => c.lineNo);
+  const lower = new Map(d.lines.filter((c) => c.to !== null).map((c) => [c.lineNo, c.to!]));
+  if (remove.length) await m.getRepository(BulkOrderLine).delete({ orderId: String(order.id), lineNo: In(remove) });
+  const kept = sale.lines.filter((l) => !remove.includes(l.lineNo)).map((l) => {
+    const qty = lower.get(l.lineNo);
+    return qty === undefined ? l : { ...l, qty, lineTotal: round2(Number(l.unitPrice) * qty) };
+  });
+  for (const l of kept.filter((x) => lower.has(x.lineNo))) await m.getRepository(BulkOrderLine).update({ id: l.id }, { qty: l.qty, lineTotal: l.lineTotal });
+  const allNow = sale.all.filter((l) => !remove.includes(l.lineNo)).map((l) => kept.find((k) => k.id === l.id) ?? l);
+  if (rec) await m.getRepository(BulkOrderReceiver).update({ id: rec.id }, { totalUnits: kept.reduce((s, l) => s + l.qty, 0) });
+  await m.getRepository(BulkOrder).update({ id: String(order.id) }, { ...totalsOf(allNow.map((l) => ({ qty: l.qty, mrp: Number(l.mrp), lineTotal: Number(l.lineTotal) }))), updatedAt: now });
+  await addEvent(m, String(order.id), BULK_EVENT.SO_CHANGED, by.id, null, { code, receiverNo: rec?.receiverNo ?? null, lines: d.lines });
+
+  // the saved PO as the sale order now is (the same way processBulkOrder made it)
+  const fac = await m.getRepository(MasterFacility).findOne({ select: { id: true, code: true }, where: { code: rec?.facilityCode ?? order.facilityCode ?? '' } });
+  if (!fac) throw appError(ERROR_CODES.REPUNCH_NOT_READY, upload.id, 'its warehouse is not in the facility master');
+  const sum = (k: 'lineTotal' | 'qty' | 'mrp') => kept.reduce((s, l) => s + (k === 'mrp' ? Number(l.mrp) * l.qty : Number(l[k])), 0);
+  const view: BulkOrder = {
+    ...order, poNumber: upload.poNumber ?? order.poNumber,
+    ...(rec && sale.several ? { receiverName: rec.receiverName, receiverPhone: rec.receiverPhone, addressLine: rec.addressLine, city: rec.city, state: rec.state, pincode: rec.pincode, receiverCount: 1 } : {}),
+    lineCount: kept.length, totalUnits: sum('qty'), totalMrp: round2(sum('mrp')), totalValue: round2(sum('lineTotal')),
+  };
+  const skus = new Map((await cachedPepSkus()).map((s) => [s.pepCode.toUpperCase(), s]));
+  const v = asValidated(view, kept, skus, { facilityCode: fac.code, facilityId: fac.id, uniwareChannel: order.uniwareChannel ?? '', customerCode: rec?.customerCode ?? order.customerCode ?? null });
+  const poDate = todayIst(order.createdAt);
+  const document = String((upload.ocrResult as { processed_json?: string } | null)?.processed_json ?? '');
+  const rows = poRows(v, { today: todayIst(now), now, poDate, expiryDate: null, document });
+  const orders = m.getRepository(MasterPurchaseOrder);
+  const was = await orders.findOneBy({ uid: poUid });
+  const { createdAt: _c, entryDate: _e, statusActive: _a, statusPlanning: _p, ...header } = rows.master;
+  await orders.save({ ...was, ...header, uid: poUid, location: null, locationId: null, orderNo1: code, updatedAt: now });
+  const details = m.getRepository(DetailsPurchaseOrder);
+  await details.delete({ shipmentOrderId: poUid });
+  await details.save(rows.details.map((x) => details.create({ ...x, shipmentOrderId: poUid })));
+  log.info(LOG_SOURCE.APP, `[bulk-orders] ${order.poNumber}: sale order ${code} changed (${d.lines.length} lines) by user ${by.id}`);
+  return csvOf(v, poDate, code);
 };

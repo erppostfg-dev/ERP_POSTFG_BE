@@ -125,7 +125,7 @@ export const bulkFollow = async (m: EntityManager, poUid: string, action: SoActi
 export interface CancelBody { status: string; reason: SoReason; note: string }
 
 /** POST /po-review/:uploadId/cancel (PO review editor): -> Approvals, kind cancel. Nothing changes until approved. */
-export const requestCancel = async (uploadId: string, body: CancelBody, by: SoActor): Promise<{ status: string; submissionId: string; approval: SoApproval }> => {
+export const requestCancel = async (uploadId: string, body: CancelBody, by: SoActor, opts: { portal?: boolean } = {}): Promise<{ status: string; submissionId: string; approval: SoApproval }> => {
   const statuses = await cancelStatuses();
   if (!statuses.includes(body.status)) throw appError(ERROR_CODES.SO_CANCEL_STATUS_INVALID, statuses.join(' / '));
   const r = await soReady(uploadId);
@@ -135,7 +135,7 @@ export const requestCancel = async (uploadId: string, body: CancelBody, by: SoAc
   if (stage.blocked) throw appError(ERROR_CODES.SO_STAGE_BLOCKED, r.code, stage.blocked);
   const note = body.note.trim();
   const reasonLabel = SO_REASON_LABEL[body.reason];
-  const approval = newApproval(stage.info, body.reason, reasonLabel);
+  const approval = { ...newApproval(stage.info, body.reason, reasonLabel), ...(opts.portal ? { portal: true } : {}) };
   const fixes: ReviewFixes = {
     location: null, lines: [], issues: [],
     cancel: { status: body.status, note, fromCode: r.code, fromPoUid: String(r.upload.poUid), uniwareStatus: stage.info.soStatus ?? r.state.status, reason: body.reason, reasonLabel },

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { soReasonsFor } from '../../src/constants';
 import type { SoDetail } from '../../src/modules/po-uniware-sync/sale-order';
 import { mayDecidePart, stageFromSync, stageOf } from '../../src/modules/so-actions/so-stage';
+import { describeBulkChange } from '../../src/modules/bulk-orders/bulk-process.service';
 
 /*
  * Re-punch v2 step 1 (2026-12-23, constants/so-actions.ts SO_STAGE): the order's stage in Uniware decides whether a
@@ -61,5 +62,16 @@ describe('who may decide a part', () => {
   it('reasons follow the PRD table', () => {
     expect(soReasonsFor('cancel').map((r) => r.value)).toEqual(['price_issue', 'wrong_sku_or_quantity', 'order_changed', 'duplicate_order', 'channel_cancelled_po', 'other']);
     expect(soReasonsFor('repunch').map((r) => r.value)).toEqual(['price_issue', 'wrong_facility', 'wrong_sku_or_quantity', 'order_changed', 'address_or_receiver_change', 'other']);
+  });
+});
+
+describe('bulk change (step 2)', () => {
+  const lines = [{ lineNo: 1, pepCode: 'A', qty: 10 }, { lineNo: 2, pepCode: 'B', qty: 3 }];
+  it('lower only, remove, one line stays', () => {
+    expect(describeBulkChange(lines, [{ lineNo: 1, qty: 4 }, { lineNo: 2, qty: null }])).toEqual({ problem: null, lines: [{ lineNo: 1, pepCode: 'A', from: 10, to: 4 }, { lineNo: 2, pepCode: 'B', from: 3, to: null }] });
+    expect(describeBulkChange(lines, [{ lineNo: 1, qty: 10 }]).problem).toContain('lower');
+    expect(describeBulkChange(lines, [{ lineNo: 9, qty: 1 }]).problem).toContain('not on this sale order');
+    expect(describeBulkChange(lines, [{ lineNo: 1, qty: null }, { lineNo: 2, qty: null }]).problem).toContain('cancel');
+    expect(describeBulkChange(lines, []).problem).toContain('nothing');
   });
 });

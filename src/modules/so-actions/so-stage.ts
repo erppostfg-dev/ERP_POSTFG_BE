@@ -8,7 +8,9 @@ import {
 import { MasterFacility, User, UserFacility } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { logError } from '../../utils/classify-error';
+import { sendMail } from '../mail/mailer.service';
 import { sendSystemNotices } from '../notices/notices.service';
+import { getSoSettings } from './so-settings';
 import { peopleWithRoles } from '../po-working/opw-planning';
 import { readSaleOrder, SoDetail } from '../po-uniware-sync/sale-order';
 import { poUniwareClient, UniwarePoster } from '../po-uniware-sync/uniware-client';
@@ -142,13 +144,31 @@ export const approversOf = async (part: SoPart, facility: string | null): Promis
 export const coptPeople = async (): Promise<number[]> =>
   (await AppDataSource.getRepository(User).find({ select: { id: true }, where: { poTeam: PO_TEAM.COPT, status: USER_STATUS.ACTIVE } })).map((u) => u.id);
 
-/** One bell per person (the actor is left out). Never throws: a bell must not undo a decision. */
-export const bell = async (ids: number[], text: string, link: string, except?: number | null): Promise<void> => {
+/**
+ * One message per person (the actor is left out), by Settings > Sale orders (step 2): bell when notifyBell, email when
+ * notifyEmail (one email, everyone in BCC). `link` null = the person asked from the Bulk portal: the email links there.
+ * Never throws: a message must not undo a decision.
+ */
+export const bell = async (ids: number[], text: string, link: string | null, except?: number | null): Promise<void> => {
   try {
     const to = await active([...new Set(ids)].filter((id) => id !== except));
-    if (to.length) await sendSystemNotices(to, text, link);
+    if (!to.length) return;
+    const s = await getSoSettings();
+    if (s.notifyBell) await sendSystemNotices(to, text, link);
+    if (s.notifyEmail) {
+      const emails = (await AppDataSource.getRepository(User).find({ select: { email: true }, where: { id: In(to) } })).map((u) => u.email).filter(Boolean);
+      const url = link ? `${env.auth.frontendOrigin}${link}` : env.auth.bulkPortalUrl;
+      if (emails.length) {
+        void sendMail({
+          to: [], bcc: emails, subject: SO_NOTIFY.SUBJECT(text),
+          text: `${text}
+
+${url}`, html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p><p><a href="${url}">${url}</a></p>`,
+        }).catch((err) => logError(LOG_SOURCE.MAIL, `${LOG} email not sent (the bell has it): ${text}`, err));
+      }
+    }
   } catch (err) {
-    logError(LOG_SOURCE.APP, `${LOG} bell not sent: ${text}`, err);
+    logError(LOG_SOURCE.APP, `${LOG} message not sent: ${text}`, err);
   }
 };
 
