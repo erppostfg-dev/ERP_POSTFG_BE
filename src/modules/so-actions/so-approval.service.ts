@@ -1,9 +1,11 @@
 import { AppDataSource } from '../../config/data-source';
 import {
   ERROR_CODES, LOG_SOURCE, PO_TEAM, REVIEW_SUBMISSION_STATUS, REVIEW_SUBMISSION_TYPE, SO_ACTION, SO_NOTIFY, SO_PART,
-  SO_PART_ROLE, SO_STAGE, SoAction, SoApproval, SoPart,
+  SO_PART_ROLE, SO_REMIND, SO_STAGE, SoAction, SoApproval, SoPart,
 } from '../../constants';
-import { PoReviewSubmission, ReviewFixes } from '../../entities';
+import { env } from '../../config/env';
+import { logError } from '../../utils/classify-error';
+import { PoReviewSubmission, PoUpload, ReviewFixes } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { approveRepunch, rejectDecision } from '../po-review/po-review-repunch.service';
@@ -70,6 +72,13 @@ const approve = (a: SoApproval, parts: SoPart[], who: Decider, remark: string | 
 });
 
 const opsManagers = () => peopleWithRoles([SO_PART_ROLE.ops]);
+/** The requester's link: the portal for a request asked there (null = portal in the email), else Processed. */
+const reqLink = (x: Loaded): string | null => (x.approval.portal ? null : SO_STAGE.PROCESSED_LINK);
+/** Decided: the requester, COPT and the Operations Managers hear it. */
+const tellAll = async (x: Loaded, text: string, actor: number) => {
+  if (x.s.submittedBy) await bell([x.s.submittedBy], text, reqLink(x), actor);
+  await bell([...(await coptPeople()), ...(await opsManagers())].filter((id) => id !== x.s.submittedBy), text, SO_STAGE.PROCESSED_LINK, actor);
+};
 
 export interface SoDecision { status: string; submissionId: string; approvedParts: SoPart[]; waitingFor: SoPart[]; saleOrderCode?: string; uniware?: string }
 
@@ -83,7 +92,7 @@ export const decideSo = async (id: string, who: Decider & { poTeam?: string | nu
     await saveApproval(id, (a) => approve(a, mine, who, remark ?? null));
     const text = SO_NOTIFY.PART_DONE(what, x.code, partNames(mine), who.email, partNames(left));
     for (const p of left) await bell(await approversOf(p, x.approval.stage.facility), text, SO_STAGE.LINK, who.id);
-    await bell(x.s.submittedBy ? [x.s.submittedBy] : [], text, SO_STAGE.PROCESSED_LINK, who.id);
+    await bell(x.s.submittedBy ? [x.s.submittedBy] : [], text, reqLink(x), who.id);
     log.info(LOG_SOURCE.APP, `${LOG} request ${id}: ${partNames(mine)} approved by ${who.email}; waiting for ${partNames(left)}`);
     bumpReview();
     return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId: id, approvedParts: mine, waitingFor: left };
@@ -93,7 +102,7 @@ export const decideSo = async (id: string, who: Decider & { poTeam?: string | nu
   if (!x.legacy) {
     const stage = await readStage(x.code, x.approval.stage.facility, await uniwareStateOf(x.poUid, x.code));
     if (stage.blocked) {
-      await bell(x.s.submittedBy ? [x.s.submittedBy] : [], SO_NOTIFY.RETURNED(what, x.code, stage.blocked), SO_STAGE.PROCESSED_LINK, who.id);
+      await bell(x.s.submittedBy ? [x.s.submittedBy] : [], SO_NOTIFY.RETURNED(what, x.code, stage.blocked), reqLink(x), who.id);
       return returnSoRequest(id, appError(ERROR_CODES.SO_STAGE_BLOCKED, x.code, stage.blocked));
     }
     const done = x.approval.parts.filter((p) => p.status === 'approved').map((p) => p.part).concat(mine);
@@ -108,7 +117,7 @@ export const decideSo = async (id: string, who: Decider & { poTeam?: string | nu
         });
         const text = SO_NOTIFY.MOVED(what, x.code, partNames(added));
         for (const p of added) await bell(await approversOf(p, stage.info.facility), text, SO_STAGE.LINK, who.id);
-        await bell(x.s.submittedBy ? [x.s.submittedBy] : [], text, SO_STAGE.PROCESSED_LINK, who.id);
+        await bell(x.s.submittedBy ? [x.s.submittedBy] : [], text, reqLink(x), who.id);
         log.info(LOG_SOURCE.APP, `${LOG} request ${id}: order moved in Uniware, now also waits for ${partNames(added)}`);
         bumpReview();
         return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId: id, approvedParts: mine, waitingFor: added };
@@ -118,6 +127,10 @@ export const decideSo = async (id: string, who: Decider & { poTeam?: string | nu
   }
 
   const by = { id: who.id, email: who.email };
+  // PM point 8 + follow-up 2: a CSV never downloaded is simply replaced (nothing to cancel in Uniware); downloaded but
+  // never seen there = the new CSV + a warning not to upload the old file
+  const up = await AppDataSource.getRepository(PoUpload).findOne({ select: { id: true, csvDownloadedAt: true }, where: { id: x.s.uploadId } });
+  const oldCsvTaken = !!up?.csvDownloadedAt && !(await uniwareStateOf(x.poUid, x.code)).seen;
   const result = x.action === SO_ACTION.CANCEL ? await approveCancel(id, by, remark) : await approveRepunch(id, by, remark);
   // the record shows who approved each part (the request is decided now: a plain update)
   const s = await AppDataSource.getRepository(PoReviewSubmission).findOneBy({ id });
@@ -125,8 +138,8 @@ export const decideSo = async (id: string, who: Decider & { poTeam?: string | nu
     const a = s.fixes.approval ?? legacyApproval();
     await AppDataSource.getRepository(PoReviewSubmission).save({ ...s, fixes: { ...s.fixes, approval: approve(a, pendingParts(a), who, remark ?? null) } });
   }
-  const text = SO_NOTIFY.APPROVED(what, x.code, who.email);
-  await bell([...(x.s.submittedBy ? [x.s.submittedBy] : []), ...(await coptPeople()), ...(await opsManagers())], text, SO_STAGE.PROCESSED_LINK, who.id);
+  const text = SO_NOTIFY.APPROVED(what, x.code, who.email) + (oldCsvTaken ? SO_NOTIFY.OLD_CSV(x.code) : '');
+  await tellAll(x, text, who.id);
   return { ...result, status: REVIEW_SUBMISSION_STATUS.APPROVED, submissionId: id, approvedParts: mine, waitingFor: [], saleOrderCode: result.saleOrderCode ?? undefined };
 };
 
@@ -135,7 +148,36 @@ export const rejectSo = async (id: string, remark: string, who: Decider & { poTe
   const x = await load(id);
   await assertLegacyOrStage(x, who);
   const out = await rejectDecision(id, remark, { id: who.id, email: who.email });
-  const text = SO_NOTIFY.REJECTED(WHAT[x.action], x.code, who.email, remark);
-  await bell([...(x.s.submittedBy ? [x.s.submittedBy] : []), ...(await coptPeople()), ...(await opsManagers())], text, SO_STAGE.PROCESSED_LINK, who.id);
+  await tellAll(x, SO_NOTIFY.REJECTED(WHAT[x.action], x.code, who.email, remark), who.id);
   return out;
+};
+
+// ---- reminder (step 2, PM follow-up 3 default) -------------------------------------------------------------------------
+
+/** One reminder to the open parts' approvers when a request waits over SO_REMIND.HOURS; marked so it goes once. */
+export const remindWaiting = async (now = new Date()): Promise<number> => {
+  const due = new Date(now.getTime() - SO_REMIND.HOURS * 3_600_000);
+  const list = await AppDataSource.getRepository(PoReviewSubmission).find({ where: { type: REVIEW_SUBMISSION_TYPE.APPROVAL, status: REVIEW_SUBMISSION_STATUS.PENDING } });
+  let sent = 0;
+  for (const s of list) {
+    const f = s.fixes;
+    const a = f?.approval;
+    const action = soActionOf(f);
+    if (!a || !action || a.remindedAt || s.submittedAt > due) continue;
+    const code = f.cancel?.fromCode ?? f.repunch?.fromCode ?? '';
+    for (const p of pendingParts(a)) {
+      await bell(await approversOf(p, a.stage.facility), SO_NOTIFY.REMIND(WHAT[action], code, s.poNumber ?? '', SO_REMIND.HOURS, partNames([p])), SO_STAGE.LINK);
+    }
+    await AppDataSource.getRepository(PoReviewSubmission).save({ ...s, fixes: { ...f, approval: { ...a, remindedAt: now.toISOString() } } });
+    sent += 1;
+  }
+  if (sent) log.info(LOG_SOURCE.APP, `${LOG} reminded ${sent} waiting request(s)`);
+  return sent;
+};
+
+/** server.ts: the reminder check every SO_REMIND.CHECK_MINUTES. Not on a laptop. */
+export const startSoReminders = (): { stop: () => void } | undefined => {
+  if (env.laptopMode) return undefined;
+  const t = setInterval(() => void remindWaiting().catch((err) => logError(LOG_SOURCE.APP, `${LOG} reminder round failed`, err)), SO_REMIND.CHECK_MINUTES * 60_000);
+  return { stop: () => clearInterval(t) };
 };

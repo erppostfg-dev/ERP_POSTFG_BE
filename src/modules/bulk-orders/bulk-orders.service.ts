@@ -87,7 +87,7 @@ export const bulkRights = async (actor: BulkActor): Promise<BulkRights> => {
 const viewable = (r: BulkRights): BulkOrderType[] => BULK_ORDER_TYPES.filter((t) => allows(r.types[t], ACCESS_LEVEL.VIEWER));
 
 /** 403 unless the person has `level` on the type's page. */
-const needType = (r: BulkRights, type: BulkOrderType, level: AccessLevel): void => {
+export const needType = (r: BulkRights, type: BulkOrderType, level: AccessLevel): void => {
   if (!allows(r.types[type], level)) throw appError(ERROR_CODES.BULK_TYPE_NOT_ALLOWED, type, level === ACCESS_LEVEL.EDITOR ? 'create' : 'see');
 };
 
@@ -584,7 +584,7 @@ const priceLines = async (type: BulkOrderType, receivers: ReceiverIn[], brand?: 
 };
 
 /** Units / MRP / value of priced lines (kept on the order so lists need no line query). */
-const totalsOf = (lines: { qty: number; mrp: number; lineTotal: number }[]) => ({
+export const totalsOf = (lines: { qty: number; mrp: number; lineTotal: number }[]) => ({
   lineCount: lines.length,
   totalUnits: lines.reduce((s, l) => s + l.qty, 0),
   totalMrp: round2(lines.reduce((s, l) => s + l.mrp * l.qty, 0)),
