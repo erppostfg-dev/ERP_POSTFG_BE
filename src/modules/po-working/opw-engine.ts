@@ -1,6 +1,6 @@
 import { OPW_CLASS, OPW_ENGINE, OPW_FINAL, OPW_OPEN, OPW_PACKAGES, OPW_PICKUP_MODE, type OpwClass, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
 import { modeReaching, planDates, type DateEdit, type DatePlan } from './opw-dates';
-import { outcomeOf, type PoOutcome } from './opw-outcome';
+import { factsOf, outcomeOf, type PoOutcome } from './opw-outcome';
 import { addDays, daysBetween } from './opw-open-pos';
 
 /*
@@ -91,7 +91,7 @@ export interface EnginePoOut {
   poClass: OpwClass | null; classReason: string | null;
   /** Rollout step A: working / dispatch dates, mode, Critical reasons (null = not worked); deadline used for them. */
   dates: DatePlan | null; deadline: string | null;
-  /** Rollout step C: the ten outcome numbers (null = not worked: done / not a mother warehouse). */
+  /** Rollout step C: the ten outcome numbers; a PO not worked (done / not a mother warehouse) = its PO qty / value / GMV only (notWorked). */
   outcome: PoOutcome | null;
   lines: LineOut[]; timeline: TimelinePoint[]; options: OptionOut[];
 }
@@ -292,7 +292,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const remainingUnits = po.lines.reduce((a, l) => a + l.remaining, 0);
     const base = (tag: OpwTag, reasons: string[]): EnginePoOut => ({
       uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag, recommended: null, dispatchDay: null, mode: null, lastDispatch: lastDispatchOf(po), packDay: null,
-      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '', poClass: null, classReason: null, dates: null, deadline: po.deadline, outcome: null,
+      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '', poClass: null, classReason: null, dates: null, deadline: po.deadline, outcome: factsOf(po.lines),
       lines: po.lines.map((l) => ({ ...l, now: 0, coming: [], transfers: [], short: l.remaining })), timeline: [], options: [],
     });
     if (!po.warehouse || !po.isMother || !mothers.has(po.warehouse)) { results.push(base(T.NOT_MOTHER, ['The PO\'s warehouse is not a mother warehouse: B2B POs go from the mother warehouses only'])); continue; }
