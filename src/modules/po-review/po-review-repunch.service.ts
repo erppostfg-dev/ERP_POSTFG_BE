@@ -21,7 +21,7 @@ import {
   TABLES,
   UPLOAD_SOURCE,
   UPLOAD_STATUS,
-SoSettings, } from '../../constants';
+SoSettings, SO_REASON_LABEL, SoApproval, SoReason, soReasonsFor, } from '../../constants';
 import {
   DetailsPurchaseOrder,
   MasterPurchaseOrder,
@@ -46,7 +46,11 @@ import { bumpReview } from './po-review.live';
 import { PoReviewLocation, PoReviewSkuOption, skuOptionsOf, toLocation } from './po-review.service';
 import { getSoSettings } from '../so-actions/so-settings';
 import { bulkFollow, cancelStatuses, kickSoCancel, recordUniwareCancel, rejectSoRequest, returnSoRequest, soActionOf } from '../so-actions/so-cancel.service';
+import { newApproval, notifyAsked, readStage, StageResult } from '../so-actions/so-stage';
 import { SoUniwareState, soReady } from '../so-actions/so-state';
+
+/** A reason's words: the re-punch v2 list (2026-12-23) or the older list of requests made before it. */
+const reasonLabel = (r: string): string => SO_REASON_LABEL[r as SoReason] ?? REPUNCH_REASON_LABEL[r as RepunchReason] ?? r;
 
 /*
  * Re-punch a processed PO's sale order (user 2026-11-03): the sale order failed in Uniware (Uniware error, SKU not
@@ -84,8 +88,8 @@ export interface RepunchAccept {
 }
 
 export interface RepunchBody {
-  reason: RepunchReason;
-  note?: string;
+  reason: SoReason;
+  note: string;
   locationId?: string;
   lines: RepunchLineEdit[];
   removeLines: string[];
@@ -101,7 +105,7 @@ interface Plan {
 }
 interface StoredPlan extends Plan {
   repunch: true;
-  reason: RepunchReason;
+  reason: string;
   note: string | null;
   fromPoUid: string;
   fromCode: string;
@@ -343,7 +347,10 @@ export interface RepunchView extends RepunchResult {
   cancelStatuses: string[];
   bulk: boolean;
   pendingSubmissionId: string | null;
-  reasons: { value: RepunchReason; label: string }[];
+  reasons: { value: SoReason; label: string }[];
+  /** Re-punch v2 step 1: the cancel reasons, and the order's stage in Uniware now (who approves; why not), null when blocked. */
+  cancelReasons: { value: SoReason; label: string }[];
+  stage: StageResult | null;
   locations: PoReviewLocation[];
   skuOptions: PoReviewSkuOption[];
   history: {
@@ -384,7 +391,9 @@ export const getRepunch = async (uploadId: string): Promise<RepunchView> => {
     // 2026-12-16: Settings > Sale orders (which tabs show, approval or straight away)
     settings: await getSoSettings(),
     pendingSubmissionId: r.pendingId,
-    reasons: (Object.entries(REPUNCH_REASON_LABEL) as [RepunchReason, string][]).map(([value, label]) => ({ value, label })),
+    reasons: soReasonsFor(SO_ACTION.REPUNCH),
+    cancelReasons: soReasonsFor(SO_ACTION.CANCEL),
+    stage: r.blocked && r.blocked !== r.limit ? null : await readStage(r.code, r.facility, r.state),
     locations: (b?.master?.locations ?? []).map(toLocation),
     skuOptions: b ? skuOptionsOf(b.master) : [],
     history: rows.map((h) => {
@@ -411,7 +420,7 @@ export const checkRepunch = async (uploadId: string, body: RepunchBody): Promise
 
 // ---- request -------------------------------------------------------------------------------------------------------
 
-export const requestRepunch = async (uploadId: string, body: RepunchBody, by: Actor): Promise<{ status: string; submissionId: string; nextCode: string }> => {
+export const requestRepunch = async (uploadId: string, body: RepunchBody, by: Actor): Promise<{ status: string; submissionId: string; nextCode: string; approval: SoApproval }> => {
   const r = await ready(uploadId);
   if (r.blocked) throw r.blocked;
   const bulk = isBulk(r.upload);
@@ -425,6 +434,10 @@ export const requestRepunch = async (uploadId: string, body: RepunchBody, by: Ac
     if (after.open.length || !after.v.location) throw incomplete(after.open);
     diff = diffOf(before, after);
   }
+  // re-punch v2 step 1: the order as it is in Uniware NOW decides whether it may go ahead and who approves
+  const stage = await readStage(r.code, r.facility, r.state);
+  if (stage.blocked) throw appError(ERROR_CODES.SO_STAGE_BLOCKED, r.code, stage.blocked);
+  const approval = newApproval(stage.info, body.reason, reasonLabel(body.reason));
   const stored: StoredPlan = {
     ...plan, repunch: true, reason: body.reason, note: body.note ?? null,
     fromPoUid: String(r.upload.poUid), fromCode: r.code, toCode: r.toCode, attempt: r.attempt,
@@ -437,11 +450,12 @@ export const requestRepunch = async (uploadId: string, body: RepunchBody, by: Ac
       remark: plan.accept.find((a) => keyOf(a.type, a.lineNo, a.field) === keyOf(i.type, i.lineNo, i.field))?.remark ?? null,
     })),
     repunch: {
-      reason: body.reason, reasonLabel: REPUNCH_REASON_LABEL[body.reason], note: body.note ?? null,
+      reason: body.reason, reasonLabel: reasonLabel(body.reason), note: body.note ?? null,
       fromCode: r.code, toCode: r.toCode, attempt: r.attempt, fromPoUid: String(r.upload.poUid),
       removedLines: diff.removed.map((l) => ({ lineNo: l.lineNo, channelSku: l.channelSkuCode || null, description: l.description || null })),
       codeOnly: !diff.location && !diff.lines.length && !diff.removed.length,
     },
+    approval,
   };
   let submissionId = '';
   await AppDataSource.transaction(async (m) => {
@@ -460,13 +474,14 @@ export const requestRepunch = async (uploadId: string, body: RepunchBody, by: Ac
       fixes,
       submittedBy: by.id,
       submittedAt: new Date(),
-      submitRemark: [REPUNCH_REASON_LABEL[body.reason], body.note].filter(Boolean).join(': ').slice(0, PO_REVIEW_REMARK_MAX),
+      submitRemark: [reasonLabel(body.reason), body.note].filter(Boolean).join(': ').slice(0, PO_REVIEW_REMARK_MAX),
     }));
     submissionId = String(row.id);
   });
   log.info(LOG_SOURCE.APP, `[po-review] ${uploadId}: re-punch ${r.code} -> ${r.toCode} asked by ${by.email} (submission ${submissionId})`);
   bumpReview();
-  return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId, nextCode: r.toCode };
+  await notifyAsked(SO_ACTION.REPUNCH, approval, r.code, r.upload.poNumber ?? '', by);
+  return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId, nextCode: r.toCode, approval };
 };
 
 // ---- decide (Approvals) --------------------------------------------------------------------------------------------
@@ -538,7 +553,7 @@ export const approveRepunch = async (id: string, by: Actor, remark?: string): Pr
     await m.getRepository(ShipmentLog).insert({
       shipmentUid: poUid, userId: by.id, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.REVIEW, fieldName: REPUNCH.LOG_FIELD,
       oldValue: plan.fromCode, newValue: code,
-      remark: REPUNCH.LOG_REMARK(plan.fromCode, code, REPUNCH_REASON_LABEL[plan.reason]).slice(0, PO_REVIEW_REMARK_MAX),
+      remark: REPUNCH.LOG_REMARK(plan.fromCode, code, reasonLabel(plan.reason)).slice(0, PO_REVIEW_REMARK_MAX),
     });
 
     // same lines + location: a verified PO stays verified (verification counts for the code it was done on)
@@ -587,7 +602,7 @@ const approveBulkRepunch = async (
     await orders.update({ uid: poUid }, { orderNo1: code, updatedAt: now });
     await m.getRepository(ShipmentLog).insert({
       shipmentUid: poUid, userId: by.id, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.REVIEW, fieldName: REPUNCH.LOG_FIELD,
-      oldValue: plan.fromCode, newValue: code, remark: REPUNCH.LOG_REMARK(plan.fromCode, code, REPUNCH_REASON_LABEL[plan.reason]).slice(0, PO_REVIEW_REMARK_MAX),
+      oldValue: plan.fromCode, newValue: code, remark: REPUNCH.LOG_REMARK(plan.fromCode, code, reasonLabel(plan.reason)).slice(0, PO_REVIEW_REMARK_MAX),
     });
     await m.getRepository(PoReviewSubmission).save({ ...locked, status: REVIEW_SUBMISSION_STATUS.APPROVED, decidedBy: by.id, decidedAt: now, decisionRemark: remark ?? null, poUid, saleOrderCode: code });
     await writeS3Text(csvUrl, csvWithCode(oldCsv, plan.fromCode, code));

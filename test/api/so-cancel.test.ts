@@ -20,6 +20,8 @@ covers(['POST /po-review/:uploadId/cancel', 'POST /po-review/so-cancels/:id/canc
 
 const V = '/api/v1';
 const CANCEL_STATUS = 'Cancelled Shipment - Channel';
+/** Re-punch v2 step 1: a reason from the list + a remark on every request. */
+const WHY = { reason: 'channel_cancelled_po', note: 'channel cancelled the PO' };
 let m: Masters;
 let admin: TestLogin;
 let reviewer: TestLogin;
@@ -32,7 +34,7 @@ const processedPo = async (poNumber: string): Promise<Upload> => {
   return u;
 };
 const ask = (u: Upload, body: Record<string, unknown>, who = reviewer) => api().post(`${V}/po-review/${u.id}/cancel`).set('Cookie', who.cookie).send(body);
-const repunch = (u: Upload) => api().post(`${V}/po-review/${u.id}/repunch`).set('Cookie', reviewer.cookie).send({ reason: 'uniware_error' });
+const repunch = (u: Upload) => api().post(`${V}/po-review/${u.id}/repunch`).set('Cookie', reviewer.cookie).send({ reason: 'wrong_sku_or_quantity', note: 'qty typed wrong' });
 const decide = (id: string, action: 'approve' | 'reject', who = admin) =>
   api().post(`${V}/approvals/po-reviews/${id}/${action}`).set('Cookie', who.cookie).send({ remark: 'ok' });
 const csv = (u: Upload) => api().get(`${V}/po-review/${u.id}/uniware-csv`).set('Cookie', reviewer.cookie);
@@ -70,21 +72,23 @@ describe('cancel', () => {
   it('editor asks with a PO Overview cancel status; viewer 403, bad status 400; one at a time', async () => {
     const u = await processedPo('IRA96000001');
     const viewer = await loginAs('viewer');
-    expect((await ask(u, { status: CANCEL_STATUS }, viewer)).status).toBe(403);
-    expect((await ask(u, {})).body.error.details.map((p: { field: string }) => p.field)).toContain('status');
-    expect((await ask(u, { status: 'Dispatched' })).body.error.code).toBe('SO_CANCEL_STATUS_INVALID');
-    const asked = (await ask(u, { status: CANCEL_STATUS, note: 'channel cancelled the PO' }).expect(200)).body.data;
+    expect((await ask(u, { status: CANCEL_STATUS, ...WHY }, viewer)).status).toBe(403);
+    const fields = (await ask(u, {})).body.error.details.map((p: { field: string }) => p.field);
+    expect(fields).toEqual(expect.arrayContaining(['status', 'reason', 'note']));
+    expect((await ask(u, { status: CANCEL_STATUS, reason: 'wrong_facility', note: 'x' })).status).toBe(400); // re-punch only reason
+    expect((await ask(u, { status: 'Dispatched', ...WHY })).body.error.code).toBe('SO_CANCEL_STATUS_INVALID');
+    const asked = (await ask(u, { status: CANCEL_STATUS, ...WHY }).expect(200)).body.data;
     expect(asked.status).toBe('pending');
-    expect((await ask(u, { status: CANCEL_STATUS })).body.error.code).toBe('REPUNCH_PENDING');
+    expect((await ask(u, { status: CANCEL_STATUS, ...WHY })).body.error.code).toBe('REPUNCH_PENDING');
     const a = (await api().get(`${V}/approvals/po-reviews?status=pending&kind=cancel`).set('Cookie', admin.cookie).expect(200)).body;
-    expect(a.data[0]).toMatchObject({ kind: 'cancel', cancel: { status: CANCEL_STATUS, note: 'channel cancelled the PO' } });
+    expect(a.data[0]).toMatchObject({ kind: 'cancel', cancel: { status: CANCEL_STATUS, ...WHY } });
     expect(a.meta.canDecideSo).toBe(true);
     expect((await api().get(`${V}/po-review/${u.id}/repunch`).set('Cookie', reviewer.cookie)).body.data.cancelStatuses).toContain(CANCEL_STATUS);
   });
 
   it('approve: PO closed with the status (History), never in Uniware = not needed, CSV locked for good', async () => {
     const u = await processedPo('IRA96000002');
-    const { submissionId } = (await ask(u, { status: CANCEL_STATUS }).expect(200)).body.data;
+    const { submissionId } = (await ask(u, { status: CANCEL_STATUS, ...WHY }).expect(200)).body.data;
     const done = (await decide(submissionId, 'approve').expect(200)).body.data;
     expect(done.uniware).toBe('not_needed');
     const po = await poOf(u);
@@ -93,7 +97,7 @@ describe('cancel', () => {
     expect(logs.map((l) => l.f).sort()).toEqual(['statusPlanning', 'statusWarehouse']);
     expect(await cancels(u)).toMatchObject([{ action: 'cancel', status: 'not_needed', sale_order_code: po.orderNo1 }]);
     expect((await csv(u)).body.error.code).toBe('SO_CLOSED');
-    expect((await ask(u, { status: CANCEL_STATUS })).body.error.code).toBe('SO_CLOSED');
+    expect((await ask(u, { status: CANCEL_STATUS, ...WHY })).body.error.code).toBe('SO_CLOSED');
     const item = (await api().get(`${V}/po-review?status=completed`).set('Cookie', reviewer.cookie)).body.data.find((i: { uploadId: string }) => i.uploadId === u.id);
     expect(item.soAction).toMatchObject({ action: 'cancel' });
   });
@@ -101,7 +105,7 @@ describe('cancel', () => {
   it('reject: nothing changes', async () => {
     const u = await processedPo('IRA96000003');
     const before = await poOf(u);
-    const { submissionId } = (await ask(u, { status: CANCEL_STATUS }).expect(200)).body.data;
+    const { submissionId } = (await ask(u, { status: CANCEL_STATUS, ...WHY }).expect(200)).body.data;
     await decide(submissionId, 'reject').expect(200);
     expect(await poOf(u)).toEqual(before);
     expect(await cancels(u)).toEqual([]);
@@ -110,28 +114,75 @@ describe('cancel', () => {
   it('dispatched in Uniware: no cancel, no re-punch', async () => {
     const u = await processedPo('IRA96000004');
     await uniwareSays(u, 'PROCESSING', true);
-    expect((await ask(u, { status: CANCEL_STATUS })).body.error.code).toBe('SO_DISPATCHED');
+    expect((await ask(u, { status: CANCEL_STATUS, ...WHY })).body.error.code).toBe('SO_DISPATCHED');
     expect((await repunch(u)).body.error.code).toBe('SO_DISPATCHED');
   });
 });
 
 describe('who decides', () => {
-  it('COPT team member decides a cancel / re-punch; an approvals editor outside COPT cannot', async () => {
+  it('re-punch v2: the stage manager decides (not COPT); COPT ticks cancelled by hand', async () => {
     const u = await processedPo('IRA96000011');
-    const { submissionId } = (await ask(u, { status: CANCEL_STATUS }).expect(200)).body.data;
-    const other = await loginAs('viewer');
-    await insert('user_page_permissions', { user_id: other.userId, page_slug: '/approvals', access_level: 'editor' });
-    expect((await decide(submissionId, 'approve', other)).body.error.code).toBe('NOT_COPT_APPROVER');
+    // not read in Uniware yet -> Operations Manager part
+    const asked = (await ask(u, { status: CANCEL_STATUS, ...WHY }).expect(200)).body.data;
+    expect(asked.waitingFor).toEqual(['ops']);
     const copt = await loginAs('viewer');
     await insert('user_page_permissions', { user_id: copt.userId, page_slug: '/approvals', access_level: 'editor' });
     await (await db()).query("UPDATE users SET po_team = 'copt' WHERE id = ?", [copt.userId]);
     forgetSessions();
-    await decide(submissionId, 'approve', copt).expect(200);
+    expect((await decide(asked.submissionId, 'approve', copt)).body.error.code).toBe('NOT_SO_STAGE_APPROVER');
+    const wh = await loginAs('warehouse-manager');
+    expect((await decide(asked.submissionId, 'approve', wh)).body.error.code).toBe('NOT_SO_STAGE_APPROVER');
+    const ops = await loginAs('operations-manager');
+    expect((await decide(asked.submissionId, 'approve', ops).expect(200)).body.data.status).toBe('approved');
     expect(canDecideSoAction({ roles: ['viewer'], user: { id: 1, email: 'x', poTeam: 'copt' } })).toBe(true);
     expect(canDecideSoAction({ roles: ['viewer'], user: { id: 1, email: 'x', poTeam: 'warehouse' } })).toBe(false);
-    expect(canDecideSoAction({ roles: ['admin'], user: { id: 1, email: 'x', poTeam: null } })).toBe(true);
+  });
+
+  it('order in processing (last sync) -> the Warehouse Manager decides, only for their own warehouse', async () => {
+    const u = await processedPo('IRA96000012');
+    await uniwareSays(u, 'PROCESSING');
+    const asked = (await ask(u, { status: CANCEL_STATUS, ...WHY }).expect(200)).body.data;
+    expect(asked.waitingFor).toEqual(['warehouse']);
+    const ops = await loginAs('operations-manager');
+    expect((await decide(asked.submissionId, 'approve', ops)).body.error.code).toBe('NOT_SO_STAGE_APPROVER');
+    const other = await loginAs('warehouse-manager');
+    const [f] = await rows<{ id: number }>("SELECT id FROM master_facilities WHERE code <> ? LIMIT 1", [m.facilityCode]);
+    if (f) {
+      await insert('user_facilities', { user_id: other.userId, facility_id: f.id });
+      expect((await decide(asked.submissionId, 'approve', other)).body.error.code).toBe('NOT_SO_STAGE_APPROVER');
+    }
+    const wh = await loginAs('warehouse-manager');
+    const list = (await api().get(`${V}/approvals/po-reviews`).set('Cookie', wh.cookie).expect(200)).body;
+    expect(list.data.find((i: { id: string }) => i.id === asked.submissionId)).toMatchObject({ myParts: ['warehouse'], soApproval: { stage: { parts: ['warehouse'] } } });
+    expect((await decide(asked.submissionId, 'approve', wh).expect(200)).body.data.status).toBe('approved');
+  });
+
+  it('two parts: the first approval waits for the other; one rejection rejects the whole request', async () => {
+    const twoParts = async (u: Upload) => {
+      const { submissionId } = (await ask(u, { status: CANCEL_STATUS, ...WHY }).expect(200)).body.data;
+      const [s] = await rows<{ fixes: string | Record<string, unknown> }>('SELECT fixes FROM po_review_submissions WHERE id = ?', [submissionId]);
+      const f = (typeof s.fixes === 'string' ? JSON.parse(s.fixes) : s.fixes) as { approval: { parts: unknown[]; stage: { parts: string[] } } };
+      f.approval.stage.parts = ['ops', 'warehouse'];
+      f.approval.parts = ['ops', 'warehouse'].map((part) => ({ part, status: 'pending', byId: null, by: null, at: null, remark: null }));
+      await (await db()).query('UPDATE po_review_submissions SET fixes = ? WHERE id = ?', [JSON.stringify(f), submissionId]);
+      return submissionId as string;
+    };
+    const ops = await loginAs('operations-manager');
+    const wh = await loginAs('warehouse-manager');
+    const a = await twoParts(await processedPo('IRA96000013'));
+    expect((await decide(a, 'approve', ops).expect(200)).body.data).toMatchObject({ status: 'pending', approvedParts: ['ops'], waitingFor: ['warehouse'] });
+    expect((await decide(a, 'approve', ops)).body.error.code).toBe('NOT_SO_STAGE_APPROVER');
+    // the order is still not read in Uniware: the last approval runs the cancel
+    expect((await decide(a, 'approve', wh).expect(200)).body.data.status).toBe('approved');
+    const b = await twoParts(await processedPo('IRA96000014'));
+    await decide(b, 'approve', ops).expect(200);
+    expect((await decide(b, 'reject', wh).expect(200)).body.data.status).toBe('rejected');
+    // bells: the warehouse manager heard of the request, the requester of the rejection
+    const [n] = await rows<{ n: number }>('SELECT COUNT(*) n FROM notices WHERE to_user_id = ?', [reviewer.userId]);
+    expect(Number(n.n)).toBeGreaterThan(0);
   });
 });
+
 
 describe('re-punch + the Uniware cancel', () => {
   it('in Uniware: approve -> new code locked until cancelled by hand, then free', async () => {
@@ -182,27 +233,27 @@ describe('Settings > Sale orders (switches)', () => {
   it('switched off: the request is refused (409 SO_ACTION_OFF) and the panel says which are off', async () => {
     const u = await processedPo('IRA96000101');
     await setTo({ cancelEnabled: false, repunchEnabled: false }).expect(200);
-    expect((await ask(u, { status: CANCEL_STATUS })).body.error.code).toBe('SO_ACTION_OFF');
+    expect((await ask(u, { status: CANCEL_STATUS, ...WHY })).body.error.code).toBe('SO_ACTION_OFF');
     expect((await repunch(u)).body.error.code).toBe('SO_ACTION_OFF');
     const view = (await api().get(`${V}/po-review/${u.id}/repunch`).set('Cookie', reviewer.cookie).expect(200)).body.data;
     expect(view.settings).toMatchObject({ cancelEnabled: false, repunchEnabled: false });
     await setTo({ cancelEnabled: true }).expect(200);
-    expect((await ask(u, { status: CANCEL_STATUS }).expect(200)).body.data.status).toBe('pending');
+    expect((await ask(u, { status: CANCEL_STATUS, ...WHY }).expect(200)).body.data.status).toBe('pending');
   });
 
   it('approval off: a decider acts at once; anyone else still waits in Approvals', async () => {
     await setTo({ cancelApproval: false, repunchApproval: false }).expect(200);
     const a = await processedPo('IRA96000102');
-    expect((await ask(a, { status: CANCEL_STATUS }).expect(200)).body.data.status).toBe('pending');
+    expect((await ask(a, { status: CANCEL_STATUS, ...WHY }).expect(200)).body.data.status).toBe('pending');
     const b = await processedPo('IRA96000103');
-    const done = (await ask(b, { status: CANCEL_STATUS }, admin).expect(200)).body.data;
+    const done = (await ask(b, { status: CANCEL_STATUS, ...WHY }, admin).expect(200)).body.data;
     expect(done).toMatchObject({ status: 'approved', direct: true });
     expect((await poOf(b)).statusPlanning).toBe(CANCEL_STATUS);
     const [sub] = await rows<{ status: string; decision_remark: string }>('SELECT status, decision_remark FROM po_review_submissions WHERE id = ?', [done.submissionId]);
     expect(sub).toMatchObject({ status: 'approved', decision_remark: SO_SETTINGS.AUTO_REMARK });
     const c = await processedPo('IRA96000104');
     const before = (await poOf(c)).orderNo1;
-    const r = (await api().post(`${V}/po-review/${c.id}/repunch`).set('Cookie', admin.cookie).send({ reason: 'uniware_error' }).expect(200)).body.data;
+    const r = (await api().post(`${V}/po-review/${c.id}/repunch`).set('Cookie', admin.cookie).send({ reason: 'wrong_sku_or_quantity', note: 'qty typed wrong' }).expect(200)).body.data;
     expect(r).toMatchObject({ status: 'approved', direct: true, saleOrderCode: `${before}_1` });
     expect((await poOf(c)).orderNo1).toBe(`${before}_1`);
   });

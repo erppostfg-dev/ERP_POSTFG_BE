@@ -6,6 +6,7 @@ import {
   ReviewSubmissionType,
   TABLES,
 } from '../constants/db';
+import type { SoApproval } from '../constants/so-actions';
 import { User } from './auth.entities';
 import { PoUpload } from './po-upload.entity';
 
@@ -19,7 +20,10 @@ export interface ReviewFixes {
   /** Re-punch of a processed PO's sale order (2026-11-03): the code old -> new, why, removed lines (no DB column: the
    *  submission row is the history; the kind "repunch" comes from this). */
   /** Cancel of a processed PO's sale order from POST FG (2026-12-16): the PO Overview cancel status, note, the code. */
-  cancel?: { status: string; note: string | null; fromCode: string; fromPoUid: string; uniwareStatus: string | null };
+  cancel?: { status: string; note: string | null; fromCode: string; fromPoUid: string; uniwareStatus: string | null; reason?: string; reasonLabel?: string };
+  /** Re-punch v2 step 1 (2026-12-23): the order's stage at the request + each approver part (Operations / Warehouse Manager).
+   *  Updated as each part approves (the only part of fixes that changes after the request). */
+  approval?: SoApproval;
   repunch?: {
     reason: string;
     reasonLabel: string;
