@@ -91,6 +91,8 @@ export interface PoReviewListItem {
   verify: Omit<VerifyStateItem, 'uploadId'> | null;
   /** Processed POs (2026-11-03): the re-punch request waiting for approval (its submission id), else null. */
   repunchPending: string | null;
+  /** Processed POs (2026-12-24, facility selection): the warehouse the saved PO ships from. */
+  facility: string | null;
   /** Cancel / re-punch from POST FG (2026-12-16): the newest record (closed, or the old code waiting for its Uniware cancel). */
   soAction: SoRecord | null;
   /** Uniware says this PO's CURRENT sale order is CANCELLED (cancelled there, outside POST FG): when it was seen. */
@@ -273,6 +275,7 @@ export const listPoReview = async (query: PoReviewListQuery): Promise<{ items: P
       processedAt: iso(u.completedAt ?? u.ocrFinishedAt ?? u.createdAt),
       brand: po?.brandName ?? null,
       saleOrderCode: po?.orderNo1 ?? null,
+      facility: po?.facility ?? null,
       // Before the PO is saved, the line count comes from the OCR summary.
       lines: totals ? Number(totals.lines) : num(u.ocrResult?.lines),
       units: po?.totalUnits ?? null,
