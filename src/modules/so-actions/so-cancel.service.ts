@@ -3,7 +3,7 @@ import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
   APPROVER_ROLES, BULK_EVENT, BULK_ORDER_STATUS, ERROR_CODES, LOG_SOURCE, PO_REVIEW_REMARK_MAX, PO_TEAM, REVIEW_SUBMISSION_STATUS,
-  REVIEW_SUBMISSION_TYPE, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, SO_ACTION, SO_CANCEL, SO_CANCEL_HOW, SO_CANCEL_HOW_LABEL,
+  REVIEW_SUBMISSION_TYPE, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, SO_ACTION, SO_CANCEL, SYSTEM_ACTOR, SO_CANCEL_HOW, SO_CANCEL_HOW_LABEL,
   SO_CANCEL_OPEN, SO_CANCEL_STATUS, SO_REASON_LABEL, STATUS_STAGE, UNIWARE_CREATE_STATUS, UPLOAD_STATUS, SoAction, SoApproval, SoCancelHow,
   SoCancelStatus, SoReason,
 } from '../../constants';
@@ -14,6 +14,7 @@ import {
 import { AppError, appError } from '../../utils/AppError';
 import { logError } from '../../utils/classify-error';
 import { log } from '../../utils/logger';
+import { autoCreateRepunched } from './so-auto-create';
 import { addEvent } from '../bulk-orders/bulk-orders.service';
 import { flushChanges } from '../po-overview/po-overview.live';
 import { bumpReview } from '../po-review/po-review.live';
@@ -251,6 +252,8 @@ const confirm = async (row: UniwareCancel, how: SoCancelHow, by: number | null) 
   if (!r.affected) return;
   log.info(LOG_SOURCE.APP, `${LOG} ${SO_CANCEL.LOG_REMARK_CANCELLED(row.saleOrderCode, SO_CANCEL_HOW_LABEL[how])}${row.newCode ? `: ${row.newCode} unlocked` : ''}`);
   bumpReview();
+  // piece 7: the re-punched code to Create in Uniware by itself (setting + create switch)
+  if (row.action === SO_ACTION.REPUNCH) void autoCreateRepunched(String(row.uploadId), row.newCode, { id: by ?? row.requestedBy, email: SYSTEM_ACTOR });
 };
 
 /** POST /po-review/so-cancels/:id/cancelled-by-hand (COPT / admin / developer): Uniware done by hand. */

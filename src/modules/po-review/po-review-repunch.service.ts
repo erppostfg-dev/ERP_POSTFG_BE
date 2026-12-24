@@ -3,6 +3,8 @@ import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
   ACCEPTABLE_ISSUE_TYPES,
+  SO_CANCEL_STATUS,
+  type SoCancelStatus,
   ChannelName,
   ERROR_CODES,
   LOG_SOURCE,
@@ -46,6 +48,7 @@ import { Actor, corrected, LineCorrection, rejectSubmission, ResubmitResult } fr
 import { bumpReview } from './po-review.live';
 import { PoReviewLocation, PoReviewSkuOption, skuOptionsOf, toLocation } from './po-review.service';
 import { getSoSettings } from '../so-actions/so-settings';
+import { autoCreateRepunched } from '../so-actions/so-auto-create';
 import { bulkFollow, cancelStatuses, kickSoCancel, recordUniwareCancel, rejectSoRequest, returnSoRequest, soActionOf } from '../so-actions/so-cancel.service';
 import { newApproval, notifyAsked, readStage, StageResult } from '../so-actions/so-stage';
 import { SoUniwareState, soReady } from '../so-actions/so-state';
@@ -598,6 +601,7 @@ export const approveRepunch = async (id: string, by: Actor, remark?: string): Pr
   const today = todayIst(now);
   const jsonUrl = siblingS3Url(processedUrl, REPUNCH.JSON_NAME(plan.attempt));
   const csvUrl = siblingS3Url(processedUrl, REPUNCH.CSV_NAME(v.poNumber, today, plan.attempt));
+  let cancelStatus: SoCancelStatus | null = null;
   const rows = poRows(v, { today, now, poDate: fixedPo.po_date || null, expiryDate: fixedPo.expiry_date || null, document: jsonUrl });
   const code = plan.toCode;
   const reviewer = submitter?.email ?? by.email;
@@ -641,12 +645,14 @@ export const approveRepunch = async (id: string, by: Actor, remark?: string): Pr
     await writeS3Text(csvUrl, csvOf(v, rows.master.poDate ?? null, code));
     // the new code is not in Uniware yet; the old one must be cancelled there first (locks the new one until then)
     await m.getRepository(PoUpload).update({ id: u.id }, { uniwareCsvUrl: csvUrl, csvDownloadedAt: null, csvDownloadedBy: null, uniwareUploadedAt: null, uniwareUploadedBy: null, completedAt: now });
-    await recordUniwareCancel(m, { upload, poUid, submissionId: id, action: SO_ACTION.REPUNCH, code: plan.fromCode, newCode: code, facility, state, by });
+    cancelStatus = await recordUniwareCancel(m, { upload, poUid, submissionId: id, action: SO_ACTION.REPUNCH, code: plan.fromCode, newCode: code, facility, state, by });
   });
   log.info(LOG_SOURCE.APP, `[po-review] re-punch ${id}: approved by ${by.email}: ${plan.fromCode} -> ${code}, CSV ${csvUrl}`);
   void flushChanges();
   bumpReview();
   kickSoCancel();
+  // piece 7: the old code already cancelled / never in Uniware = the new one may go to Create in Uniware now
+  if (cancelStatus === SO_CANCEL_STATUS.CANCELLED || cancelStatus === SO_CANCEL_STATUS.NOT_NEEDED) void autoCreateRepunched(String(upload.id), code, by);
   return { status: UPLOAD_STATUS.COMPLETED, poUid, saleOrderCode: code, uniwareCsv: csvUrl, resolvedIssues: [], submissionId: id, ...(switchNote ? { switchFallback: switchNote.why ?? '' } : {}) };
 };
 
@@ -705,6 +711,7 @@ const approveBulkRepunch = async (
   const code = plan.toCode;
   const poUid = plan.fromPoUid;
   const csvUrl = siblingS3Url(upload.uniwareCsvUrl!, REPUNCH.CSV_NAME(upload.poNumber ?? poUid, todayIst(now), plan.attempt));
+  let cancelStatus: SoCancelStatus | null = null;
   await AppDataSource.transaction(async (m) => {
     const locked = await lockedPending(m, id);
     const orders = m.getRepository(MasterPurchaseOrder);
@@ -720,13 +727,15 @@ const approveBulkRepunch = async (
     const csv = plan.bulkChange?.length ? await applyBulkChange(m, upload, poUid, plan.bulkChange, code, by, now) : csvWithCode(oldCsv, plan.fromCode, code);
     await writeS3Text(csvUrl, csv);
     await m.getRepository(PoUpload).update({ id: upload.id }, { uniwareCsvUrl: csvUrl, csvDownloadedAt: null, csvDownloadedBy: null, uniwareUploadedAt: null, uniwareUploadedBy: null, completedAt: now });
-    await recordUniwareCancel(m, { upload, poUid, submissionId: id, action: SO_ACTION.REPUNCH, code: plan.fromCode, newCode: code, facility, state, by });
+    cancelStatus = await recordUniwareCancel(m, { upload, poUid, submissionId: id, action: SO_ACTION.REPUNCH, code: plan.fromCode, newCode: code, facility, state, by });
     await bulkFollow(m, poUid, SO_ACTION.REPUNCH, plan.fromCode, code, by, plan.note);
   });
   log.info(LOG_SOURCE.APP, `[po-review] re-punch ${id} (bulk): approved by ${by.email}: ${plan.fromCode} -> ${code}, CSV ${csvUrl}`);
   void flushChanges();
   bumpReview();
   kickSoCancel();
+  // piece 7: the old code already cancelled / never in Uniware = the new one may go to Create in Uniware now
+  if (cancelStatus === SO_CANCEL_STATUS.CANCELLED || cancelStatus === SO_CANCEL_STATUS.NOT_NEEDED) void autoCreateRepunched(String(upload.id), code, by);
   return { status: UPLOAD_STATUS.COMPLETED, poUid, saleOrderCode: code, uniwareCsv: csvUrl, resolvedIssues: [], submissionId: id };
 };
 
