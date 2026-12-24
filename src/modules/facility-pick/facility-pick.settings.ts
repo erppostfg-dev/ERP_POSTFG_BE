@@ -4,6 +4,7 @@ import { CHANNEL_MASTER_IDS, ChannelName, ERROR_CODES, FACILITY_PICK, FacilityPi
 import { AppState, MasterChannel } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
+import { channelOfDisplayName } from '../po-intake-control/intake-settings.service';
 
 /*
  * The per-channel 'Pick the facility on each PO' switch (2026-12-24): one app_state row (no migration), all channels OFF
@@ -16,6 +17,12 @@ const read = async (db: DataSource): Promise<Stored> => ((await db.getRepository
 
 /** Is the switch on for this channel (one row read by key). */
 export const facilityPickOn = async (db: DataSource, channel: ChannelName): Promise<boolean> => (await read(db)).channels?.includes(channel) ?? false;
+
+/** Same, for a po_uploads.channel (the master DISPLAY name, e.g. 'BigBasket'): mapped to its channel key first. */
+export const facilityPickOnUpload = async (displayName: string | null): Promise<boolean> => {
+  const channel = await channelOfDisplayName(displayName);
+  return channel ? facilityPickOn(AppDataSource, channel as ChannelName) : false;
+};
 
 const allChannels = Object.keys(CHANNEL_MASTER_IDS) as ChannelName[];
 

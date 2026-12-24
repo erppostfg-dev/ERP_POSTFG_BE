@@ -34,7 +34,7 @@ export interface ApprovalListItem {
   /** Re-punch requests (2026-11-03): old -> new sale order code and why; null for the others. */
   repunch: { fromCode: string; toCode: string; reason: string; note: string | null; codeOnly: boolean; removedLines: number } | null;
   /** Cancel of the sale order from POST FG (2026-12-16): the code, the PO Overview cancel status, note, Uniware's last status. */
-  cancel: { fromCode: string; status: string; note: string | null; uniwareStatus: string | null } | null;
+  cancel: { fromCode: string; status: string; note: string | null; uniwareStatus: string | null; reason: string | null; reasonLabel: string | null } | null;
   /** Re-punch v2 step 1 (2026-12-23): the order's stage at the request and each approver part (null = a PO review, or an
    *  older request). `myParts` (the parts the person looking may decide) is added per person by the route. */
   soApproval: SoApproval | null;
@@ -156,7 +156,7 @@ const toItem = (r: Row): ApprovalListItem => {
     kind: kindOf(fixes),
     fixedIssues: fixedIssuesOf(fixes),
     masterUpdates: masterUpdatesOf(fixes),
-    cancel: fixes?.cancel ? { fromCode: fixes.cancel.fromCode, status: fixes.cancel.status, note: fixes.cancel.note, uniwareStatus: fixes.cancel.uniwareStatus } : null,
+    cancel: fixes?.cancel ? { fromCode: fixes.cancel.fromCode, status: fixes.cancel.status, note: fixes.cancel.note, uniwareStatus: fixes.cancel.uniwareStatus, reason: fixes.cancel.reason ?? null, reasonLabel: fixes.cancel.reasonLabel ?? null } : null,
     soApproval: fixes?.approval ?? null,
     repunch: fixes?.repunch
       ? { fromCode: fixes.repunch.fromCode, toCode: fixes.repunch.toCode, reason: fixes.repunch.reasonLabel, note: fixes.repunch.note, codeOnly: fixes.repunch.codeOnly, removedLines: fixes.repunch.removedLines.length }

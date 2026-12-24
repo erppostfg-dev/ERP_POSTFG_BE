@@ -34,7 +34,7 @@ const placed = async (): Promise<{ id: string; poNumber: string; code: string }>
   const o = (await api().post(V).set('Cookie', mkt.cookie).send(ORDER).expect(201)).body.data as { id: string; poNumber: string };
   await api().post(`${V}/${o.id}/approve`).set('Cookie', approver.cookie).send({}).expect(200);
   const done = (await api().post(`${T}/${o.id}/process`).set('Cookie', opsExec.cookie).send({ facilityCode: WH, uniwareChannel: 'JIVA', customerCode: 'C1' }).expect(200)).body.data;
-  return { ...o, code: done.saleOrderCode as string };
+  return { ...o, code: (done.saleOrder as { code: string }).code };
 };
 const ask = (who: TestLogin, id: string, body: Record<string, unknown>) => api().post(`${V}/${id}/so-request`).set('Cookie', who.cookie).send(body);
 const decide = (id: string, who: TestLogin) => api().post(`/api/v1/approvals/po-reviews/${id}/approve`).set('Cookie', who.cookie).send({ remark: 'ok' });
@@ -67,7 +67,7 @@ describe('portal: ask to cancel / change a placed order', () => {
     const res = (await ask(mkt, o.id, { action: 'cancel', reason: 'order_changed', note: 'event postponed' }).expect(200)).body.data;
     expect(res).toEqual([expect.objectContaining({ saleOrderCode: o.code, status: 'pending', waitingFor: ['ops'] })]);
     const list = (await api().get(`${V}/${o.id}/so-requests`).set('Cookie', mkt.cookie).expect(200)).body.data;
-    expect(list[0]).toMatchObject({ action: 'cancel', status: 'pending', reason: 'Order changed', note: 'event postponed', waitingFor: ['ops'] });
+    expect(list[0]).toMatchObject({ action: 'cancel', status: 'pending', reason: 'Order changed by customer or channel', note: 'event postponed', waitingFor: ['ops'] });
     // the requester is a portal person: the bell links to nothing in POST FG (null), the Operations Manager gets one too
     const ops = await loginAs('operations-manager');
     await decide(res[0].submissionId, ops).expect(200);

@@ -82,8 +82,11 @@ describe('put back after picking', () => {
 
 describe('the PO\'s other sale orders (our records)', () => {
   it('<PO>/1 and <PO>/2 of one channel are listed on each other', async () => {
-    const a = await processedPo('IRA97000010/1');
-    const b = await processedPo('IRA97000010/2');
+    // a '/' cannot be in the test email's file names: made as plain POs, then numbered like the channel sends them
+    const a = await processedPo('IRA97000101');
+    const b = await processedPo('IRA97000102');
+    await rows("UPDATE po_uploads SET po_number = 'IRA97000010/1' WHERE id = ?", [a.id]);
+    await rows("UPDATE po_uploads SET po_number = 'IRA97000010/2' WHERE id = ?", [b.id]);
     await processedPo('IRA97000011');
     const view = (await api().get(`${V}/po-review/${a.id}/repunch`).set('Cookie', reviewer.cookie).expect(200)).body.data;
     expect(view.linked.map((x: { uploadId: string }) => x.uploadId)).toEqual([String(b.id)]);
