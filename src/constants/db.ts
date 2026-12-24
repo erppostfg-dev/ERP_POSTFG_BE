@@ -94,6 +94,8 @@ export const TABLES = {
   // Create in Uniware (2026-11-09, constants/uniware-create.ts): one row per request to create a PO's sale order.
   UNIWARE_CREATES: 'uniware_creates',
   UNIWARE_CANCELS: 'uniware_cancels',
+  // Facility selection (2026-12-24, constants/facility-pick.ts): a PO shipped from another warehouse than its master's.
+  PO_FACILITY_EXCEPTIONS: 'po_facility_exceptions',
   // POs punched in Uniware outside POST_FG (2026-11-25, constants/uniware-outside.ts): one row per match found.
   UNIWARE_OUTSIDE_ORDERS: 'uniware_outside_orders',
   // Notices (2026-11-10, constants/notices.ts): one-way notes in the bell, kept 2 days; seen = newest notice id per person.

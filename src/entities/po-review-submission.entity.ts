@@ -19,6 +19,8 @@ export interface ReviewFixes {
   choices?: { lineNo: string; channelSku: string | null; description: string | null; field: string; from: string; ours: number; channel: number; updateMaster: boolean }[];
   /** Re-punch of a processed PO's sale order (2026-11-03): the code old -> new, why, removed lines (no DB column: the
    *  submission row is the history; the kind "repunch" comes from this). */
+  /** Facility selection (2026-12-24): the PO ships from another warehouse than its location's master one. */
+  facility?: { from: string | null; to: string; reason: string; reasonLabel: string; note: string | null; updateMaster: boolean } | null;
   /** Cancel of a processed PO's sale order from POST FG (2026-12-16): the PO Overview cancel status, note, the code. */
   cancel?: { status: string; note: string | null; fromCode: string; fromPoUid: string; uniwareStatus: string | null; reason?: string; reasonLabel?: string };
   /** Re-punch v2 step 1 (2026-12-23): the order's stage at the request + each approver part (Operations / Warehouse Manager).

@@ -340,6 +340,13 @@ export const ERRORS = {
   SO_PORTAL_BAD_LINES: define(400, (why: string) => `Change not possible: ${why}`),
   /** Re-punch v2 step 3 (2026-12-24). */
   SO_SWITCH_UNSURE: define(502, (code: string, why: string) => `The facility switch of ${code} could not be confirmed in Uniware (${why}): check it there, then approve again`),
+  // Facility selection (2026-12-24)
+  FACILITY_PICK_BAD: define(400, (why: string) => `Facility switch: ${why}`),
+  FACILITY_NOT_ACTIVE: define(400, (code: string) => `${code} is not an active warehouse`),
+  FACILITY_REASON_REQUIRED: define(400, () => 'Pick why the PO ships from another warehouse (a note for "Other")'),
+  FACILITY_SAME: define(409, (code: string) => `The PO already ships from ${code}`),
+  FACILITY_EDIT_LOCKED: define(409, (why: string) => `The facility cannot change here: ${why}`),
+  FACILITY_MASTER_NOT_ALLOWED: define(403, () => 'Only an Operations Manager, admin or developer can also update the channel master here (or leave it unticked)'),
   SO_PUTBACK_NOT_OPEN: define(409, (id: string) => `Request ${id} has no put back waiting (reload it)`),
   NOT_PUTBACK_PERSON: define(403, () => 'Only the Warehouse Manager of that warehouse (or an admin / developer) can tick the put back'),
   REVIEW_INCOMPLETE: define(422, (count: number) => `${count} issue(s) are still open: correct them, accept them (where allowed) or reject the PO`),

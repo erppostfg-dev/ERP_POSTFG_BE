@@ -1,4 +1,5 @@
 import {
+  FACILITY_PICK,
   CHANNEL_LOCATION_MATCH,
   CHANNEL_TOLERANCES, poTotalAllowed,
   FREEBIE,
@@ -63,12 +64,17 @@ export interface ValidatedLocation {
   /** -> Uniware Channel (e.g. ZEPTO_B2B) */
   uniwareChannel: string;
   matchedBy: 'code' | 'pincode' | 'reviewer' | 'only';
+  /** Facility selection (2026-12-24): the location's master warehouse when the reviewer picked another one for this PO
+   *  (facilityCode / facilityId are then the picked one); absent = the master's. */
+  masterFacilityCode?: string;
 }
 
 /** A reviewer's choices on resubmit (po-review): they replace the automatic match for this PO only. */
 export interface ReviewOverrides {
   /** details_channels.id of the delivery location the reviewer picked. */
   locationId?: string;
+  /** Facility selection (2026-12-24): ship from this active warehouse instead of the location's (this PO only). */
+  facilityCode?: string;
   /** pep_code the reviewer mapped a line to, by String(line_no). */
   pepCodeByLine?: Map<string, string>;
   /** Price check (2026-10-30): a price / MRP mismatch decided per line, by String(line_no): ours or the channel's. */
@@ -439,9 +445,16 @@ export const validatePo = async (
   if (po.expiry_date && po.expiry_date < today) {
     issues.push(validationIssue(ISSUE_TYPE.PO_EXPIRED, { field: ISSUE_FIELDS.EXPIRY_DATE, actual: po.expiry_date }, po.expiry_date, today));
   }
-  const location = findLocation(po, master, issues, overrides.locationId);
+  let location = findLocation(po, master, issues, overrides.locationId);
+  // the reviewer's warehouse for this PO (facility selection): an active one, else the master's stays
+  if (location && overrides.facilityCode && overrides.facilityCode !== location.facilityCode) {
+    const picked = master.facilities.find(overrides.facilityCode);
+    if (picked?.isActive) location = { ...location, masterFacilityCode: location.facilityCode, facilityCode: picked.code, facilityId: picked.id };
+  }
   // Billed to one of our warehouses, mapped to another (2026-11-06): review (ADDRESS_MISMATCH, the reviewer decides)
-  const wrongWarehouse = location ? addressMismatch(po, channel, location, master) : null;
+  // a channel whose own-GSTIN reading is new (Flipkart Qcom) is checked only with its facility switch on (2026-12-24)
+  const checkAddress = !FACILITY_PICK.CHECK_ONLY_WHEN_ON.includes(channel) || !!master.facilityPick;
+  const wrongWarehouse = location && checkAddress ? addressMismatch(po, channel, location, master) : null;
   if (wrongWarehouse) issues.push(wrongWarehouse);
   // The location's Uniware channel differs from the channel's own location sheet (Myntra, 2026-11-03): review (OTHER)
   const expectedUniware = location ? EXPECTED_UNIWARE_CHANNEL[channel]?.[location.locationCode] : undefined;

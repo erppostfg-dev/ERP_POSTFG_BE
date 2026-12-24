@@ -5,6 +5,7 @@ import { CACHE_NS } from '../../constants/cache';
 import { cached } from '../cache/cache.service';
 import { cachedPepSkus } from '../masters/masters.cache';
 import { CodeIndex, codeIndex, EXACT_MATCH, matchKey } from '../masters/master-match';
+import { facilityPickOn } from '../facility-pick/facility-pick.settings';
 
 export { matchKey };
 
@@ -32,6 +33,8 @@ export interface ChannelMasterData {
   facilityGstins: Map<number, string[]>;
   /** master_skus by pep_code: name, brand, GST, MRP. */
   skus: Map<string, MasterSku>;
+  /** 'Pick the facility on each PO' is on for this channel (2026-12-24; absent = off). */
+  facilityPick?: boolean;
   /** Is this PO number already saved for this channel? */
   poExists: (poNumber: string) => Promise<boolean>;
 }
@@ -67,7 +70,7 @@ export class MasterDataReader {
     const locations = await this.db.getRepository(DetailsChannel).findBy({ channelId: id, isActive: true });
     this.facilities ??= codeIndex(await this.db.getRepository(MasterFacility).find(), EXACT_MATCH);
     this.facilityGstins ??= gstinMap(await facilityGstinRows(this.db));
-    return build(this.db, channel, channelSkus, locations, this.facilities, this.facilityGstins, this.skus);
+    return { ...build(this.db, channel, channelSkus, locations, this.facilities, this.facilityGstins, this.skus), facilityPick: await facilityPickOn(this.db, name) };
   }
 }
 
@@ -130,7 +133,10 @@ export const panelMasterFor = async (db: DataSource, name: ChannelName): Promise
     cached(CACHE_NS.MASTERS, 'panel:facilities', () => db.getRepository(MasterFacility).find()),
     cached(CACHE_NS.MASTERS, 'panel:facility-gstins', () => facilityGstinRows(db)),
   ]);
-  return build(db, rows.channel, rows.channelSkus, rows.locations, codeIndex(facilities, EXACT_MATCH), gstinMap(gstins), new Map(skus.map((s) => [matchKey(s.pepCode), s])));
+  return {
+    ...build(db, rows.channel, rows.channelSkus, rows.locations, codeIndex(facilities, EXACT_MATCH), gstinMap(gstins), new Map(skus.map((s) => [matchKey(s.pepCode), s]))),
+    facilityPick: await facilityPickOn(db, name),
+  };
 };
 
 /**

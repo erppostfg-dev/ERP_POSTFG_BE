@@ -1,6 +1,7 @@
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
+  FACILITY_PICK, FACILITY_SOURCE,
   isAcceptableIssue,
   ChannelName,
   ERROR_CODES,
@@ -25,7 +26,7 @@ import {
   UPLOAD_STATUS,
   UploadStatus,
 } from '../../constants';
-import {
+import { PoFacilityException,
   DetailsPurchaseOrder,
   MasterPurchaseOrder,
   PoIssue,
@@ -93,6 +94,8 @@ export interface ResubmitBody {
    */
   acceptTotal?: boolean;
   remark?: string;
+  /** Facility selection (2026-12-24): ship this PO from another active warehouse (reason required when it differs). */
+  facility?: { code: string; reason?: string; note?: string; updateMaster?: boolean };
 }
 
 export interface ResubmitResult {
@@ -158,6 +161,10 @@ const prepare = async (uploadId: string, body: ResubmitBody, status: UploadStatu
   if (body.locationId && !master?.locations.some((l) => String(l.id) === body.locationId)) {
     throw appError(ERROR_CODES.LOCATION_NOT_IN_CHANNEL, body.locationId, channel);
   }
+  if (body.facility) {
+    if (!master?.facilityPick) throw appError(ERROR_CODES.FACILITY_EDIT_LOCKED, `the channel's 'Pick the facility on each PO' switch is off`);
+    if (!master.facilities.find(body.facility.code)?.isActive) throw appError(ERROR_CODES.FACILITY_NOT_ACTIVE, body.facility.code);
+  }
   const lineNos = new Set(po.line_items.map((l) => String(l.line_no)));
   for (const c of body.lines) {
     if (!lineNos.has(c.lineNo)) throw appError(ERROR_CODES.LINE_NOT_IN_PO, c.lineNo);
@@ -170,7 +177,12 @@ const prepare = async (uploadId: string, body: ResubmitBody, status: UploadStatu
   const priceFromByLine = new Map(body.lines.filter((c) => c.priceFrom).map((c) => [c.lineNo, c.priceFrom as PriceChoice]));
   const mrpFromByLine = new Map(body.lines.filter((c) => c.mrpFrom).map((c) => [c.lineNo, c.mrpFrom as PriceChoice]));
   const now = new Date();
-  const v = await validatePo(fixedPo, master, now, { locationId: body.locationId, pepCodeByLine, priceFromByLine, mrpFromByLine });
+  const v = await validatePo(fixedPo, master, now, { locationId: body.locationId, facilityCode: body.facility?.code, pepCodeByLine, priceFromByLine, mrpFromByLine });
+  // another warehouse than the master's: why (a note for 'other')
+  if (v.location?.masterFacilityCode) {
+    const f = body.facility!;
+    if (!f.reason || !FACILITY_PICK.REASONS[f.reason] || (f.reason === 'other' && !f.note?.trim())) throw appError(ERROR_CODES.FACILITY_REASON_REQUIRED);
+  }
   const acceptedKeys = new Set(accepted.map(({ issue }) => issueKey(issue.issueType, issue.lineNo, issue.fieldName)));
   let left = v.issues.filter((i) => !acceptedKeys.has(issueKey(i.type, i.lineNo, i.field)));
   // A total difference raised only now (no open total issue to accept by id): accepted with the flag + a remark, and
@@ -195,8 +207,13 @@ type Prepared = Awaited<ReturnType<typeof prepare>>;
 const fixesOf = (p: Prepared, body: ResubmitBody): ReviewFixes => {
   const loc = body.locationId ? p.master?.locations.find((l) => String(l.id) === body.locationId) : undefined;
   const acceptedRemark = new Map(p.accepted.map((a) => [String(a.issue.id), a.remark]));
+  const picked = p.v.location?.masterFacilityCode ? body.facility : undefined;
   return {
     location: loc ? { from: p.po.delivery_facility_code || null, to: loc.channelLocationCode ?? body.locationId ?? null } : null,
+    facility: picked && p.v.location ? {
+      from: p.v.location.masterFacilityCode ?? null, to: p.v.location.facilityCode, reason: picked.reason ?? '', reasonLabel: FACILITY_PICK.REASONS[picked.reason ?? ''] ?? '',
+      note: picked.note?.trim() || null, updateMaster: !!picked.updateMaster,
+    } : null,
     lines: body.lines
       .map((c) => {
         const line = p.po.line_items.find((l) => String(l.line_no) === c.lineNo);
@@ -252,7 +269,7 @@ const savePo = async (
   const csvUrl = siblingS3Url(processedUrl, UNIWARE_CSV.FILE_NAME(v.poNumber, today));
   const rows = poRows(v, { today, now, poDate: fixedPo.po_date || null, expiryDate: fixedPo.expiry_date || null, document: correctedUrl });
   const acceptRemark = new Map(accepted.map((a) => [String(a.issue.id), a.remark]));
-  const correction = { locationId: body.locationId ?? null, lines: body.lines };
+  const correction = { locationId: body.locationId ?? null, lines: body.lines, ...(v.location?.masterFacilityCode ? { facility: body.facility } : {}) };
 
   let code = '';
   let poUid = '';
@@ -264,6 +281,21 @@ const savePo = async (
     const masterRow = await masterRepo.save(masterRepo.create({ ...rows.master, orderNo1: code }));
     poUid = String(masterRow.uid);
     await m.getRepository(ShipmentLog).insert({ shipmentUid: poUid, userId: actorId, action: SHIPMENT_LOG_ACTION.CREATED, source: SHIPMENT_LOG_SOURCE.REVIEW, remark: code });
+    // facility selection (2026-12-24): another warehouse than the master's = History line + exceptions row
+    if (v.location?.masterFacilityCode && body.facility) {
+      const f = body.facility;
+      const note = f.note?.trim() || null;
+      await m.getRepository(ShipmentLog).insert({
+        shipmentUid: poUid, userId: actorId, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.REVIEW, fieldName: FACILITY_PICK.LOG_FIELD,
+        oldValue: v.location.masterFacilityCode, newValue: v.location.facilityCode, remark: FACILITY_PICK.LOG_REMARK(FACILITY_PICK.REASONS[f.reason ?? ''] ?? '', note),
+      });
+      await m.getRepository(PoFacilityException).insert({
+        uploadId, poUid, channel: v.channelDisplayName || (p.upload.channel ?? ''), poNumber: v.poNumber, locationId: Number(v.location.locationId) || null,
+        locationCode: v.location.locationCode || null, masterFacility: v.location.masterFacilityCode, fromFacility: v.location.masterFacilityCode,
+        toFacility: v.location.facilityCode, reason: f.reason ?? '', note, updateMaster: !!f.updateMaster, masterUpdated: false,
+        source: FACILITY_SOURCE.REVIEW, createdBy: null, createdByEmail: reviewer,
+      });
+    }
     const details = m.getRepository(DetailsPurchaseOrder);
     await details.save(rows.details.map((d) => details.create({ ...d, shipmentOrderId: masterRow.uid })));
 
@@ -374,6 +406,7 @@ const pendingSubmission = async (id: string, m?: EntityManager): Promise<PoRevie
 /** Runs inside the approval's transaction once the PO is saved (price check: the list + master updates; 2026-10-30). */
 export type ApprovalHook = (m: EntityManager, ctx: {
   v: ValidationResult; poDate: string | null; uploadId: string; submissionId: string; poUid: string; reviewer: Actor; now: Date; lines: LineCorrection[];
+  facility?: ResubmitBody['facility'];
 }) => Promise<void>;
 
 export const approveSubmission = async (id: string, by: Actor, remark?: string, hook?: ApprovalHook): Promise<ResubmitResult & { submissionId: string }> => {
@@ -418,7 +451,7 @@ export const approveSubmission = async (id: string, by: Actor, remark?: string, 
     if (hook) {
       await hook(m, {
         v: p.v, poDate: p.fixedPo.po_date || null, uploadId: s.uploadId, submissionId: id, poUid: r.poUid,
-        reviewer: submitter ? { id: submitter.id, email: submitter.email } : by, now: p.now, lines: body.lines,
+        reviewer: submitter ? { id: submitter.id, email: submitter.email } : by, now: p.now, lines: body.lines, facility: body.facility,
       });
     }
   });

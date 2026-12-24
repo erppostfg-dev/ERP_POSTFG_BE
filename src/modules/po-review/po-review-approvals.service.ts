@@ -94,14 +94,15 @@ const SELECT = `
 const fixesOf = (v: Row['fixes']): ReviewFixes | null => (typeof v === 'string' ? (JSON.parse(v) as ReviewFixes) : v);
 
 /** Price check lines that update our master when approved (the channel's value is taken AND "update master" ticked). */
-const masterUpdatesOf = (f: ReviewFixes | null): number => (f?.choices ?? []).filter((c) => c.updateMaster).length;
+const masterUpdatesOf = (f: ReviewFixes | null): number => (f?.choices ?? []).filter((c) => c.updateMaster).length + (f?.facility?.updateMaster ? 1 : 0);
 
 /** The approval's kind (APPROVAL_KIND); later kinds (appointment change, qty update ...) are added here. */
 export const kindOf = (f: ReviewFixes | null): ApprovalKind =>
   f?.cancel ? APPROVAL_KIND.CANCEL : f?.repunch ? APPROVAL_KIND.REPUNCH : masterUpdatesOf(f) > 0 ? APPROVAL_KIND.MASTER_UPDATE : APPROVAL_KIND.REVIEW;
 
 /** SQL for the same kind test on po_review_submissions.fixes (s.fixes), so the filter covers every page. */
-const MASTER_UPDATE_SQL = `JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.choices[*].updateMaster'), JSON_ARRAY()), 'true')`;
+const MASTER_UPDATE_SQL = `(JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.choices[*].updateMaster'), JSON_ARRAY()), 'true')
+  OR JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.facility.updateMaster'), CAST('false' AS JSON)), 'true'))`;
 /** A re-punch request (2026-11-03): fixes.repunch is there. */
 const REPUNCH_SQL = `JSON_EXTRACT(s.fixes, '$.repunch') IS NOT NULL`;
 /** A sale order cancel request (2026-12-16): fixes.cancel is there. */
