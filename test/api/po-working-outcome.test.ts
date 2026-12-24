@@ -82,6 +82,10 @@ describe('factsOf (pure, PM 2026-12-22)', () => {
   it('a PO the engine does not plan keeps its PO qty / value / GMV, no planning numbers', async () => {
     const { factsOf } = await import('../../src/modules/po-working/opw-outcome');
     const o = factsOf([{ ordered: 10, remaining: 8, unitPrice: 50, mrp: 100 }, { ordered: 4, remaining: 4, unitPrice: 25, mrp: null }]);
-    expect(o).toMatchObject({ notWorked: true, poQty: 12, poValue: 500, gmvValue: 800, missingMrp: 1, fillNow: null, lossPo: 0, fullGmv: 0, filledGmv: 0 });
+    expect(o).toMatchObject({ notWorked: true, poQty: 12, poValue: 500, gmvValue: 800, availableQty: 0, missingMrp: 1, fillNow: null, lossPo: 0, fullGmv: 0, filledGmv: 0 });
+    // 2026-12-24: shelf stock of its SKUs, up to the PO qty per line
+    const shelf = { A: 20, B: 1 } as Record<string, number>;
+    const s = factsOf([{ sku: 'A', ordered: 10, remaining: 8, unitPrice: 50, mrp: 100 }, { sku: 'B', ordered: 4, remaining: 4, unitPrice: 25, mrp: 10 }, { sku: 'C', ordered: 2, remaining: 2, unitPrice: 5, mrp: 5 }], (k) => shelf[k] ?? 0);
+    expect(s.availableQty).toBe(9);
   });
 });

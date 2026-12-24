@@ -90,15 +90,20 @@ export const outcomeOf = (lines: OutcomeLine[], options: OutcomeOption[], today:
   };
 };
 
-/** The PO's own numbers for a PO the engine does not plan: open qty, value, GMV only (no fill, loss, hold). PURE. */
-export const factsOf = (lines: { remaining: number; unitPrice: number; ordered: number; mrp?: number | null }[]): PoOutcome => {
-  let poQty = 0, poValue = 0, gmvValue = 0, missingMrp = 0;
+/**
+ * The PO's own numbers for a PO the engine does not plan: open qty, value, GMV (no fill, loss, hold). PURE.
+ * 2026-12-24 (PM: PO qty / available / allotted on every PO): availableQty = units of its SKUs on the shelf at its
+ * warehouse now, up to the PO qty per line (`shelf`); NOT reserved for it (the engine does not plan it).
+ */
+export const factsOf = (lines: { sku?: string; remaining: number; unitPrice: number; ordered: number; mrp?: number | null }[], shelf?: (sku: string) => number): PoOutcome => {
+  let poQty = 0, poValue = 0, gmvValue = 0, missingMrp = 0, availableQty = 0;
   for (const l of lines) {
     if ((l.mrp ?? null) === null && l.ordered > 0) missingMrp += 1;
     poQty += l.remaining; poValue += l.remaining * l.unitPrice; gmvValue += l.remaining * (l.mrp ?? 0);
+    if (shelf && l.sku && l.remaining > 0) availableQty += Math.min(l.remaining, Math.max(0, shelf(l.sku)));
   }
   return {
-    poQty, poValue: r2(poValue), gmvValue: r2(gmvValue), availableQty: 0, lossPo: 0, lossGmv: 0, fillNow: null, fillIfHold: null,
+    poQty, poValue: r2(poValue), gmvValue: r2(gmvValue), availableQty, lossPo: 0, lossGmv: 0, fillNow: null, fillIfHold: null,
     holdQty: 0, holdDays: null, holdSources: [], cancelQty: 0, cancelLoss: 0, missingMrp, fullGmv: 0, filledGmv: 0, notWorked: true,
   };
 };
