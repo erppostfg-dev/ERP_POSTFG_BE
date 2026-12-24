@@ -117,6 +117,17 @@ describe('create', () => {
     const list = await api().get(`${V}/picklists`).set('Cookie', viewer.cookie).expect(200);
     expect(list.body.data.runs).toHaveLength(1);
   });
+  it('Uniware test mode (dev only): picklist refused outside the test facility, no write', async () => {
+    env.opwPicklist.enabled = true;
+    const was = { ...env.uniwareTest };
+    Object.assign(env.uniwareTest, { on: true, facility: 'TEST_FACILITY', channel: 'TEST_B2B' });
+    try {
+      const id = await po('P1', 'erp_ready');
+      expect((await api().post(`${V}/picklists`).set('Cookie', admin.cookie).send({ poUids: [id] }).expect(409)).body.error.code).toBe('OPW_PICKLIST_TEST_ONLY');
+      expect(calls.filter((c) => c.path !== GET_SO)).toHaveLength(0);
+      expect(await rows('SELECT id FROM opw_picklists')).toHaveLength(0);
+    } finally { Object.assign(env.uniwareTest, was); }
+  });
   it('nothing to pick = 409 and no write', async () => {
     env.opwPicklist.enabled = true;
     const id = await po('P3', 'erp_picked');
@@ -136,6 +147,42 @@ describe('create', () => {
     const id = await po('P1', 'erp_ready');
     await api().post(`${V}/picklists`).set('Cookie', admin.cookie).send({ poUids: [id] }).expect(201);
     expect(calls.filter((c) => c.path === PICK_STAGING)).toEqual([{ path: PICK_STAGING, payload: { shippingPackageCodes: ['SP9'] }, facility: 'MUM_WAREHOUSE2' }]);
+  });
+});
+
+describe('destination per warehouse + per press (2026-12-24)', () => {
+  it('preview shows the warehouse default, else the general one', async () => {
+    const id = await po('P1', 'erp_ready');
+    const general = await api().post(`${V}/picklists/preview`).set('Cookie', viewer.cookie).send({ poUids: [id] }).expect(200);
+    expect(general.body.data).toMatchObject({ destination: 'INVOICING', destinationSource: 'default' });
+    await api().put(`${V}/picklists/settings`).set('Cookie', admin.cookie).send({ warehouses: { MUM_WAREHOUSE2: 'STAGING' } }).expect(200);
+    const own = await api().post(`${V}/picklists/preview`).set('Cookie', viewer.cookie).send({ poUids: [id] }).expect(200);
+    expect(own.body.data).toMatchObject({ destination: 'STAGING', destinationSource: 'warehouse' });
+  });
+  it('create uses the warehouse default; the press choice wins over it; a bad choice is refused before any write', async () => {
+    env.opwPicklist.enabled = true;
+    await api().put(`${V}/picklists/settings`).set('Cookie', admin.cookie).send({ warehouses: { MUM_WAREHOUSE2: 'STAGING', GGN_WAREHOUSE: 'INVOICING' } }).expect(200);
+    const id = await po('P1', 'erp_ready');
+    await api().post(`${V}/picklists`).set('Cookie', admin.cookie).send({ poUids: [id] }).expect(201);
+    await api().post(`${V}/picklists`).set('Cookie', admin.cookie).send({ poUids: [id], destination: 'INVOICING' }).expect(201);
+    expect(calls.filter((c) => c.path === PICK).map((c) => c.payload.destination)).toEqual(['STAGING', 'INVOICING']);
+    expect((await rows('SELECT destination FROM opw_picklists ORDER BY id')).map((r) => r.destination)).toEqual(['STAGING', 'INVOICING']);
+    const before = calls.length;
+    const bad = await api().post(`${V}/picklists`).set('Cookie', admin.cookie).send({ poUids: [id], destination: 'DOCK' }).expect(400);
+    expect(bad.body.error.details[0].field).toBe('destination');
+    expect(calls.length).toBe(before);
+  });
+  it('settings: warehouses checked, saved, cleared with null; overview lists recent warehouses + configured ones', async () => {
+    const bad = await api().put(`${V}/picklists/settings`).set('Cookie', admin.cookie).send({ warehouses: { MUM_WAREHOUSE2: 'DOCK', '': 'STAGING' } }).expect(400);
+    expect((bad.body.error.details as { field: string }[]).map((x) => x.field).sort()).toEqual(['warehouses.(empty)', 'warehouses.MUM_WAREHOUSE2']);
+    await api().put(`${V}/picklists/settings`).set('Cookie', admin.cookie).send({ warehouses: ['x'] }).expect(400);
+    await api().put(`${V}/picklists/settings`).set('Cookie', admin.cookie).send({ warehouses: { MUM_WAREHOUSE2: 'STAGING', KOL_WAREHOUSE: 'STAGING_TO_INVOICING' } }).expect(200);
+    const cleared = await api().put(`${V}/picklists/settings`).set('Cookie', admin.cookie).send({ warehouses: { KOL_WAREHOUSE: null } }).expect(200);
+    expect(cleared.body.data.warehouses).toEqual({ MUM_WAREHOUSE2: 'STAGING' });
+    await insert('master_purchase_orders', { poNumber: 'P9', channel: 'BigBasket', facility: 'GGN_WAREHOUSE', orderNo1: null, statusActive: 'Active', poGroup: 'Channel', poDate: new Date() });
+    const list = await api().get(`${V}/picklists`).set('Cookie', viewer.cookie).expect(200);
+    expect(list.body.data.warehouses).toEqual(expect.arrayContaining(['GGN_WAREHOUSE', 'MUM_WAREHOUSE2']));
+    expect(list.body.data.settings.warehouses).toEqual({ MUM_WAREHOUSE2: 'STAGING' });
   });
 });
 

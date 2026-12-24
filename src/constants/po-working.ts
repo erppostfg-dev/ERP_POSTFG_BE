@@ -509,6 +509,8 @@ export const OPW_PLANNING = {
  * picker/picklist/manual/create { shippingPackageCodes[], destination INVOICING | STAGING } or
  * picker/picklist/staging/manual/create { shippingPackageCodes[] } (staging to invoicing) -> picklist { code, status }.
  * Facility header = the PO's warehouse. Settings (destination, max POs) in app_state, admin / developer.
+ * 2026-12-24 (user): destination = a default PER WAREHOUSE (warehouses work differently: staging or straight to packing),
+ * the general default for warehouses without one, and the person may change it for one press in the preview.
  */
 export const OPW_PICKLIST = {
   PATH: {
@@ -520,6 +522,17 @@ export const OPW_PICKLIST = {
   DESTINATION: { INVOICING: 'INVOICING', STAGING: 'STAGING', STAGING_TO_INVOICING: 'STAGING_TO_INVOICING' },
   DEFAULTS: { destination: 'INVOICING' as 'INVOICING' | 'STAGING' | 'STAGING_TO_INVOICING', maxPos: 30 },
   MAX_POS_LIMIT: 100,
+  /** Warehouse defaults kept at most (one per warehouse) and the warehouse list offered on the Settings card. */
+  WAREHOUSE_DEST_MAX: 100,
+  WAREHOUSE_LIST_DAYS: 90,
+  WAREHOUSE_LIST_MAX: 40,
+  /** Where the press's destination came from (shown in the preview). */
+  DEST_SOURCE: { WAREHOUSE: 'warehouse', DEFAULT: 'default' },
+  WAREHOUSES_PROBLEM: {
+    notObject: 'warehouses must be { <warehouse code>: <destination> | null }',
+    badCode: 'A warehouse code must be 1 to 64 characters',
+    tooMany: (n: number) => `At most ${n} warehouses can have their own destination`,
+  },
   /** A shipping package in this status can go into a picklist. */
   PACKAGE_READY: 'CREATED',
   /** Package statuses that mean picking has started or is done (the PO is skipped). */
