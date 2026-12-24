@@ -74,8 +74,10 @@ export const SO_SETTINGS = {
   KEY: 'so-actions:settings',
   // re-punch v2 step 2 (2026-12-23, user: 'put an option to enable both bell and email'): notifyBell / notifyEmail for
   // every cancel / re-punch message; portalRequests = the Bulk portal's 'Request cancellation / change' button
-  FIELDS: ['repunchEnabled', 'repunchApproval', 'cancelEnabled', 'cancelApproval', 'notifyBell', 'notifyEmail', 'portalRequests'] as const,
-  DEFAULTS: { repunchEnabled: true, repunchApproval: true, cancelEnabled: true, cancelApproval: true, notifyBell: true, notifyEmail: false, portalRequests: true },
+  // PRD piece 7 (2026-12-24): autoCreateRepunch = the new code goes to Create in Uniware once the old one is cancelled (OFF)
+  FIELDS: ['repunchEnabled', 'repunchApproval', 'cancelEnabled', 'cancelApproval', 'notifyBell', 'notifyEmail', 'portalRequests', 'autoCreateRepunch'] as const,
+  DEFAULTS: { repunchEnabled: true, repunchApproval: true, cancelEnabled: true, cancelApproval: true, notifyBell: true, notifyEmail: false, portalRequests: true, autoCreateRepunch: false },
+  AUTO_CREATE_BY: 'auto after the old code was cancelled',
   HISTORY_MAX: 20,
   ROUTE: '/so-settings',
   LABEL: { cancel: 'Cancel sale order', repunch: 'Re-punch' } as Record<SoAction, string>,

@@ -127,3 +127,16 @@ describe('facility switch (fake Uniware)', () => {
     expect(await trySwitchFacility('SO1', 'WH_A', 'WH_B')).toEqual({ ok: false, why: SO_SWITCH.OFF });
   });
 });
+
+describe('piece 7: create the re-punched code in Uniware by itself', () => {
+  it('the setting is off at first and saved by a user admin; with the Create switch off nothing is queued', async () => {
+    const first = (await api().get(`${V}/po-review/so-settings`).set('Cookie', reviewer.cookie).expect(200)).body.data;
+    expect(first.autoCreateRepunch).toBe(false);
+    expect((await api().put(`${V}/po-review/so-settings`).set('Cookie', admin.cookie).send({ autoCreateRepunch: true }).expect(200)).body.data.autoCreateRepunch).toBe(true);
+    // a re-punch whose old code was never in Uniware (NOT_NEEDED): Create in Uniware is off in tests -> no create row
+    const u = await processedPo('IRA97000020');
+    const asked = (await api().post(`${V}/po-review/${u.id}/repunch`).set('Cookie', reviewer.cookie).send({ reason: 'wrong_location', note: 'x', lines: [] }));
+    if (asked.status === 200) await api().post(`${V}/approvals/po-reviews/${asked.body.data.submissionId}/approve`).set('Cookie', admin.cookie).send({ remark: 'ok' });
+    expect(await rows('SELECT id FROM uniware_creates')).toEqual([]);
+  });
+});
