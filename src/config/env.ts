@@ -382,7 +382,8 @@ export const env = {
     shape: (['quantity', 'perUnit'].includes((process.env.UNIWARE_TEST_SHAPE ?? '').trim()) ? (process.env.UNIWARE_TEST_SHAPE ?? '').trim() : '') as '' | 'quantity' | 'perUnit',
   },
   /** Open PO Working item 9 (2026-12-17): shipping packages + picklists created in Uniware. OFF unless 'true'; never on a laptop. */
-  opwPicklist: { enabled: flag('OPW_PICKLIST_ENABLED') && !laptopMode && !uniwareTestOn },
+  // test mode (dev only, 2026-12-24): picklists stay on, but only for the test facility (refused elsewhere in opw-picklist.ts)
+  opwPicklist: { enabled: flag('OPW_PICKLIST_ENABLED') && !laptopMode },
   // Cancel a sale order in Uniware from the cancel / re-punch flow (2026-12-16): off until the Uniware admin confirms the
   // permission; off = the team cancels it in Uniware by hand. Always off on a laptop.
   uniwareCancel: { enabled: flag('UNIWARE_CANCEL_ENABLED') && !uniwareTestOn },

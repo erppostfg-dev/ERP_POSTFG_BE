@@ -117,6 +117,17 @@ describe('create', () => {
     const list = await api().get(`${V}/picklists`).set('Cookie', viewer.cookie).expect(200);
     expect(list.body.data.runs).toHaveLength(1);
   });
+  it('Uniware test mode (dev only): picklist refused outside the test facility, no write', async () => {
+    env.opwPicklist.enabled = true;
+    const was = { ...env.uniwareTest };
+    Object.assign(env.uniwareTest, { on: true, facility: 'TEST_FACILITY', channel: 'TEST_B2B' });
+    try {
+      const id = await po('P1', 'erp_ready');
+      expect((await api().post(`${V}/picklists`).set('Cookie', admin.cookie).send({ poUids: [id] }).expect(409)).body.error.code).toBe('OPW_PICKLIST_TEST_ONLY');
+      expect(calls.filter((c) => c.path !== GET_SO)).toHaveLength(0);
+      expect(await rows('SELECT id FROM opw_picklists')).toHaveLength(0);
+    } finally { Object.assign(env.uniwareTest, was); }
+  });
   it('nothing to pick = 409 and no write', async () => {
     env.opwPicklist.enabled = true;
     const id = await po('P3', 'erp_picked');

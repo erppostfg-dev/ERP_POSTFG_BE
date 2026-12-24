@@ -230,6 +230,8 @@ export const createPicklist = async (body: unknown, by: OpwActor, client?: Uniwa
   const api = uniware(client);
   const { warehouse, rows } = await readRows(uids, api);
   if (!warehouse || !rows.some((r) => r.state === OPW_PICKLIST.STATE.READY || r.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE)) throw appError(ERROR_CODES.OPW_PICKLIST_NOTHING);
+  // Uniware test mode (dev only): only the test facility may get a picklist
+  if (env.uniwareTest.on && warehouse !== env.uniwareTest.facility) throw appError(ERROR_CODES.OPW_PICKLIST_TEST_ONLY, warehouse, env.uniwareTest.facility);
   if (busy.has(warehouse)) throw appError(ERROR_CODES.OPW_PICKLIST_BUSY, warehouse);
   const destination = (asked || defaultFor(settings, warehouse).destination) as Destination;
   busy.add(warehouse);
