@@ -22,7 +22,7 @@ import {
   TABLES,
   UPLOAD_SOURCE,
   UPLOAD_STATUS,
-SoSettings, SO_REASON_LABEL, SoApproval, SoReason, soReasonsFor, } from '../../constants';
+SoSettings, SO_REASON_LABEL, SoApproval, SoReason, soReasonsFor, SO_SWITCH, SoSwitchPlan, } from '../../constants';
 import {
   DetailsPurchaseOrder,
   MasterPurchaseOrder,
@@ -49,6 +49,7 @@ import { getSoSettings } from '../so-actions/so-settings';
 import { bulkFollow, cancelStatuses, kickSoCancel, recordUniwareCancel, rejectSoRequest, returnSoRequest, soActionOf } from '../so-actions/so-cancel.service';
 import { newApproval, notifyAsked, readStage, StageResult } from '../so-actions/so-stage';
 import { SoUniwareState, soReady } from '../so-actions/so-state';
+import { trySwitchFacility } from '../so-actions/so-switch';
 
 /** A reason's words: the re-punch v2 list (2026-12-23) or the older list of requests made before it. */
 const reasonLabel = (r: string): string => SO_REASON_LABEL[r as SoReason] ?? REPUNCH_REASON_LABEL[r as RepunchReason] ?? r;
@@ -114,6 +115,8 @@ interface StoredPlan extends Plan {
   attempt: number;
   /** Step 2: a bulk order's lines lowered / removed on approval. */
   bulkChange?: BulkChangeLine[];
+  /** Step 3: only the warehouse changes on an order still CREATED in Uniware = try the facility switch first. */
+  switchFacility?: SoSwitchPlan;
 }
 
 export interface RepunchLine {
@@ -356,11 +359,50 @@ export interface RepunchView extends RepunchResult {
   stage: StageResult | null;
   locations: PoReviewLocation[];
   skuOptions: PoReviewSkuOption[];
+  /** Step 3 (PM point 2 + Uniware admin 5): the PO's other sale orders POST FG made (Octavos <PO>/1, /2; bulk receivers). */
+  linked: LinkedSaleOrder[];
+  /** Step 3: the warehouse the sale order is in now (a location of another warehouse = facility switch when still CREATED). */
+  facility: string | null;
   history: {
     submissionId: string; status: string; action: string; fromCode: string; toCode: string; reason: string; note: string | null;
     by: string | null; at: string; decidedBy: string | null; decidedAt: string | null; remark: string | null;
   }[];
 }
+
+export interface LinkedSaleOrder { uploadId: string; poNumber: string | null; saleOrderCode: string | null; facility: string | null; receiverNo: number | null; receiverName: string | null }
+
+/** Base PO number: Octavos-style split codes '<PO>/1', '<PO>/2' share it (one display code each in Uniware). */
+const basePo = (po: string): string => po.replace(/\/\d{1,2}$/, '');
+
+/**
+ * The other sale orders of this PO from OUR records (Uniware's search does not return the siblings of a display code,
+ * Uniware admin 24 Dec): same channel + same base PO number, and the other receivers of the same bulk order.
+ */
+export const linkedSaleOrders = async (upload: PoUpload): Promise<LinkedSaleOrder[]> => {
+  const out = new Map<string, LinkedSaleOrder>();
+  const po = upload.poNumber ?? '';
+  if (po && upload.channel) {
+    const base = basePo(po);
+    const rows = await AppDataSource.query<{ id: string | number; po_number: string | null; code: string | null; facility: string | null }[]>(
+      `SELECT u.id, u.po_number, o.orderNo1 code, o.facility FROM ${TABLES.PO_UPLOADS} u
+         LEFT JOIN ${TABLES.MASTER_PURCHASE_ORDERS} o ON o.uid = u.po_uid
+        WHERE u.channel = ? AND u.status = ? AND u.id <> ? AND (u.po_number = ? OR u.po_number LIKE ?) ORDER BY u.po_number LIMIT 20`,
+      [upload.channel, UPLOAD_STATUS.COMPLETED, upload.id, base, `${base.replace(/[\\%_]/g, (c) => `\\${c}`)}/%`],
+    );
+    for (const x of rows) if (x.po_number === base || basePo(x.po_number ?? '') === base) out.set(String(x.id), { uploadId: String(x.id), poNumber: x.po_number, saleOrderCode: x.code, facility: x.facility, receiverNo: null, receiverName: null });
+  }
+  const recs = await AppDataSource.query<{ upload_id: string | number | null; receiver_no: number; receiver_name: string; code: string | null; facility_code: string | null; po_number: string | null }[]>(
+    `SELECT r.upload_id, r.receiver_no, r.receiver_name, r.sale_order_code code, r.facility_code, u.po_number FROM ${TABLES.BULK_ORDER_RECEIVERS} r
+       LEFT JOIN ${TABLES.PO_UPLOADS} u ON u.id = r.upload_id
+      WHERE r.order_id IN (SELECT order_id FROM ${TABLES.BULK_ORDER_RECEIVERS} WHERE upload_id = ?) AND r.upload_id IS NOT NULL AND r.upload_id <> ? ORDER BY r.receiver_no`,
+    [upload.id, upload.id],
+  );
+  for (const x of recs) {
+    const key = String(x.upload_id);
+    if (!out.has(key)) out.set(key, { uploadId: key, poNumber: x.po_number, saleOrderCode: x.code, facility: x.facility_code, receiverNo: x.receiver_no, receiverName: x.receiver_name });
+  }
+  return [...out.values()];
+};
 
 type HistoryRow = { id: string | number; status: string; fixes: ReviewFixes | string | null; submitted_at: Date; decided_at: Date | null; decision_remark: string | null; sub: string | null; dec_email: string | null };
 
@@ -399,6 +441,8 @@ export const getRepunch = async (uploadId: string): Promise<RepunchView> => {
     stage: r.blocked && r.blocked !== r.limit ? null : await readStage(r.code, r.facility, r.state),
     locations: (b?.master?.locations ?? []).map(toLocation),
     skuOptions: b ? skuOptionsOf(b.master) : [],
+    linked: await linkedSaleOrders(r.upload),
+    facility: r.facility,
     history: rows.map((h) => {
       const f = (typeof h.fixes === 'string' ? JSON.parse(h.fixes) : h.fixes) as ReviewFixes | null;
       return {
@@ -445,8 +489,12 @@ export const requestRepunch = async (
   const approval = { ...newApproval(stage.info, body.reason, reasonLabel(body.reason)), ...(opts.portal ? { portal: true } : {}) };
   // step 2: a bulk order's lines lowered / removed (asked from the portal; checked by the caller)
   const bulkChange = bulk && opts.bulkChange?.length ? opts.bulkChange : undefined;
+  // step 3: only the warehouse changes (other location, same lines) and Uniware still has it CREATED = switch it
+  const toFacility = after?.v.location?.facilityCode ?? null;
+  const switchFacility: SoSwitchPlan | undefined = !bulk && diff.location && !diff.lines.length && !diff.removed.length && r.facility && toFacility
+    && toFacility !== r.facility && stage.info.soStatus === SO_SWITCH.ORDER_STATUS ? { from: r.facility, to: toFacility } : undefined;
   const stored: StoredPlan = {
-    ...plan, repunch: true, reason: body.reason, note: body.note ?? null, ...(bulkChange ? { bulkChange } : {}),
+    ...plan, repunch: true, reason: body.reason, note: body.note ?? null, ...(bulkChange ? { bulkChange } : {}), ...(switchFacility ? { switchFacility } : {}),
     fromPoUid: String(r.upload.poUid), fromCode: r.code, toCode: r.toCode, attempt: r.attempt,
   };
   const fixes: ReviewFixes = {
@@ -462,6 +510,7 @@ export const requestRepunch = async (
       removedLines: diff.removed.map((l) => ({ lineNo: l.lineNo, channelSku: l.channelSkuCode || null, description: l.description || null })),
       codeOnly: !bulkChange && !diff.location && !diff.lines.length && !diff.removed.length,
       ...(bulkChange ? { bulkChange } : {}),
+      ...(switchFacility ? { switchFacility } : {}),
     },
     approval,
   };
@@ -536,6 +585,15 @@ export const approveRepunch = async (id: string, by: Actor, remark?: string): Pr
     return returnSoRequest(id, err);
   }
 
+  // step 3: the same code moved to the right warehouse in Uniware when it is still CREATED there; else re-punched
+  let switchNote: SoSwitchPlan | undefined;
+  if (plan.switchFacility) {
+    const out = await trySwitchFacility(plan.fromCode, plan.switchFacility.from, plan.switchFacility.to);
+    if (out.ok) return approveSwitched(s, upload, plan, b, by, remark, submitter?.email ?? by.email);
+    switchNote = { ...plan.switchFacility, result: 'fallback', why: out.why, at: new Date().toISOString() };
+    log.info(LOG_SOURCE.APP, `[po-review] re-punch ${id}: no facility switch for ${plan.fromCode} (${out.why}): re-punched`);
+  }
+
   const { v, fixedPo, processedUrl, now } = b;
   const today = todayIst(now);
   const jsonUrl = siblingS3Url(processedUrl, REPUNCH.JSON_NAME(plan.attempt));
@@ -576,6 +634,7 @@ export const approveRepunch = async (id: string, by: Actor, remark?: string): Pr
     }
     await m.getRepository(PoReviewSubmission).save({
       ...locked, status: REVIEW_SUBMISSION_STATUS.APPROVED, decidedBy: by.id, decidedAt: new Date(), decisionRemark: remark ?? null, poUid, saleOrderCode: code,
+      ...(switchNote && locked.fixes?.repunch ? { fixes: { ...locked.fixes, repunch: { ...locked.fixes.repunch, switchFacility: switchNote } } } : {}),
     });
 
     await writeS3Text(jsonUrl, `${JSON.stringify({ ...fixedPo, repunch: { by: reviewer, approvedBy: by.email, at: now.toISOString(), from: plan.fromCode, to: code, reason: plan.reason, note: plan.note, locationId: plan.locationId ?? null, lines: plan.lines, removeLines: plan.removeLines, before: was } }, null, 2)}\n`);
@@ -588,7 +647,51 @@ export const approveRepunch = async (id: string, by: Actor, remark?: string): Pr
   void flushChanges();
   bumpReview();
   kickSoCancel();
-  return { status: UPLOAD_STATUS.COMPLETED, poUid, saleOrderCode: code, uniwareCsv: csvUrl, resolvedIssues: [], submissionId: id };
+  return { status: UPLOAD_STATUS.COMPLETED, poUid, saleOrderCode: code, uniwareCsv: csvUrl, resolvedIssues: [], submissionId: id, ...(switchNote ? { switchFallback: switchNote.why ?? '' } : {}) };
+};
+
+/**
+ * Step 3: the sale order was moved to the right warehouse in Uniware (same code): the SAME saved PO takes the new
+ * location / warehouse (lines unchanged), a new CSV for the record (same code), nothing to cancel in Uniware.
+ */
+const approveSwitched = async (
+  s: PoReviewSubmission, upload: PoUpload, plan: StoredPlan, b: Built, by: Actor, remark: string | undefined, reviewer: string,
+): Promise<ResubmitResult & { submissionId: string; switched: true }> => {
+  const id = String(s.id);
+  const sw = plan.switchFacility as SoSwitchPlan;
+  const { v, fixedPo, processedUrl, now } = b;
+  const today = todayIst(now);
+  const jsonUrl = siblingS3Url(processedUrl, SO_SWITCH.JSON_NAME(plan.attempt));
+  const csvUrl = siblingS3Url(processedUrl, SO_SWITCH.CSV_NAME(v.poNumber, today, plan.attempt));
+  const code = plan.fromCode;
+  const poUid = plan.fromPoUid;
+  const rows = poRows(v, { today, now, poDate: fixedPo.po_date || null, expiryDate: fixedPo.expiry_date || null, document: jsonUrl });
+  await AppDataSource.transaction(async (m) => {
+    const locked = await lockedPending(m, id);
+    const orders = m.getRepository(MasterPurchaseOrder);
+    const details = m.getRepository(DetailsPurchaseOrder);
+    const was = { order: await orders.findOneBy({ uid: poUid }), lines: await details.findBy({ shipmentOrderId: poUid }) };
+    const { createdAt: _c, entryDate: _e, statusActive: _a, statusPlanning: _p, ...header } = rows.master;
+    await orders.save({ ...was.order, ...header, uid: poUid, orderNo1: code, updatedAt: now });
+    await details.delete({ shipmentOrderId: poUid });
+    await details.save(rows.details.map((d) => details.create({ ...d, shipmentOrderId: poUid })));
+    await m.getRepository(ShipmentLog).insert({
+      shipmentUid: poUid, userId: by.id, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.REVIEW, fieldName: SO_SWITCH.LOG_FIELD,
+      oldValue: sw.from, newValue: sw.to, remark: SO_SWITCH.LOG_REMARK(code, sw.from, sw.to).slice(0, PO_REVIEW_REMARK_MAX),
+    });
+    const fixes = locked.fixes?.repunch ? { ...locked.fixes, repunch: { ...locked.fixes.repunch, toCode: code, switchFacility: { ...sw, result: 'switched' as const, why: null, at: now.toISOString() } } } : locked.fixes;
+    await m.getRepository(PoReviewSubmission).save({
+      ...locked, fixes, status: REVIEW_SUBMISSION_STATUS.APPROVED, decidedBy: by.id, decidedAt: now, decisionRemark: remark ?? null, poUid, saleOrderCode: code,
+    });
+    await writeS3Text(jsonUrl, `${JSON.stringify({ ...fixedPo, facilitySwitch: { by: reviewer, approvedBy: by.email, at: now.toISOString(), code, from: sw.from, to: sw.to, reason: plan.reason, note: plan.note, locationId: plan.locationId ?? null, before: was } }, null, 2)}\n`);
+    await writeS3Text(csvUrl, csvOf(v, rows.master.poDate ?? null, code));
+    // still the same order in Uniware: uploaded / downloaded marks stay; only the file on record changes
+    await m.getRepository(PoUpload).update({ id: upload.id }, { uniwareCsvUrl: csvUrl });
+  });
+  log.info(LOG_SOURCE.APP, `[po-review] re-punch ${id}: ${code} moved ${sw.from} -> ${sw.to} in Uniware, approved by ${by.email}`);
+  void flushChanges();
+  bumpReview();
+  return { status: UPLOAD_STATUS.COMPLETED, poUid, saleOrderCode: code, uniwareCsv: csvUrl, resolvedIssues: [], submissionId: id, switched: true };
 };
 
 /** Bulk order: the same lines + address under the new code (the CSV copied with the code changed), receiver / order follow. */

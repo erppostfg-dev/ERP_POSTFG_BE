@@ -176,7 +176,38 @@ export interface SoApproval { stage: SoStageInfo; parts: SoPartDecision[]; reaso
   remindedAt?: string | null;
   /** Step 2: asked from the Bulk portal (the requester's messages link to the portal). */
   portal?: boolean;
+  /** Step 3: approved after picking started = the warehouse puts the picked stock back (Uniware admin 24 Dec). */
+  putback?: SoPutback | null;
 }
+
+/*
+ * Re-punch v2 step 3 (2026-12-24, Uniware admin answers):
+ *   - every B2B sale order lands on HOLD; the warehouse unholds it + makes the picklist -> no hold call by POST FG.
+ *   - switch facility only while the SALE ORDER status is CREATED (not after picking): a 'wrong facility' re-punch whose
+ *     only change is the location (other warehouse) moves the SAME code there (saleorder/facility/switch) when
+ *     UNIWARE_SWITCH_FACILITY_ENABLED; off / refused / moved on = the normal re-punch (new code, old one cancelled).
+ *   - cancel after picking: the stock does not go back by itself -> the warehouse puts it back and ticks it here.
+ */
+export const SO_SWITCH = {
+  API: '/services/rest/v1/oms/saleorder/facility/switch',
+  ORDER_STATUS: 'CREATED',
+  ITEM_CANCELLED: 'CANCELLED',
+  JSON_NAME: (n: number) => `switch_${n}.json`,
+  CSV_NAME: (poNumber: string, date: string, n: number) => `${poNumber}_final_${date}_switch${n}.csv`,
+  LOG_FIELD: 'facility',
+  LOG_REMARK: (code: string, from: string, to: string) => `${code} moved from ${from} to ${to} in Uniware (same code, facility switch)`,
+  OFF: 'switch facility in Uniware is off (UNIWARE_SWITCH_FACILITY_ENABLED)',
+  NOT_CREATED: (status: string) => `the sale order is ${status} in Uniware (switch only while CREATED)`,
+  NOT_FOUND: (code: string, facility: string) => `${code} not found in Uniware at ${facility}`,
+  REFUSED: (why: string) => `Uniware refused the switch: ${why}`,
+} as const;
+
+/** A request's facility switch: planned at the request, the outcome written at the approval. */
+export interface SoSwitchPlan { from: string; to: string; result?: 'switched' | 'fallback'; why?: string | null; at?: string }
+
+/** Picked stock to put back after an approved cancel / re-punch (the Warehouse Manager of that warehouse ticks it). */
+export interface SoPutback { facility: string | null; packages: string[]; doneById: number | null; doneBy: string | null; doneAt: string | null }
+
 
 export const SO_NOTIFY = {
   ASKED: (what: string, code: string, po: string, part: string) => `${what} of ${code} (PO ${po}) waits for you (${part})`,
@@ -190,6 +221,11 @@ export const SO_NOTIFY = {
   REMIND: (what: string, code: string, po: string, hours: number, part: string) => `Reminder: ${what} of ${code} (PO ${po}) waits for you (${part}) for over ${hours} h`,
   /** Step 2 (PM point 8 + follow-up 2): the old CSV was downloaded but the order was never seen in Uniware. */
   OLD_CSV: (code: string) => ` Note: the CSV of ${code} was downloaded earlier: do not upload that old file, use the new one.`,
+  /** Step 3. */
+  SWITCHED: (code: string, from: string, to: string, by: string) => `${code} moved from ${from} to ${to} in Uniware (same code), approved by ${by}`,
+  SWITCH_FALLBACK: (why: string) => ` (facility switch not possible: ${why}; re-punched instead)`,
+  PUTBACK: (code: string, facility: string) => `Put back the picked stock of ${code} (${facility}) in Uniware, then tick "Put back done" in Approvals`,
+  PUTBACK_DONE: (code: string, by: string) => `Picked stock of ${code} put back (ticked by ${by})`,
   SUBJECT: (text: string) => `POST FG: ${text.length > 90 ? `${text.slice(0, 87)}...` : text}`,
 } as const;
 

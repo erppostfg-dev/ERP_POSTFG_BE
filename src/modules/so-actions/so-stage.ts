@@ -114,6 +114,23 @@ export const partsForMany = async (list: (SoApproval | undefined)[], who: Decide
   return list.map((a) => pendingParts(a).filter((p) => mayDecidePart(p, who.roles, mine, a?.stage.facility ?? null)));
 };
 
+/** Step 3: may this person tick the put back (Warehouse Manager of that warehouse, or a backup)? */
+export const mayPutback = async (who: Decider, facility: string | null): Promise<boolean> => {
+  if (isBackup(who.roles)) return true;
+  if (!who.roles.includes(SO_PART_ROLE.warehouse)) return false;
+  return mayDecidePart(SO_PART.WAREHOUSE, who.roles, await facilitiesOf(who.id), facility);
+};
+
+/** The list: per request, may this person tick its open put back (one facility read). */
+export const putbackForMany = async (list: (SoApproval | undefined)[], who: Decider): Promise<boolean[]> => {
+  const open = list.map((a) => !!a?.putback && !a.putback.doneAt);
+  if (!open.some(Boolean)) return open.map(() => false);
+  if (isBackup(who.roles)) return open;
+  if (!who.roles.includes(SO_PART_ROLE.warehouse)) return open.map(() => false);
+  const mine = await facilitiesOf(who.id);
+  return list.map((a, i) => open[i] && mayDecidePart(SO_PART.WAREHOUSE, who.roles, mine, a?.putback?.facility ?? null));
+};
+
 /** May decide every part right away (Settings > Sale orders "approval off": the request is approved in the same step). */
 export const decidesAll = async (a: SoApproval, who: Decider): Promise<boolean> => (await partsFor(a, who)).length === pendingParts(a).length;
 

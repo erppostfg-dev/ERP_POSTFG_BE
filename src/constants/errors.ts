@@ -338,6 +338,10 @@ export const ERRORS = {
   SO_PORTAL_NO_SALE_ORDER: define(409, (po: string) => `${po} has no sale order yet: edit or cancel the order itself instead (reload it)`),
   SO_PORTAL_CHANGE_ONE: define(400, () => 'Pick one receiver for a change: each receiver has its own sale order'),
   SO_PORTAL_BAD_LINES: define(400, (why: string) => `Change not possible: ${why}`),
+  /** Re-punch v2 step 3 (2026-12-24). */
+  SO_SWITCH_UNSURE: define(502, (code: string, why: string) => `The facility switch of ${code} could not be confirmed in Uniware (${why}): check it there, then approve again`),
+  SO_PUTBACK_NOT_OPEN: define(409, (id: string) => `Request ${id} has no put back waiting (reload it)`),
+  NOT_PUTBACK_PERSON: define(403, () => 'Only the Warehouse Manager of that warehouse (or an admin / developer) can tick the put back'),
   REVIEW_INCOMPLETE: define(422, (count: number) => `${count} issue(s) are still open: correct them, accept them (where allowed) or reject the PO`),
   // --- PO review approvals (2026-10-15) ---
   SUBMISSION_NOT_FOUND: define(404, (id: string) => `No PO review submission ${id}`),

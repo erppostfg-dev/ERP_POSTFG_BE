@@ -24,7 +24,7 @@ dotenv.config();
 const laptopMode = process.env.LAPTOP_MODE === 'true';
 export const LAPTOP_MODE_OFF = {
   PUBSUB_ENABLED: 'false', OCR_ENABLED: 'false', OCR_BACKLOG: 'false', PIPELINE_RESUME: 'false', CHANNEL_API_ENABLED: 'false',
-  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_CANCEL_ENABLED: 'false', OPW_PICKLIST_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', QC_ROBOTS_ENABLED: 'false', UNIWARE_SKU_SYNC_ENABLED: 'false', UNIWARE_SKU_SYNC_APPLY_DB: '',
+  LOCAL_CLEANUP_ENABLED: 'false', WORKER_IN_SERVER: 'false', QUEUE_MODE: 'local', RECHECK_MINUTES: '0', D2C_SYNC_ENABLED: 'false', PO_UNIWARE_SYNC_ENABLED: 'false', UNIWARE_CREATE_ENABLED: 'false', UNIWARE_CANCEL_ENABLED: 'false', UNIWARE_SWITCH_FACILITY_ENABLED: 'false', OPW_PICKLIST_ENABLED: 'false', UNIWARE_OUTSIDE_ENABLED: 'false', QC_ROBOTS_ENABLED: 'false', UNIWARE_SKU_SYNC_ENABLED: 'false', UNIWARE_SKU_SYNC_APPLY_DB: '',
   // not an off switch: laptop mode is D2C local test mode (env.d2c.testOnly), whatever .env says, unless
   // D2C_ALL_FACILITIES=true (d2cAllFacilities)
   D2C_TEST_ONLY: 'true',
@@ -386,6 +386,9 @@ export const env = {
   // Cancel a sale order in Uniware from the cancel / re-punch flow (2026-12-16): off until the Uniware admin confirms the
   // permission; off = the team cancels it in Uniware by hand. Always off on a laptop.
   uniwareCancel: { enabled: flag('UNIWARE_CANCEL_ENABLED') && !uniwareTestOn },
+  // Re-punch v2 step 3 (2026-12-24): move a still-CREATED sale order to the right warehouse (same code) instead of a
+  // re-punch. OFF until tried on TEST_FACILITY; never on a laptop.
+  uniwareSwitch: { enabled: flag('UNIWARE_SWITCH_FACILITY_ENABLED') && !laptopMode && !uniwareTestOn },
   d2c: {
     uniwareWrites: (d2cAllFacilities || flag('D2C_UNIWARE_WRITES')) && !uniwareTestOn,
     syncEnabled: flag('D2C_SYNC_ENABLED', 'true'),
