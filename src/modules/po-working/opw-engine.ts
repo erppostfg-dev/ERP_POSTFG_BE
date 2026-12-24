@@ -290,9 +290,11 @@ export const runEngine = (input: EngineIn): EngineOut => {
     if (!po.lanes.length) missing.push(M.LANE);
     if (!po.deadline) missing.push(M.DEADLINE);
     const remainingUnits = po.lines.reduce((a, l) => a + l.remaining, 0);
+    // not planned: the shelf stock of its SKUs at its warehouse (shown, not reserved; 2026-12-24)
+    const shelf = (sku: string) => (po.warehouse ? usable(input.pools.get(key(po.warehouse, sku)), isB2bStock(po.poType)) : 0);
     const base = (tag: OpwTag, reasons: string[]): EnginePoOut => ({
       uid: po.uid, poNumber: po.poNumber, warehouse: po.warehouse, tag, recommended: null, dispatchDay: null, mode: null, lastDispatch: lastDispatchOf(po), packDay: null,
-      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '', poClass: null, classReason: null, dates: null, deadline: po.deadline, outcome: factsOf(po.lines),
+      remainingUnits, remainingValue: r2(remainingValueOf(po)), sendUnits: 0, sendValue: 0, lossValue: 0, fillPct: null, missing, defaulted, reasons, capacityShort: false, rescued: false, decision: reasons[0] ?? '', poClass: null, classReason: null, dates: null, deadline: po.deadline, outcome: factsOf(po.lines, shelf),
       lines: po.lines.map((l) => ({ ...l, now: 0, coming: [], transfers: [], short: l.remaining })), timeline: [], options: [],
     });
     if (!po.warehouse || !po.isMother || !mothers.has(po.warehouse)) { results.push(base(T.NOT_MOTHER, ['The PO\'s warehouse is not a mother warehouse: B2B POs go from the mother warehouses only'])); continue; }
