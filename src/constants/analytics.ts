@@ -49,6 +49,8 @@ export const ANALYTICS_LIMITS = {
 export const ANALYTICS_ROUTES_MORE = {
   BULK: '/bulk-orders',
   PO_LIST: '/po-list',
+  /** PRD piece 5 (2026-12-24): POs shipped from another warehouse than the master's. */
+  FACILITY_EXCEPTIONS: '/facility-exceptions',
 } as const;
 
 /** How a saved PO reached Uniware (first match wins, in this order). */

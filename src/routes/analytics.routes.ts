@@ -28,6 +28,7 @@ import {
   SkuStatus,
 } from '../constants';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
+import { facilityExceptions } from '../modules/analytics/facility-exceptions';
 import { daysBetween, PoReceivedFilters, poReceived, poReceivedOptions } from '../modules/analytics/po-received';
 import { bulkSummary, poList } from '../modules/analytics/lists';
 import { insights } from '../modules/analytics/insights';
@@ -132,6 +133,16 @@ const listOf = (req: Request, name: string): string[] => {
 };
 const badValue = (field: string, allowed: readonly string[]) =>
   appError(ERROR_CODES.VALIDATION_FAILED).withDetails([{ field, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: errorMessage(ERROR_CODES.FIELD_NOT_ONE_OF, field, allowed.join(', ')) }]);
+
+/** GET /analytics/facility-exceptions?from&to (PRD piece 5): POs shipped from another warehouse than the master's. */
+router.get(ANALYTICS_ROUTES_MORE.FACILITY_EXCEPTIONS, ...viewer, async (req, res, next) => {
+  try {
+    const base = parsePoReceived(req);
+    res.json({ data: await facilityExceptions(base.from, base.to) });
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.get(ANALYTICS_ROUTES_MORE.PO_LIST, ...viewer, async (req, res, next) => {
   try {
