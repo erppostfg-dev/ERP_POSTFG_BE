@@ -28,8 +28,8 @@ import { cached } from '../modules/cache/cache.service';
 import { bulkApprove, bulkReject } from '../modules/po-review/approvals-bulk.service';
 import { rejectDecision } from '../modules/po-review/po-review-repunch.service';
 import { soActionOfSubmission } from '../modules/so-actions/so-cancel.service';
-import { decideSo, rejectSo } from '../modules/so-actions/so-approval.service';
-import { partsForMany } from '../modules/so-actions/so-stage';
+import { decideSo, putbackDone, rejectSo } from '../modules/so-actions/so-approval.service';
+import { partsForMany, putbackForMany } from '../modules/so-actions/so-stage';
 import { approveWithPrices } from '../modules/po-review/price-check.service';
 import { getApproval, listApprovals } from '../modules/po-review/po-review-approvals.service';
 import { reviewEvents, reviewVersion } from '../modules/po-review/po-review.live';
@@ -162,8 +162,10 @@ router.get('/po-reviews', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.
     // sale order cancel / re-punch (re-punch v2 step 1): per request, the parts this person may decide (the list is shared)
     const mine = await partsForMany(items.map((i) => i.soApproval ?? undefined), deciderOf(req));
     const legacyCopt = req.auth?.user.poTeam === PO_TEAM.COPT;
+    // step 3: may this person tick the put back of picked stock
+    const putback = await putbackForMany(items.map((i) => i.soApproval ?? undefined), deciderOf(req));
     const withParts = items.map((i, n) => (i.kind === APPROVAL_KIND.CANCEL || i.kind === APPROVAL_KIND.REPUNCH
-      ? { ...i, myParts: !i.soApproval && legacyCopt ? [SO_PART.OPS] : mine[n] } : i));
+      ? { ...i, myParts: !i.soApproval && legacyCopt ? [SO_PART.OPS] : mine[n], canPutback: putback[n] } : i));
     const canDecideSo = withParts.some((i) => (i.myParts?.length ?? 0) > 0);
     res.json({ data: withParts, meta: { page, pageSize, total, counts, canDecide, canDecideSo, filterOptions } });
   } catch (err) {
@@ -214,6 +216,15 @@ router.post('/po-reviews/bulk-reject', requireAuth, requirePage(PAGE.APPROVALS, 
 router.get('/po-reviews/:id', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
   try {
     res.json({ data: await getApproval(idOf(req)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// re-punch v2 step 3: the Warehouse Manager ticks that the picked stock is back (viewer + the role, checked inside)
+router.post('/po-reviews/:id/putback-done', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
+  try {
+    res.json({ data: await putbackDone(idOf(req), deciderOf(req)) });
   } catch (err) {
     next(err);
   }

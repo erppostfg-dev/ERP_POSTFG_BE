@@ -6,7 +6,7 @@ import {
   ReviewSubmissionType,
   TABLES,
 } from '../constants/db';
-import type { SoApproval } from '../constants/so-actions';
+import type { SoApproval, SoSwitchPlan } from '../constants/so-actions';
 import { User } from './auth.entities';
 import { PoUpload } from './po-upload.entity';
 
@@ -37,6 +37,8 @@ export interface ReviewFixes {
     codeOnly: boolean;
     /** Re-punch v2 step 2: a bulk order's lines lowered / removed (asked from the portal): to = null = removed. */
     bulkChange?: { lineNo: number; pepCode: string; from: number; to: number | null }[];
+    /** Re-punch v2 step 3: only the warehouse changes on an order still CREATED = the same code moved in Uniware. */
+    switchFacility?: SoSwitchPlan;
   };
 }
 

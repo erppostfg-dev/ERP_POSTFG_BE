@@ -227,6 +227,7 @@
   "POST /approvals/margin-changes/:id/approve",
   "POST /approvals/margin-changes/:id/reject",
   "POST /approvals/po-reviews/:id/approve",
+  "POST /approvals/po-reviews/:id/putback-done",
   "POST /approvals/po-reviews/:id/reject",
   "POST /approvals/po-reviews/bulk-approve",
   "POST /approvals/po-reviews/bulk-reject",

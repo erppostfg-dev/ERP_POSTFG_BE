@@ -1,7 +1,7 @@
 import { AppDataSource } from '../../config/data-source';
 import {
   ERROR_CODES, LOG_SOURCE, PO_TEAM, REVIEW_SUBMISSION_STATUS, REVIEW_SUBMISSION_TYPE, SO_ACTION, SO_NOTIFY, SO_PART,
-  SO_PART_ROLE, SO_REMIND, SO_STAGE, SoAction, SoApproval, SoPart,
+  SO_PART_ROLE, SO_REMIND, SO_STAGE, SoAction, SoApproval, SoPart, SoStageInfo,
 } from '../../constants';
 import { env } from '../../config/env';
 import { logError } from '../../utils/classify-error';
@@ -12,7 +12,7 @@ import { approveRepunch, rejectDecision } from '../po-review/po-review-repunch.s
 import { bumpReview } from '../po-review/po-review.live';
 import { peopleWithRoles } from '../po-working/opw-planning';
 import { approveCancel, returnSoRequest, soActionOf } from './so-cancel.service';
-import { approversOf, assertMayDecide, bell, coptPeople, Decider, partNames, partsFor, pendingParts, readStage } from './so-stage';
+import { approversOf, assertMayDecide, bell, coptPeople, Decider, mayPutback, partNames, partsFor, pendingParts, readStage } from './so-stage';
 import { uniwareStateOf } from './so-state';
 
 /*
@@ -98,9 +98,11 @@ export const decideSo = async (id: string, who: Decider & { poTeam?: string | nu
     return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId: id, approvedParts: mine, waitingFor: left };
   }
 
-  // the last part: is the order still where it was? (no hold in Uniware yet, so it may have moved on)
+  // the last part: is the order still where it was? (no hold call by POST FG: the warehouse may have moved on)
+  let finalStage: SoStageInfo | null = null;
   if (!x.legacy) {
     const stage = await readStage(x.code, x.approval.stage.facility, await uniwareStateOf(x.poUid, x.code));
+    finalStage = stage.info;
     if (stage.blocked) {
       await bell(x.s.submittedBy ? [x.s.submittedBy] : [], SO_NOTIFY.RETURNED(what, x.code, stage.blocked), reqLink(x), who.id);
       return returnSoRequest(id, appError(ERROR_CODES.SO_STAGE_BLOCKED, x.code, stage.blocked));
@@ -131,16 +133,44 @@ export const decideSo = async (id: string, who: Decider & { poTeam?: string | nu
   // never seen there = the new CSV + a warning not to upload the old file
   const up = await AppDataSource.getRepository(PoUpload).findOne({ select: { id: true, csvDownloadedAt: true }, where: { id: x.s.uploadId } });
   const oldCsvTaken = !!up?.csvDownloadedAt && !(await uniwareStateOf(x.poUid, x.code)).seen;
-  const result = x.action === SO_ACTION.CANCEL ? await approveCancel(id, by, remark) : await approveRepunch(id, by, remark);
+  const result: { saleOrderCode?: string | null; switched?: boolean; switchFallback?: string } = x.action === SO_ACTION.CANCEL ? await approveCancel(id, by, remark) : await approveRepunch(id, by, remark);
+  // step 3: picking had started and the old code is cancelled = the warehouse puts the picked stock back
+  const picked = !!finalStage?.parts.includes(SO_PART.WAREHOUSE) && !result.switched;
+  const facility = finalStage?.facility ?? x.approval.stage.facility;
   // the record shows who approved each part (the request is decided now: a plain update)
   const s = await AppDataSource.getRepository(PoReviewSubmission).findOneBy({ id });
   if (s?.fixes) {
     const a = s.fixes.approval ?? legacyApproval();
-    await AppDataSource.getRepository(PoReviewSubmission).save({ ...s, fixes: { ...s.fixes, approval: approve(a, pendingParts(a), who, remark ?? null) } });
+    const putback = picked ? { facility, packages: (finalStage?.packages ?? []).filter((p) => SO_STAGE.WAREHOUSE_PACKAGES.includes(p.status)).map((p) => p.code), doneById: null, doneBy: null, doneAt: null } : null;
+    await AppDataSource.getRepository(PoReviewSubmission).save({ ...s, fixes: { ...s.fixes, approval: { ...approve(a, pendingParts(a), who, remark ?? null), ...(putback ? { putback } : {}) } } });
   }
-  const text = SO_NOTIFY.APPROVED(what, x.code, who.email) + (oldCsvTaken ? SO_NOTIFY.OLD_CSV(x.code) : '');
+  const sw = s?.fixes?.repunch?.switchFacility;
+  const text = (result.switched && sw ? SO_NOTIFY.SWITCHED(x.code, sw.from, sw.to, who.email) : SO_NOTIFY.APPROVED(what, x.code, who.email) + (result.switchFallback ? SO_NOTIFY.SWITCH_FALLBACK(result.switchFallback) : ''))
+    + (oldCsvTaken && !result.switched ? SO_NOTIFY.OLD_CSV(x.code) : '');
   await tellAll(x, text, who.id);
+  if (picked) await bell(await approversOf(SO_PART.WAREHOUSE, facility), SO_NOTIFY.PUTBACK(x.code, facility ?? ''), SO_STAGE.LINK, who.id);
   return { ...result, status: REVIEW_SUBMISSION_STATUS.APPROVED, submissionId: id, approvedParts: mine, waitingFor: [], saleOrderCode: result.saleOrderCode ?? undefined };
+};
+
+/** Step 3: POST /approvals/po-reviews/:id/putback-done: the Warehouse Manager of that warehouse (or a backup) ticks it. */
+export const putbackDone = async (id: string, who: Decider): Promise<{ submissionId: string; doneAt: string; doneBy: string }> => {
+  const s0 = await AppDataSource.getRepository(PoReviewSubmission).findOneBy({ id, type: REVIEW_SUBMISSION_TYPE.APPROVAL });
+  const pb = s0?.fixes?.approval?.putback;
+  if (!s0 || !pb || pb.doneAt) throw appError(ERROR_CODES.SO_PUTBACK_NOT_OPEN, id);
+  if (!(await mayPutback(who, pb.facility))) throw appError(ERROR_CODES.NOT_PUTBACK_PERSON);
+  const at = new Date().toISOString();
+  let code = '';
+  await AppDataSource.transaction(async (m) => {
+    const s = await m.getRepository(PoReviewSubmission).findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+    const a = s?.fixes?.approval;
+    if (!s || !a?.putback || a.putback.doneAt) throw appError(ERROR_CODES.SO_PUTBACK_NOT_OPEN, id);
+    code = s.fixes?.cancel?.fromCode ?? s.fixes?.repunch?.fromCode ?? '';
+    await m.getRepository(PoReviewSubmission).save({ ...s, fixes: { ...s.fixes, approval: { ...a, putback: { ...a.putback, doneById: who.id, doneBy: who.email, doneAt: at } } } });
+  });
+  await bell([...(await coptPeople()), ...(await opsManagers())], SO_NOTIFY.PUTBACK_DONE(code, who.email), SO_STAGE.LINK, who.id);
+  log.info(LOG_SOURCE.APP, `${LOG} request ${id}: put back of ${code} ticked by ${who.email}`);
+  bumpReview();
+  return { submissionId: id, doneAt: at, doneBy: who.email };
 };
 
 /** Reject the whole request (any open part's approver, or a backup). */
