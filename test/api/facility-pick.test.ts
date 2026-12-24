@@ -9,7 +9,7 @@ import { covers } from '../helpers/routes';
  * Facility selection (2026-12-24, PRD 'B2B Order Repunching' top section): per-channel switch, pick another warehouse
  * in review (reason, optional master update on approval), change it in Processed while the CSV was never used.
  */
-covers(['GET /po-review/facility-pick/settings', 'PUT /po-review/facility-pick/settings', 'POST /po-review/:uploadId/facility']);
+covers(['GET /po-review/facility-pick/settings', 'PUT /po-review/facility-pick/settings', 'POST /po-review/:uploadId/facility', 'GET /po-review/:uploadId/panel']);
 
 const V = '/api/v1';
 const OTHER = 'TEST_WH2';
@@ -119,5 +119,29 @@ describe('review: pick another warehouse', () => {
       .send({ location: { detailsChannelId: m.locationId }, remark: 'right DC', facility: { code: m.facilityCode } }).expect(200)).body.data;
     await api().post(`${V}/approvals/po-reviews/${sub.submissionId}/approve`).set('Cookie', admin.cookie).send({ remark: 'ok' }).expect(200);
     expect(await rows('SELECT id FROM po_facility_exceptions')).toEqual([]);
+  });
+});
+
+describe('Processed PO panel (pieces 4 + 9)', () => {
+  it('saved PO, lines, Edit facility allowed until the CSV is used, one timeline with the facility change', async () => {
+    const u = await runPo(bigBasketPo(m, { po_number: 'IRA98000020' }));
+    const off = (await api().get(`${V}/po-review/${u.id}/panel`).set('Cookie', reviewer.cookie).expect(200)).body.data;
+    expect(off.facilityEdit).toMatchObject({ pickOn: false, options: [] });
+    expect(off.po).toMatchObject({ facility: m.facilityCode, masterFacility: m.facilityCode, saleOrderCode: expect.any(String) });
+    expect(off.lines.length).toBe(1);
+
+    await switchOn();
+    const on = (await api().get(`${V}/po-review/${u.id}/panel`).set('Cookie', reviewer.cookie).expect(200)).body.data;
+    expect(on.facilityEdit).toMatchObject({ pickOn: true, lock: null, canUpdateMaster: false });
+    await api().post(`${V}/po-review/${u.id}/facility`).set('Cookie', reviewer.cookie).send({ facilityCode: OTHER, reason: 'stock_elsewhere' }).expect(200);
+    const after = (await api().get(`${V}/po-review/${u.id}/panel`).set('Cookie', reviewer.cookie).expect(200)).body.data;
+    expect(after.po.facility).toBe(OTHER);
+    expect(after.timeline.find((e: { kind: string }) => e.kind === 'facility')).toMatchObject({ title: 'Facility changed', detail: expect.stringContaining(OTHER) });
+    // the list shows the warehouse too
+    const list = (await api().get(`${V}/po-review?status=completed`).set('Cookie', reviewer.cookie).expect(200)).body.data;
+    expect(list.find((x: { uploadId: string }) => x.uploadId === String(u.id))).toMatchObject({ facility: OTHER });
+
+    await rows('UPDATE po_uploads SET csv_downloaded_at = NOW() WHERE id = ?', [u.id]);
+    expect((await api().get(`${V}/po-review/${u.id}/panel`).set('Cookie', reviewer.cookie).expect(200)).body.data.facilityEdit.lock).toMatch(/downloaded/);
   });
 });

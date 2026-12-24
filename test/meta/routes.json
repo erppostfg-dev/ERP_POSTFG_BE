@@ -159,6 +159,7 @@
   "GET /po-review",
   "GET /po-review/:uploadId",
   "GET /po-review/:uploadId/file",
+  "GET /po-review/:uploadId/panel",
   "GET /po-review/:uploadId/rejection",
   "GET /po-review/:uploadId/repunch",
   "GET /po-review/:uploadId/uniware-csv",

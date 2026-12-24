@@ -41,6 +41,7 @@ import { getRejection, reopenRejected } from '../modules/po-review/po-review-reo
 import { LineCorrection, rejectPo, ResubmitBody, submitForApproval } from '../modules/po-review/po-review-actions.service';
 import { getFacilityPick, saveFacilityPick } from '../modules/facility-pick/facility-pick.settings';
 import { editProcessedFacility } from '../modules/facility-pick/facility-edit.service';
+import { poPanel } from '../modules/po-review/po-panel.service';
 import { appError } from '../utils/AppError';
 import { dismissFailed, reopenMany, rereadUploads, retryFailed } from '../modules/po-review/po-review-failed.service';
 import { ackOutside, bulkResolveOutside, checkNow, liveOutside, outsideStatus, precheckOutside, resolveOutside } from '../modules/uniware-outside/outside.service';
@@ -510,6 +511,15 @@ router.post(FACILITY_PICK.ROUTE_EDIT, requireAuth, requirePage(PAGE.PO_REVIEW, A
     if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
     const by = { id: req.auth!.user.id, email: req.auth!.user.email, roles: req.auth!.roles };
     res.json({ data: await editProcessedFacility(uploadId, { facilityCode, reason: b.reason as string, note, updateMaster: b.updateMaster === true }, by) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /po-review/:uploadId/panel: the Processed PO side panel (saved PO, lines, Uniware state, Edit facility, one timeline). */
+router.get('/:uploadId/panel', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
+  try {
+    res.json({ data: await poPanel(uploadIdOf(req), req.auth!.roles) });
   } catch (err) {
     next(err);
   }
