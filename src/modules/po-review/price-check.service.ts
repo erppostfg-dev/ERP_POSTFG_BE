@@ -1,6 +1,6 @@
 import { EntityManager } from 'typeorm';
-import { MARGIN_REQUEST_SOURCE, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, PRICE_CHOICE, PRICE_DIFF_FIELD, PriceChoice, round2 } from '../../constants';
-import { PoPriceDifference } from '../../entities';
+import { FACILITY_PICK, MARGIN_REQUEST_SOURCE, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, PRICE_CHOICE, PRICE_DIFF_FIELD, PriceChoice, round2 } from '../../constants';
+import { PoFacilityException, PoPriceDifference } from '../../entities';
 import { afterEdit, editRowIn } from '../masters/master-edit.service';
 import { Actor, approveSubmission } from './po-review-actions.service';
 import { soActionOfSubmission } from '../so-actions/so-cancel.service';
@@ -105,6 +105,15 @@ export const approveWithPrices = async (id: string, by: Actor, remark?: string) 
   const edits: { changed: string[]; channels: string[] | null }[] = [];
   const result = await approveSubmission(id, by, remark, async (m, ctx) => {
     edits.push(...(await applyPriceChoices(m, { ...ctx, approverId: by.id }, ctx.lines)));
+    // facility selection (2026-12-24): the location's warehouse in the master too, when the reviewer ticked it
+    const loc = ctx.v.location;
+    if (ctx.facility?.updateMaster && loc?.masterFacilityCode) {
+      edits.push(await editRowIn(m, MASTER_LOG_TYPE.LOCATION, loc.locationId, {
+        changes: { facilityCode: loc.facilityCode }, original: { facilityCode: loc.masterFacilityCode },
+        remark: FACILITY_PICK.MASTER_REMARK(ctx.v.channelDisplayName, ctx.v.poNumber, ctx.uploadId),
+      }, by, MASTER_LOG_SOURCE.SCREEN));
+      await m.getRepository(PoFacilityException).update({ uploadId: ctx.uploadId, poUid: ctx.poUid }, { masterUpdated: true });
+    }
   });
   for (const e of edits) afterEdit(e);
   return result;

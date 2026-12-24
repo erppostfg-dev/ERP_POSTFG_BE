@@ -69,6 +69,8 @@ export const PO_REVIEW_BODY = {
   ACCEPT: 'accept',
   /** 2026-11-23: accept a PO total difference that only appears after the price check choices (needs the remark). */
   ACCEPT_TOTAL: 'acceptTotal',
+  /** Facility selection (2026-12-24): { code, reason, note?, updateMaster? } = ship this PO from another warehouse. */
+  FACILITY: 'facility',
   ISSUE_ID: 'issueId',
   REMARK: 'remark',
 } as const;

@@ -38,6 +38,14 @@ export const flipkartQcomHandler: ChannelHandler = {
       po.delivery_gstin = text(header[gstinKey]).toUpperCase();
       po.field_sources.delivery_gstin = `raw (${gstinKey})`;
     }
+    // 2026-12-24 (C17): OUR GSTIN on the PO says which warehouse it is for (27 MUM, 06 GGN, 19 KOL): Shipped From first,
+    // else Billed By. The Address Mismatch check reads it only while Qcom's facility switch is on (FACILITY_PICK).
+    const ourKeys = Object.keys(header).filter((k) => /gstin/i.test(k) && text(header[k]).toUpperCase().includes(OUR_PAN));
+    const ourKey = ourKeys.find((k) => /ship/i.test(k)) ?? ourKeys[0];
+    if (ourKey) {
+      po.vendor_gstin = text(header[ourKey]).replace(/\s+/g, '').toUpperCase();
+      po.field_sources.vendor_gstin = `raw (${ourKey})`;
+    }
     const totalQty = optionalNumber(header, 'Total Quantity', usedHeader, po.warnings);
     const totalAmount = optionalNumber(header, 'Total Amount', usedHeader, po.warnings);
 

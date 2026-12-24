@@ -16,6 +16,7 @@ import {
   REVIEW_SUBMISSION_TYPE,
   UPLOAD_STATUS,
   UploadStatus,
+  OUR_PAN,
 } from '../../constants';
 import { DetailsChannel, DetailsPurchaseOrder, PoIssue, PoReopen, PoReviewSubmission, PoUpload, User } from '../../entities';
 import { appError } from '../../utils/AppError';
@@ -373,6 +374,9 @@ export interface PoReviewDetail {
   location: PoReviewLocation | null;
   /** For a location issue: the channel's locations with the PO's pincode (or all of them when none has it). */
   locationCandidates: PoReviewLocation[];
+  /** Facility selection (2026-12-24): the channel's switch, the GSTIN the PO is billed / shipped from (ours) and the
+   *  active warehouses to pick from (only when the switch is on). */
+  facility: { pickOn: boolean; billedGstin: string | null; options: { code: string; name: string | null }[] };
   lines: PoReviewLine[];
   /** PO value with tax, the same at our rates, and the difference ("" when a line could not be priced). */
   totals: { poValue: Num; ourValue: Num; difference: Num };
@@ -514,6 +518,13 @@ export const getPoReview = async (uploadId: string, opts: { csvLink?: boolean } 
     },
     location: matched ? toLocation(matched) : null,
     locationCandidates: locationIssue ? (samePincode.length ? samePincode : channelLocations).map(toLocation) : [],
+    facility: {
+      pickOn: !!master?.facilityPick,
+      billedGstin: po.vendor_gstin && po.vendor_gstin.toUpperCase().includes(OUR_PAN) ? po.vendor_gstin.toUpperCase() : null,
+      options: master?.facilityPick
+        ? [...master.facilities.byId.values()].filter((f) => f.isActive).map((f) => ({ code: f.code, name: f.name })).sort((a, b) => a.code.localeCompare(b.code))
+        : [],
+    },
     lines: po.line_items.map((l): PoReviewLine => {
       const v = checked.get(String(l.line_no));
       return {
