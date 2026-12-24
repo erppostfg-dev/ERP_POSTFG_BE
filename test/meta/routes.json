@@ -32,6 +32,7 @@
   "GET /amazon/inbound/shipments/:externalId",
   "GET /amazon/inbound/sync",
   "GET /analytics/bulk-orders",
+  "GET /analytics/facility-exceptions",
   "GET /analytics/insights",
   "GET /analytics/insights/night",
   "GET /analytics/po-list",

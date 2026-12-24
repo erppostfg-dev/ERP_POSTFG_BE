@@ -9,7 +9,7 @@ import { covers } from '../helpers/routes';
  * Facility selection (2026-12-24, PRD 'B2B Order Repunching' top section): per-channel switch, pick another warehouse
  * in review (reason, optional master update on approval), change it in Processed while the CSV was never used.
  */
-covers(['GET /po-review/facility-pick/settings', 'PUT /po-review/facility-pick/settings', 'POST /po-review/:uploadId/facility', 'GET /po-review/:uploadId/panel']);
+covers(['GET /po-review/facility-pick/settings', 'PUT /po-review/facility-pick/settings', 'POST /po-review/:uploadId/facility', 'GET /po-review/:uploadId/panel', 'GET /analytics/facility-exceptions']);
 
 const V = '/api/v1';
 const OTHER = 'TEST_WH2';
@@ -143,5 +143,21 @@ describe('Processed PO panel (pieces 4 + 9)', () => {
 
     await rows('UPDATE po_uploads SET csv_downloaded_at = NOW() WHERE id = ?', [u.id]);
     expect((await api().get(`${V}/po-review/${u.id}/panel`).set('Cookie', reviewer.cookie).expect(200)).body.data.facilityEdit.lock).toMatch(/downloaded/);
+  });
+});
+
+describe('analytics: facility exceptions (piece 5)', () => {
+  it('counts the picks by channel / reason / person and lists repeat locations', async () => {
+    await switchOn();
+    for (const po of ['IRA98000030', 'IRA98000031']) {
+      const u = await runPo(bigBasketPo(m, { po_number: po }));
+      await api().post(`${V}/po-review/${u.id}/facility`).set('Cookie', reviewer.cookie).send({ facilityCode: OTHER, reason: 'stock_elsewhere' }).expect(200);
+    }
+    const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+    const a = (await api().get(`${V}/analytics/facility-exceptions?from=${today}&to=${today}`).set('Cookie', admin.cookie).expect(200)).body.data;
+    expect(a.total).toBe(2);
+    expect(a.byReason[0]).toMatchObject({ key: 'stock_elsewhere', count: 2 });
+    expect(a.repeatLocations[0]).toMatchObject({ count: 2 });
+    expect(a.byMove[0].key).toBe(`${m.facilityCode} → ${OTHER}`);
   });
 });
