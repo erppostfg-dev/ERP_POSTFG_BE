@@ -91,7 +91,10 @@ describe('/auth/me', () => {
     const res = await api().get(`${P}/auth/me`).set('Cookie', w.cookie).expect(200);
     const open = Object.entries(res.body.data.access as Record<string, string>).filter(([, level]) => level !== 'none');
     // Feedback is open to everyone (its own page, 2026-10-29)
-    expect(Object.fromEntries(open)).toEqual({ '/feedback': 'editor', '/operations': 'viewer', '/operations/po-overview': 'editor' });
+    // re-punch v2 step 1 (2026-12-23, migration SoStageApprovers): a Warehouse Manager decides the warehouse part of a cancel /
+    // re-punch on Approvals (viewer = decides only their own parts)
+    const approvals = role === 'warehouse-manager' ? { '/approvals': 'viewer' } : {};
+    expect(Object.fromEntries(open)).toEqual({ '/feedback': 'editor', '/operations': 'viewer', '/operations/po-overview': 'editor', ...approvals });
     expect(res.body.data.access).not.toHaveProperty('/operations/skus-short');
     await api().get(`${P}/po-review`).set('Cookie', w.cookie).expect(403);
     await api().get(`${P}/po-overview/shipments`).set('Cookie', w.cookie).expect(200);

@@ -1,7 +1,7 @@
 import { In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
-  ChannelName, ERROR_CODES, FACILITY_PICK, FACILITY_SOURCE, LOG_SOURCE, MASTER_LOG_TYPE, REVIEW_SUBMISSION_STATUS, SHIPMENT_LOG_ACTION,
+  ERROR_CODES, FACILITY_PICK, FACILITY_SOURCE, LOG_SOURCE, MASTER_LOG_TYPE, REVIEW_SUBMISSION_STATUS, SHIPMENT_LOG_ACTION,
   SHIPMENT_LOG_SOURCE, SO_CANCEL_STATUS, UNIWARE_CREATE_STATUS, UPLOAD_STATUS,
 } from '../../constants';
 import {
@@ -14,7 +14,7 @@ import { readS3Text, siblingS3Url, writeS3Text } from '../email-intake/s3-mirror
 import { afterEdit, editRowIn } from '../masters/master-edit.service';
 import { flushChanges } from '../po-overview/po-overview.live';
 import { bumpReview } from '../po-review/po-review.live';
-import { facilityPickOn } from './facility-pick.settings';
+import { facilityPickOnUpload } from './facility-pick.settings';
 
 /*
  * Edit facility in Processed (2026-12-24, PRD facility selection): while the sale order CSV was never downloaded, never
@@ -59,8 +59,7 @@ export const editProcessedFacility = async (uploadId: string, body: FacilityEdit
   if (lock) throw appError(ERROR_CODES.FACILITY_EDIT_LOCKED, lock);
   const po = await AppDataSource.getRepository(MasterPurchaseOrder).findOneBy({ uid: upload.poUid! });
   if (!po) throw appError(ERROR_CODES.FACILITY_EDIT_LOCKED, 'its saved PO is missing');
-  const channel = upload.channel as ChannelName | null;
-  if (!channel || !(await facilityPickOn(AppDataSource, channel))) throw appError(ERROR_CODES.FACILITY_EDIT_LOCKED, `the channel's 'Pick the facility on each PO' switch is off`);
+  if (!(await facilityPickOnUpload(upload.channel))) throw appError(ERROR_CODES.FACILITY_EDIT_LOCKED, `the channel's 'Pick the facility on each PO' switch is off`);
   const to = await AppDataSource.getRepository(MasterFacility).findOneBy({ code: body.facilityCode });
   if (!to || !to.isActive) throw appError(ERROR_CODES.FACILITY_NOT_ACTIVE, body.facilityCode);
   if (to.code === po.facility) throw appError(ERROR_CODES.FACILITY_SAME, to.code);

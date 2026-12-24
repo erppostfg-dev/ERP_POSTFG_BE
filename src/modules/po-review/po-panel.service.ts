@@ -1,9 +1,9 @@
 import { AppDataSource } from '../../config/data-source';
-import { ChannelName, ERROR_CODES, FACILITY_PICK, TABLES } from '../../constants';
+import { ERROR_CODES, FACILITY_PICK, TABLES } from '../../constants';
 import { MasterFacility, PoUpload } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { facilityEditLock } from '../facility-pick/facility-edit.service';
-import { facilityPickOn } from '../facility-pick/facility-pick.settings';
+import { facilityPickOnUpload } from '../facility-pick/facility-pick.settings';
 
 /*
  * The Processed PO panel (PRD pieces 4 + 9, 2026-12-24): one read for the side panel of a processed PO, like the D2C
@@ -36,20 +36,20 @@ export const poPanel = async (uploadId: string, roles: string[]) => {
   // ---- the timeline: every source in one list, newest first
   const events: PanelEvent[] = [];
   const subs = await AppDataSource.query<Q[]>(
-    `SELECT s.id, s.status, s.fixes, s.submitted_at, s.decided_at, s.decision_remark, s.submit_remark, s.sale_order_code, su.name sub, du.name dec
+    `SELECT s.id, s.status, s.fixes, s.submitted_at, s.decided_at, s.decision_remark, s.submit_remark, s.sale_order_code, su.name submitter, du.name decider
        FROM ${TABLES.PO_REVIEW_SUBMISSIONS} s LEFT JOIN ${TABLES.USERS} su ON su.id = s.submitted_by LEFT JOIN ${TABLES.USERS} du ON du.id = s.decided_by
       WHERE s.upload_id = ? ORDER BY s.id`, [uploadId]);
   for (const s of subs) {
     const f = (typeof s.fixes === 'string' ? JSON.parse(s.fixes) : s.fixes ?? {}) as Q & { repunch?: Q; cancel?: Q; facility?: Q; approval?: { parts?: Q[]; putback?: Q } };
     const what = f.cancel ? 'Cancel' : f.repunch ? 'Re-punch' : 'Review';
     const why = text(f.repunch?.reasonLabel ?? f.cancel?.reasonLabel ?? s.submit_remark);
-    events.push({ at: iso(s.submitted_at as Date)!, kind: 'request', title: `${what} asked`, detail: [why, text(f.repunch?.note ?? f.cancel?.note)].filter(Boolean).join(': ') || null, by: text(s.sub) });
+    events.push({ at: iso(s.submitted_at as Date)!, kind: 'request', title: `${what} asked`, detail: [why, text(f.repunch?.note ?? f.cancel?.note)].filter(Boolean).join(': ') || null, by: text(s.submitter) });
     for (const p of f.approval?.parts ?? []) {
       if (p.at) events.push({ at: str(p.at), kind: 'approval', title: `${str(p.part) === 'warehouse' ? 'Warehouse' : 'Operations'} part ${str(p.status)}`, detail: text(p.remark), by: text(p.by) });
     }
     if (s.decided_at) {
       const code = f.repunch ? `${str(f.repunch.fromCode)} → ${str(s.sale_order_code ?? f.repunch.toCode)}` : text(s.sale_order_code);
-      events.push({ at: iso(s.decided_at as Date)!, kind: 'decision', title: `${what} ${str(s.status)}`, detail: [code, text(s.decision_remark)].filter(Boolean).join(' · ') || null, by: text(s.dec) });
+      events.push({ at: iso(s.decided_at as Date)!, kind: 'decision', title: `${what} ${str(s.status)}`, detail: [code, text(s.decision_remark)].filter(Boolean).join(' · ') || null, by: text(s.decider) });
     }
     const sw = f.repunch?.switchFacility as Q | undefined;
     if (sw?.at) events.push({ at: str(sw.at), kind: 'facility', title: sw.result === 'switched' ? 'Moved to another warehouse in Uniware (same code)' : 'Facility switch not possible: re-punched', detail: `${str(sw.from)} → ${str(sw.to)}${sw.why ? ` · ${str(sw.why)}` : ''}`, by: null });
@@ -78,7 +78,7 @@ export const poPanel = async (uploadId: string, roles: string[]) => {
   events.sort((a, b) => b.at.localeCompare(a.at));
 
   // ---- may the warehouse still change here
-  const pickOn = upload.channel ? await facilityPickOn(AppDataSource, upload.channel as ChannelName) : false;
+  const pickOn = await facilityPickOnUpload(upload.channel);
   const lock = pickOn ? await facilityEditLock(upload) : null;
   const options = pickOn
     ? (await AppDataSource.getRepository(MasterFacility).find({ select: ['code', 'name'], where: { isActive: true }, order: { code: 'ASC' } })).map((f) => ({ code: f.code, name: f.name }))
