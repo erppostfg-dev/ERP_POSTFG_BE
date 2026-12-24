@@ -140,3 +140,21 @@ describe('piece 7: create the re-punched code in Uniware by itself', () => {
     expect(await rows('SELECT id FROM uniware_creates')).toEqual([]);
   });
 });
+
+describe('piece 8: stage managers see only their own requests', () => {
+  it('a Warehouse Manager does not see (or count) a request waiting only for Operations; admin sees both', async () => {
+    const ops = await processedPo('IRA97000030');
+    const wh = await processedPo('IRA97000031');
+    await uniwareSays(wh, 'PROCESSING');
+    const a = (await api().post(`${V}/po-review/${ops.id}/cancel`).set('Cookie', reviewer.cookie).send({ status: CANCEL_STATUS, ...WHY }).expect(200)).body.data;
+    const b = (await api().post(`${V}/po-review/${wh.id}/cancel`).set('Cookie', reviewer.cookie).send({ status: CANCEL_STATUS, ...WHY }).expect(200)).body.data;
+    const whm = await loginAs('warehouse-manager');
+    const res = (await api().get(`${V}/approvals/po-reviews?status=pending`).set('Cookie', whm.cookie).expect(200)).body;
+    const ids = res.data.map((i: { id: string }) => i.id);
+    expect(ids).toContain(b.submissionId);
+    expect(ids).not.toContain(a.submissionId);
+    expect(res.meta.counts.pending).toBe(1);
+    const all = (await api().get(`${V}/approvals/po-reviews?status=pending`).set('Cookie', admin.cookie).expect(200)).body;
+    expect(all.data.map((i: { id: string }) => i.id)).toEqual(expect.arrayContaining([a.submissionId, b.submissionId]));
+  });
+});

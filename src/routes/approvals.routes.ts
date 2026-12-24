@@ -17,6 +17,7 @@ import {
   PO_REVIEW_QUERY,
   PO_TEAM,
   SO_PART,
+  SO_PART_ROLE,
   REVIEW_LIVE,
   REVIEW_SUBMISSION_STATUS,
   ReviewSubmissionStatus,
@@ -31,7 +32,7 @@ import { soActionOfSubmission } from '../modules/so-actions/so-cancel.service';
 import { decideSo, putbackDone, rejectSo } from '../modules/so-actions/so-approval.service';
 import { partsForMany, putbackForMany } from '../modules/so-actions/so-stage';
 import { approveWithPrices } from '../modules/po-review/price-check.service';
-import { getApproval, listApprovals } from '../modules/po-review/po-review-approvals.service';
+import { getApproval, listApprovals, pendingSoApprovals } from '../modules/po-review/po-review-approvals.service';
 import { reviewEvents, reviewVersion } from '../modules/po-review/po-review.live';
 import { approveMarginRequest, listMarginRequests, MarginActor, rejectMarginRequest } from '../modules/masters/margin-approval.service';
 import { appError } from '../utils/AppError';
@@ -112,7 +113,7 @@ router.get(REVIEW_LIVE.STATE, requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LE
 router.get('/po-reviews', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
   try {
     const problems: Problem[] = [];
-    const str = (name: string) => (typeof req.query[name] === 'string' && (req.query[name] as string).trim() ? (req.query[name] as string).trim() : undefined);
+    const str = (name: string) => (typeof req.query[name] === 'string' && (req.query[name]).trim() ? (req.query[name]).trim() : undefined);
     const status = str(PO_REVIEW_QUERY.STATUS) ?? REVIEW_SUBMISSION_STATUS.PENDING;
     if (!(APPROVAL_LIST_STATUSES as readonly string[]).includes(status)) {
       problems.push({ field: PO_REVIEW_QUERY.STATUS, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: errorMessage(ERROR_CODES.FIELD_NOT_ONE_OF, PO_REVIEW_QUERY.STATUS, APPROVAL_LIST_STATUSES.join(', ')) });
@@ -166,8 +167,27 @@ router.get('/po-reviews', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.
     const putback = await putbackForMany(items.map((i) => i.soApproval ?? undefined), deciderOf(req));
     const withParts = items.map((i, n) => (i.kind === APPROVAL_KIND.CANCEL || i.kind === APPROVAL_KIND.REPUNCH
       ? { ...i, myParts: !i.soApproval && legacyCopt ? [SO_PART.OPS] : mine[n], canPutback: putback[n] } : i));
-    const canDecideSo = withParts.some((i) => (i.myParts?.length ?? 0) > 0);
-    res.json({ data: withParts, meta: { page, pageSize, total, counts, canDecide, canDecideSo, filterOptions } });
+    // PRD piece 8 (2026-12-24): an Operations / Warehouse Manager (not admin / developer, not the old COPT backup) sees only the
+    // pending cancel / re-punch requests of their own stage (warehouse); the badge count follows
+    const roles = req.auth!.roles;
+    const stageOnly = Object.values(SO_PART_ROLE).some((r) => roles.includes(r)) && !roles.some((r) => (APPROVER_ROLES as readonly string[]).includes(r)) && !legacyCopt;
+    let shown = withParts;
+    let shownTotal = total;
+    const shownCounts = { ...counts };
+    if (stageOnly) {
+      const all = await pendingSoApprovals();
+      const parts = await partsForMany(all.map((x) => x.approval), deciderOf(req));
+      const hidden = new Set(all.filter((_, n) => !parts[n].length).map((x) => x.id));
+      if (hidden.size) {
+        shownCounts[REVIEW_SUBMISSION_STATUS.PENDING] = Math.max(0, (counts[REVIEW_SUBMISSION_STATUS.PENDING] ?? 0) - hidden.size);
+        if (status === REVIEW_SUBMISSION_STATUS.PENDING) {
+          shown = withParts.filter((i) => !hidden.has(i.id));
+          shownTotal = Math.max(0, total - hidden.size);
+        }
+      }
+    }
+    const canDecideSo = shown.some((i) => (i.myParts?.length ?? 0) > 0);
+    res.json({ data: shown, meta: { page, pageSize, total: shownTotal, counts: shownCounts, canDecide, canDecideSo, filterOptions } });
   } catch (err) {
     next(err);
   }

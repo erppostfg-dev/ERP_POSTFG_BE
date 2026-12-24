@@ -107,6 +107,19 @@ const MASTER_UPDATE_SQL = `(JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.choi
 const REPUNCH_SQL = `JSON_EXTRACT(s.fixes, '$.repunch') IS NOT NULL`;
 /** A sale order cancel request (2026-12-16): fixes.cancel is there. */
 const CANCEL_SQL = `JSON_EXTRACT(s.fixes, '$.cancel') IS NOT NULL`;
+/**
+ * PRD piece 8 (2026-12-24): every pending cancel / re-punch request with its approval state (few at a time), so a stage
+ * manager's list and badge can leave out the ones that are not theirs.
+ */
+export const pendingSoApprovals = async (): Promise<{ id: string; approval: SoApproval | undefined }[]> => {
+  const rows = await AppDataSource.query<{ id: string | number; fixes: string | ReviewFixes | null }[]>(
+    `SELECT s.id, s.fixes FROM ${TABLES.PO_REVIEW_SUBMISSIONS} s WHERE s.status = ? AND (${REPUNCH_SQL} OR ${CANCEL_SQL})`, [REVIEW_SUBMISSION_STATUS.PENDING]);
+  return rows.map((r) => {
+    const f = (typeof r.fixes === 'string' ? JSON.parse(r.fixes) : r.fixes) as ReviewFixes | null;
+    return { id: String(r.id), approval: f?.approval };
+  });
+};
+
 const KIND_SQL: Record<ApprovalKind, string> = {
   [APPROVAL_KIND.REPUNCH]: REPUNCH_SQL,
   [APPROVAL_KIND.CANCEL]: CANCEL_SQL,
