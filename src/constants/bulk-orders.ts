@@ -260,6 +260,10 @@ export const BULK_EVENT = {
   /** Cancel / re-punch from POST FG (2026-12-16): the sale order cancelled (changes: { code, status }), or re-punched under a new code (changes: { from, to }). */
   SO_CANCELLED: 'so_cancelled',
   SO_REPUNCHED: 'so_repunched',
+  /** Re-punch v2 step 2 (2026-12-23): asked from the portal to cancel / change a placed order (changes: { action, receiverNo, reason, lines? });
+   *  a change approved = the lines lowered / removed (changes: { code, receiverNo, lines }). */
+  SO_ASKED: 'so_asked',
+  SO_CHANGED: 'so_changed',
   /**
    * 2026-12-18: our team lowered qty / removed lines before processing (changes: { reason, lines: [{ lineNo, pepCode,
    * name, qty: [old, new], removed? }], value: [old, new], units: [old, new], afterPayment, paymentStatus }).
@@ -373,6 +377,9 @@ export const BULK_ORDERS = {
     SETTING: '/settings/:type',
     /** v2 piece 3: the requester nudges our team. */
     REMIND: '/:id/remind',
+    /** Re-punch v2 step 2 (2026-12-23): ask to cancel / change a placed order; its requests. */
+    SO_REQUEST: '/:id/so-request',
+    SO_REQUESTS: '/:id/so-requests',
     /** 2026-11-24: buyer organisations (admin = editor on BULK_PAGE.ROOT). Before SETTING / '/:id'. */
     ORGS: '/settings/orgs',
     /** 2026-11-25: the head office address (admin). Before SETTING. */

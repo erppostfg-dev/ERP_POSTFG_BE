@@ -1,11 +1,11 @@
 import { EntityManager } from 'typeorm';
-import { MARGIN_REQUEST_SOURCE, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, PRICE_CHOICE, PRICE_DIFF_FIELD, PriceChoice, round2 } from '../../constants';
-import { PoPriceDifference } from '../../entities';
+import { FACILITY_PICK, MARGIN_REQUEST_SOURCE, MASTER_LOG_SOURCE, MASTER_LOG_TYPE, PRICE_CHOICE, PRICE_DIFF_FIELD, PriceChoice, round2 } from '../../constants';
+import { PoFacilityException, PoPriceDifference } from '../../entities';
 import { afterEdit, editRowIn } from '../masters/master-edit.service';
 import { Actor, approveSubmission } from './po-review-actions.service';
-import { approveRepunch } from './po-review-repunch.service';
-import { approveCancel, soActionOfSubmission } from '../so-actions/so-cancel.service';
-import { SO_ACTION } from '../../constants/so-actions';
+import { soActionOfSubmission } from '../so-actions/so-cancel.service';
+import { decideSo } from '../so-actions/so-approval.service';
+import { ROLES } from '../../constants';
 import { ValidatedLine, ValidationResult } from '../po-validation/validate-po';
 
 /*
@@ -99,11 +99,21 @@ export const approveWithPrices = async (id: string, by: Actor, remark?: string) 
   // a re-punch of a processed PO's sale order (2026-11-03) has its own approval (no price choices to apply)
   // 2026-12-16: a cancel of the sale order too (COPT approves; the route checks who)
   const so = await soActionOfSubmission(id);
-  if (so === SO_ACTION.REPUNCH) return approveRepunch(id, by, remark);
-  if (so === SO_ACTION.CANCEL) return approveCancel(id, by, remark);
+  // re-punch v2 step 1: only the bulk approve reaches here for these (admin / developer only, the route checks): every
+  // open part approved by them, with the live stage check of the last approval
+  if (so) return decideSo(id, { ...by, roles: [ROLES.ADMIN] }, remark);
   const edits: { changed: string[]; channels: string[] | null }[] = [];
   const result = await approveSubmission(id, by, remark, async (m, ctx) => {
     edits.push(...(await applyPriceChoices(m, { ...ctx, approverId: by.id }, ctx.lines)));
+    // facility selection (2026-12-24): the location's warehouse in the master too, when the reviewer ticked it
+    const loc = ctx.v.location;
+    if (ctx.facility?.updateMaster && loc?.masterFacilityCode) {
+      edits.push(await editRowIn(m, MASTER_LOG_TYPE.LOCATION, loc.locationId, {
+        changes: { facilityCode: loc.facilityCode }, original: { facilityCode: loc.masterFacilityCode },
+        remark: FACILITY_PICK.MASTER_REMARK(ctx.v.channelDisplayName, ctx.v.poNumber, ctx.uploadId),
+      }, by, MASTER_LOG_SOURCE.SCREEN));
+      await m.getRepository(PoFacilityException).update({ uploadId: ctx.uploadId, poUid: ctx.poUid }, { masterUpdated: true });
+    }
   });
   for (const e of edits) afterEdit(e);
   return result;

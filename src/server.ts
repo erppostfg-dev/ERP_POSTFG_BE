@@ -24,6 +24,7 @@ import { startOpwStockCheck } from './modules/po-working/opw-stock';
 import { startPlanningTimer } from './modules/po-working/opw-planning';
 import { startUniwareCreate } from './modules/uniware-create/create.service';
 import { startSoCancel } from './modules/so-actions/so-cancel.service';
+import { startSoReminders } from './modules/so-actions/so-approval.service';
 import { startDataSyncTimer } from './modules/pepims-sync/sync-runner';
 import { startUniwareSkuSyncTimer } from './modules/uniware-sku-sync/runner';
 import { startAnalyticsNightTimer } from './modules/analytics/night';
@@ -148,6 +149,7 @@ const start = async (): Promise<void> => {
   const uniwareCreate = AppDataSource.isInitialized && !env.laptopMode ? startUniwareCreate() : undefined;
   // Cancel / re-punch (2026-12-16): old codes cancelled in Uniware (API only with UNIWARE_CANCEL_ENABLED) + hand cancels read.
   const soCancel = AppDataSource.isInitialized && !env.laptopMode ? startSoCancel() : undefined;
+  const soRemind = AppDataSource.isInitialized && !env.laptopMode ? startSoReminders() : undefined;
   // Open PO Working daily stock (2026-12-07): every hour, newer daily Uniware files in S3 (the robot's, read only) -> opw_* tables. Not on a laptop.
   const opwStock = AppDataSource.isInitialized && !env.laptopMode ? startOpwStockCheck() : undefined;
   // Open PO Working planning summary email (2026-12-17): looks every minute for a summary time (Settings > Open PO Working). Not on a laptop.
@@ -234,6 +236,7 @@ const start = async (): Promise<void> => {
     uniwareOutside?.stop();
     uniwareCreate?.stop();
     soCancel?.stop();
+    soRemind?.stop();
     opwStock?.stop();
     opwPlanning?.stop();
     d2cSync?.stop();

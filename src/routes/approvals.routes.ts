@@ -15,6 +15,9 @@ import {
   PO_REVIEW_BODY,
   PO_REVIEW_LIST,
   PO_REVIEW_QUERY,
+  PO_TEAM,
+  SO_PART,
+  SO_PART_ROLE,
   REVIEW_LIVE,
   REVIEW_SUBMISSION_STATUS,
   ReviewSubmissionStatus,
@@ -25,9 +28,11 @@ import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { cached } from '../modules/cache/cache.service';
 import { bulkApprove, bulkReject } from '../modules/po-review/approvals-bulk.service';
 import { rejectDecision } from '../modules/po-review/po-review-repunch.service';
-import { canDecideSoAction, soActionOfSubmission } from '../modules/so-actions/so-cancel.service';
+import { soActionOfSubmission } from '../modules/so-actions/so-cancel.service';
+import { decideSo, putbackDone, rejectSo } from '../modules/so-actions/so-approval.service';
+import { partsForMany, putbackForMany } from '../modules/so-actions/so-stage';
 import { approveWithPrices } from '../modules/po-review/price-check.service';
-import { getApproval, listApprovals } from '../modules/po-review/po-review-approvals.service';
+import { getApproval, listApprovals, pendingSoApprovals } from '../modules/po-review/po-review-approvals.service';
 import { reviewEvents, reviewVersion } from '../modules/po-review/po-review.live';
 import { approveMarginRequest, listMarginRequests, MarginActor, rejectMarginRequest } from '../modules/masters/margin-approval.service';
 import { appError } from '../utils/AppError';
@@ -73,21 +78,26 @@ const requireApprover = (req: Request, _res: Response, next: NextFunction) => {
 };
 
 /**
- * One decision (2026-12-16): a sale order cancel / re-punch = the COPT team or an admin / developer; any other
- * submission = an approver role, as before.
+ * One decision: a sale order cancel / re-punch = the manager of the order's stage (re-punch v2 step 1, 2026-12-23,
+ * checked by so-approval.service); any other submission = an approver role, as before.
  */
+const requireEditor = requirePage(PAGE.APPROVALS, ACCESS_LEVEL.EDITOR);
+
 const requireDecider = (req: Request, res: Response, next: NextFunction) => {
   const { id } = req.params;
   if (!SUBMISSION_ID_PATTERN.test(id)) return next(appError(ERROR_CODES.SUBMISSION_NOT_FOUND, id));
   soActionOfSubmission(id)
     .then((so) => {
-      if (!so) return requireApprover(req, res, next);
-      return next(canDecideSoAction(req.auth) ? undefined : appError(ERROR_CODES.NOT_COPT_APPROVER));
+      // any other submission: Approvals editor + an approver role, as before
+      if (!so) return requireEditor(req, res, (err?: unknown) => (err ? next(err) : requireApprover(req, res, next)));
+      // re-punch v2 step 1: the stage's manager (or a backup) decides; so-approval.service checks the part
+      return next();
     })
     .catch(next);
 };
 
 const actor = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email });
+const deciderOf = (req: Request) => ({ ...actor(req), roles: req.auth!.roles, poTeam: req.auth!.user.poTeam ?? null });
 
 router.get(REVIEW_LIVE.EVENTS, requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER), (req, res, next) => {
   reviewEvents(req, res).catch(next);
@@ -103,7 +113,7 @@ router.get(REVIEW_LIVE.STATE, requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LE
 router.get('/po-reviews', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
   try {
     const problems: Problem[] = [];
-    const str = (name: string) => (typeof req.query[name] === 'string' && (req.query[name] as string).trim() ? (req.query[name] as string).trim() : undefined);
+    const str = (name: string) => (typeof req.query[name] === 'string' && (req.query[name]).trim() ? (req.query[name]).trim() : undefined);
     const status = str(PO_REVIEW_QUERY.STATUS) ?? REVIEW_SUBMISSION_STATUS.PENDING;
     if (!(APPROVAL_LIST_STATUSES as readonly string[]).includes(status)) {
       problems.push({ field: PO_REVIEW_QUERY.STATUS, code: ERROR_CODES.FIELD_NOT_ONE_OF, message: errorMessage(ERROR_CODES.FIELD_NOT_ONE_OF, PO_REVIEW_QUERY.STATUS, APPROVAL_LIST_STATUSES.join(', ')) });
@@ -150,9 +160,34 @@ router.get('/po-reviews', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.
     // review change (bumpReview) (2026-11-10, modules/cache)
     const { items, total, counts, filterOptions } = await cached(CACHE_NS.APPROVALS, `list:${JSON.stringify(query)}`, () => listApprovals(query));
     const canDecide = !!req.auth?.roles.some((r) => (APPROVER_ROLES as readonly string[]).includes(r));
-    // sale order cancel / re-punch: also the COPT team (2026-12-16)
-    const canDecideSo = canDecideSoAction(req.auth);
-    res.json({ data: items, meta: { page, pageSize, total, counts, canDecide, canDecideSo, filterOptions } });
+    // sale order cancel / re-punch (re-punch v2 step 1): per request, the parts this person may decide (the list is shared)
+    const mine = await partsForMany(items.map((i) => i.soApproval ?? undefined), deciderOf(req));
+    const legacyCopt = req.auth?.user.poTeam === PO_TEAM.COPT;
+    // step 3: may this person tick the put back of picked stock
+    const putback = await putbackForMany(items.map((i) => i.soApproval ?? undefined), deciderOf(req));
+    const withParts = items.map((i, n) => (i.kind === APPROVAL_KIND.CANCEL || i.kind === APPROVAL_KIND.REPUNCH
+      ? { ...i, myParts: !i.soApproval && legacyCopt ? [SO_PART.OPS] : mine[n], canPutback: putback[n] } : i));
+    // PRD piece 8 (2026-12-24): an Operations / Warehouse Manager (not admin / developer, not the old COPT backup) sees only the
+    // pending cancel / re-punch requests of their own stage (warehouse); the badge count follows
+    const roles = req.auth!.roles;
+    const stageOnly = Object.values(SO_PART_ROLE).some((r) => roles.includes(r)) && !roles.some((r) => (APPROVER_ROLES as readonly string[]).includes(r)) && !legacyCopt;
+    let shown = withParts;
+    let shownTotal = total;
+    const shownCounts = { ...counts };
+    if (stageOnly) {
+      const all = await pendingSoApprovals();
+      const parts = await partsForMany(all.map((x) => x.approval), deciderOf(req));
+      const hidden = new Set(all.filter((_, n) => !parts[n].length).map((x) => x.id));
+      if (hidden.size) {
+        shownCounts[REVIEW_SUBMISSION_STATUS.PENDING] = Math.max(0, (counts[REVIEW_SUBMISSION_STATUS.PENDING] ?? 0) - hidden.size);
+        if (status === REVIEW_SUBMISSION_STATUS.PENDING) {
+          shown = withParts.filter((i) => !hidden.has(i.id));
+          shownTotal = Math.max(0, total - hidden.size);
+        }
+      }
+    }
+    const canDecideSo = shown.some((i) => (i.myParts?.length ?? 0) > 0);
+    res.json({ data: shown, meta: { page, pageSize, total: shownTotal, counts: shownCounts, canDecide, canDecideSo, filterOptions } });
   } catch (err) {
     next(err);
   }
@@ -206,24 +241,37 @@ router.get('/po-reviews/:id', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LE
   }
 });
 
-router.post('/po-reviews/:id/approve', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.EDITOR), requireDecider, async (req, res, next) => {
+// re-punch v2 step 3: the Warehouse Manager ticks that the picked stock is back (viewer + the role, checked inside)
+router.post('/po-reviews/:id/putback-done', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
+  try {
+    res.json({ data: await putbackDone(idOf(req), deciderOf(req)) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// viewer is enough for a sale order request (its stage manager decides, re-punch v2 step 1); editor for the rest
+router.post('/po-reviews/:id/approve', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER), requireDecider, async (req, res, next) => {
   try {
     const id = idOf(req);
     const problems: Problem[] = [];
     const remark = bodyReader(problems).remark((req.body as Record<string, unknown> | undefined)?.[PO_REVIEW_BODY.REMARK], PO_REVIEW_BODY.REMARK, false);
     if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+    if (await soActionOfSubmission(id)) return res.json({ data: await decideSo(id, deciderOf(req), remark) });
     res.json({ data: await approveWithPrices(id, actor(req), remark) });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/po-reviews/:id/reject', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.EDITOR), requireDecider, async (req, res, next) => {
+// viewer is enough for a sale order request (its stage manager decides, re-punch v2 step 1); editor for the rest
+router.post('/po-reviews/:id/reject', requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER), requireDecider, async (req, res, next) => {
   try {
     const id = idOf(req);
     const problems: Problem[] = [];
     const remark = bodyReader(problems).remark((req.body as Record<string, unknown> | undefined)?.[PO_REVIEW_BODY.REMARK], PO_REVIEW_BODY.REMARK, true);
     if (problems.length || !remark) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+    if (await soActionOfSubmission(id)) return res.json({ data: await rejectSo(id, remark, deciderOf(req)) });
     res.json({ data: await rejectDecision(id, remark, actor(req)) });
   } catch (err) {
     next(err);

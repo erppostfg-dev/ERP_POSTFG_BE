@@ -18,8 +18,6 @@ import {
   REPUNCH_BODY,
   SO_CANCEL,
   SO_CANCEL_BODY,
-  REPUNCH_REASON,
-  RepunchReason,
   REVIEW_LIVE,
   REVIEW_RECHECK,
   UNIWARE_CREATE,
@@ -41,14 +39,21 @@ import { createStates, previewCreates, queueCreates } from '../modules/uniware-c
 import { lineItems, reviewLineItems } from '../modules/po-review/line-items.service';
 import { getRejection, reopenRejected } from '../modules/po-review/po-review-reopen.service';
 import { LineCorrection, rejectPo, ResubmitBody, submitForApproval } from '../modules/po-review/po-review-actions.service';
+import { getFacilityPick, saveFacilityPick } from '../modules/facility-pick/facility-pick.settings';
+import { editProcessedFacility } from '../modules/facility-pick/facility-edit.service';
+import { poPanel } from '../modules/po-review/po-panel.service';
 import { appError } from '../utils/AppError';
 import { dismissFailed, reopenMany, rereadUploads, retryFailed } from '../modules/po-review/po-review-failed.service';
 import { ackOutside, bulkResolveOutside, checkNow, liveOutside, outsideStatus, precheckOutside, resolveOutside } from '../modules/uniware-outside/outside.service';
 import { checkRepunch, getRepunch, RepunchBody, requestRepunch } from '../modules/po-review/po-review-repunch.service';
-import { approveCancel, canDecideSoAction, cancelledByHand, requestCancel } from '../modules/so-actions/so-cancel.service';
-import { approveRepunch } from '../modules/po-review/po-review-repunch.service';
+import { canDecideSoAction, cancelledByHand, requestCancel } from '../modules/so-actions/so-cancel.service';
+import { decideSo } from '../modules/so-actions/so-approval.service';
+import { decidesAll, pendingParts } from '../modules/so-actions/so-stage';
 import { assertSoActionOn, getSoSettings, saveSoSettings, soApprovalNeeded } from '../modules/so-actions/so-settings';
-import { REVIEW_SUBMISSION_STATUS, SO_ACTION, SO_SETTINGS, USER_ADMIN_ROLES, type SoSettingKey } from '../constants';
+import { FACILITY_PICK, SO_ACTION, SO_SETTINGS, USER_ADMIN_ROLES, soReasonsFor, type SoReason, type SoSettingKey } from '../constants';
+
+/** The person deciding a sale order request (re-punch v2 step 1: roles + COPT team for the older requests). */
+const deciderOf = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email, roles: req.auth!.roles, poTeam: req.auth!.user.poTeam ?? null });
 
 /*
  * PO review routes (API contract "PO review", 2026-10-09):
@@ -169,6 +174,26 @@ router.get('/', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), a
 // ---- Settings > Sale orders (2026-12-16): before /:uploadId so "so-settings" is never read as an upload id -----------
 
 /** GET /po-review/so-settings: the cancel / re-punch switches (screens hide what is off). PO review viewer. */
+/** GET /po-review/facility-pick/settings: the per-channel 'Pick the facility on each PO' switches (2026-12-24). */
+router.get(FACILITY_PICK.ROUTE_SETTINGS, requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), async (_req, res, next) => {
+  try {
+    res.json({ data: await getFacilityPick() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** PUT /po-review/facility-pick/settings { channel, on }: Users & Roles rule (editor on /admin + admin / developer). */
+router.put(FACILITY_PICK.ROUTE_SETTINGS, requireAuth, requirePage(PAGE.ADMIN, ACCESS_LEVEL.EDITOR), async (req, res, next) => {
+  try {
+    if (!req.auth?.roles.some((r) => (USER_ADMIN_ROLES as readonly string[]).includes(r))) throw appError(ERROR_CODES.NOT_A_USER_ADMIN, USER_ADMIN_ROLES.join(' / '));
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    res.json({ data: await saveFacilityPick(b.channel, b.on, { email: req.auth.user.email }) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get(SO_SETTINGS.ROUTE, requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), async (_req, res, next) => {
   try {
     res.json({ data: await getSoSettings() });
@@ -437,6 +462,17 @@ const parseResubmit = (body: unknown): ResubmitBody => {
     return { issueId, remark: r.remark(a[B.REMARK], `${B.ACCEPT}[${i}].${B.REMARK}`, false) };
   });
   const remark = r.remark(b[B.REMARK], B.REMARK, false);
+  // facility selection (2026-12-24): { code, reason, note?, updateMaster? }
+  const fb = r.object(b[B.FACILITY], B.FACILITY);
+  let facility: ResubmitBody['facility'];
+  if (fb) {
+    const code = typeof fb.code === 'string' ? fb.code.trim() : '';
+    if (!code) r.bad(`${B.FACILITY}.code`, 'FIELD_REQUIRED', `${B.FACILITY}.code`);
+    const reason = typeof fb.reason === 'string' ? fb.reason : undefined;
+    const note = r.remark(fb.note, `${B.FACILITY}.note`, false);
+    if (fb.updateMaster !== undefined && typeof fb.updateMaster !== 'boolean') r.bad(`${B.FACILITY}.updateMaster`, 'FIELD_NOT_BOOLEAN', `${B.FACILITY}.updateMaster`);
+    facility = { code, reason, note, updateMaster: fb.updateMaster === true || undefined };
+  }
   const acceptTotal = b[B.ACCEPT_TOTAL];
   if (acceptTotal !== undefined && typeof acceptTotal !== 'boolean') r.bad(B.ACCEPT_TOTAL, 'FIELD_NOT_BOOLEAN', B.ACCEPT_TOTAL);
 
@@ -444,6 +480,7 @@ const parseResubmit = (body: unknown): ResubmitBody => {
   return {
     acceptTotal: acceptTotal === true || undefined,
     locationId,
+    facility,
     lines: lines.filter((l): l is LineCorrection => !!l),
     accept: accept.filter((a): a is { issueId: string; remark: string | undefined } => !!a),
     remark,
@@ -455,6 +492,38 @@ const uploadIdOf = (req: Request): string => {
   if (!UPLOAD_ID_PATTERN.test(uploadId)) throw appError(ERROR_CODES.UPLOAD_NOT_FOUND, uploadId);
   return uploadId;
 };
+
+/**
+ * POST /po-review/:uploadId/facility { facilityCode, reason, note?, updateMaster? }: a processed PO ships from another
+ * warehouse (CSV never downloaded / not in Uniware; channel switch on). updateMaster: Operations Manager / admin / developer.
+ */
+router.post(FACILITY_PICK.ROUTE_EDIT, requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.EDITOR), async (req, res, next) => {
+  try {
+    const uploadId = uploadIdOf(req);
+    const problems: Problem[] = [];
+    const r = bodyReader(problems);
+    const b = r.object(req.body, 'body') ?? {};
+    const facilityCode = typeof b.facilityCode === 'string' ? b.facilityCode.trim() : '';
+    if (!facilityCode) r.bad('facilityCode', 'FIELD_REQUIRED', 'facilityCode');
+    if (typeof b.reason !== 'string' || !b.reason) r.bad('reason', 'FIELD_REQUIRED', 'reason');
+    const note = r.remark(b.note, 'note', false);
+    if (b.updateMaster !== undefined && typeof b.updateMaster !== 'boolean') r.bad('updateMaster', 'FIELD_NOT_BOOLEAN', 'updateMaster');
+    if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
+    const by = { id: req.auth!.user.id, email: req.auth!.user.email, roles: req.auth!.roles };
+    res.json({ data: await editProcessedFacility(uploadId, { facilityCode, reason: b.reason as string, note, updateMaster: b.updateMaster === true }, by) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** GET /po-review/:uploadId/panel: the Processed PO side panel (saved PO, lines, Uniware state, Edit facility, one timeline). */
+router.get('/:uploadId/panel', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.VIEWER), async (req, res, next) => {
+  try {
+    res.json({ data: await poPanel(uploadIdOf(req), req.auth!.roles) });
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.post('/:uploadId/submit', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS_LEVEL.EDITOR), async (req, res, next) => {
   try {
@@ -507,7 +576,11 @@ router.post('/:uploadId/reopen', requireAuth, requirePage(PAGE.PO_REVIEW, ACCESS
 
 // ---- Re-punch a processed PO's sale order (2026-11-03, user) --------------------------------------------------------
 
-const REASONS = Object.values(REPUNCH_REASON) as string[];
+// re-punch v2 step 1 (2026-12-23): the PRD's reasons; a remark is required for every request
+const REASONS = soReasonsFor(SO_ACTION.REPUNCH).map((r) => r.value) as string[];
+const CANCEL_REASONS = soReasonsFor(SO_ACTION.CANCEL).map((r) => r.value) as string[];
+const remarkRequired = (problems: Problem[], field: string) =>
+  problems.push({ field, code: ERROR_CODES.SO_REMARK_REQUIRED, message: errorMessage(ERROR_CODES.SO_REMARK_REQUIRED) });
 const RB = REPUNCH_BODY;
 
 /** { reason, note?, location?: { detailsChannelId }, lines?: [{ lineNo, pepCode?, qty?, rate?, mrp? }], removeLines?: [lineNo],
@@ -520,7 +593,7 @@ const parseRepunch = (body: unknown): RepunchBody => {
   if (reason === undefined || reason === null || reason === '') r.bad(RB.REASON, 'FIELD_REQUIRED', RB.REASON);
   else if (!REASONS.includes(reason as string)) r.bad(RB.REASON, 'FIELD_NOT_ONE_OF', RB.REASON, REASONS.join(', '));
   const note = r.remark(b[RB.NOTE], RB.NOTE, false);
-  if (reason === REPUNCH_REASON.OTHER && !note) problems.push({ field: RB.NOTE, code: ERROR_CODES.REPUNCH_NOTE_REQUIRED, message: errorMessage(ERROR_CODES.REPUNCH_NOTE_REQUIRED) });
+  if (!note) remarkRequired(problems, RB.NOTE);
   const location = r.object(b[B.LOCATION], B.LOCATION);
   const locationId = location ? r.id(location.detailsChannelId, B.DETAILS_CHANNEL_ID) : undefined;
   const text = (v: unknown, field: string): string | undefined => {
@@ -552,7 +625,7 @@ const parseRepunch = (body: unknown): RepunchBody => {
     return type && remark ? [{ type, lineNo: text(a[B.LINE_NO], f(B.LINE_NO)) ?? null, field: text(a[RB.FIELD], f(RB.FIELD)) ?? null, remark }] : [];
   });
   if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
-  return { reason: reason as RepunchReason, note, locationId, lines, removeLines, accept };
+  return { reason: reason as SoReason, note: note ?? '', locationId, lines, removeLines, accept };
 };
 
 /** GET /po-review/:uploadId/repunch: the sale order as it is now, the next code, why it may not be re-punched, history. */
@@ -579,13 +652,15 @@ router.post('/:uploadId/repunch', requireAuth, requirePage(PAGE.PO_REVIEW, ACCES
     const s = await getSoSettings();
     assertSoActionOn(s, SO_ACTION.REPUNCH);
     const by = { id: req.auth!.user.id, email: req.auth!.user.email };
-    const asked = await requestRepunch(uploadIdOf(req), parseRepunch(req.body), by);
-    // approval switched off + a decider asked = approved in the same step (others still wait in Approvals)
-    if (!soApprovalNeeded(s, SO_ACTION.REPUNCH) && canDecideSoAction(req.auth)) {
-      const done = await approveRepunch(asked.submissionId, by, SO_SETTINGS.AUTO_REMARK);
-      return res.json({ data: { ...asked, status: REVIEW_SUBMISSION_STATUS.APPROVED, saleOrderCode: done.saleOrderCode, direct: true } });
+    const body = parseRepunch(req.body);
+    const asked = await requestRepunch(uploadIdOf(req), body, by);
+    // approval switched off + the person may decide every part = approved in the same step (others still wait in Approvals)
+    const who = deciderOf(req);
+    if (!soApprovalNeeded(s, SO_ACTION.REPUNCH) && (await decidesAll(asked.approval, who))) {
+      const done = await decideSo(asked.submissionId, who, SO_SETTINGS.AUTO_REMARK);
+      return res.json({ data: { ...asked, status: done.status, saleOrderCode: done.saleOrderCode ?? null, waitingFor: done.waitingFor, direct: true } });
     }
-    res.json({ data: asked });
+    res.json({ data: { ...asked, waitingFor: pendingParts(asked.approval) } });
   } catch (err) {
     next(err);
   }
@@ -601,17 +676,22 @@ router.post(SO_CANCEL.ROUTE_CANCEL, requireAuth, requirePage(PAGE.PO_REVIEW, ACC
     const b = r.object(req.body, 'body') ?? {};
     const status = b[SO_CANCEL_BODY.STATUS];
     if (typeof status !== 'string' || !status.trim()) r.bad(SO_CANCEL_BODY.STATUS, 'FIELD_REQUIRED', SO_CANCEL_BODY.STATUS);
+    const reason = b[SO_CANCEL_BODY.REASON];
+    if (reason === undefined || reason === null || reason === '') r.bad(SO_CANCEL_BODY.REASON, 'FIELD_REQUIRED', SO_CANCEL_BODY.REASON);
+    else if (!CANCEL_REASONS.includes(reason as string)) r.bad(SO_CANCEL_BODY.REASON, 'FIELD_NOT_ONE_OF', SO_CANCEL_BODY.REASON, CANCEL_REASONS.join(', '));
     const note = r.remark(b[SO_CANCEL_BODY.NOTE], SO_CANCEL_BODY.NOTE, false);
+    if (!note) remarkRequired(problems, SO_CANCEL_BODY.NOTE);
     if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
     const s = await getSoSettings();
     assertSoActionOn(s, SO_ACTION.CANCEL);
     const by = { id: req.auth!.user.id, email: req.auth!.user.email };
-    const asked = await requestCancel(uploadIdOf(req), { status: String(status).trim(), note }, by);
-    if (!soApprovalNeeded(s, SO_ACTION.CANCEL) && canDecideSoAction(req.auth)) {
-      const done = await approveCancel(asked.submissionId, by, SO_SETTINGS.AUTO_REMARK);
-      return res.json({ data: { ...asked, status: done.status, saleOrderCode: done.saleOrderCode, direct: true } });
+    const asked = await requestCancel(uploadIdOf(req), { status: String(status).trim(), reason: reason as SoReason, note: note ?? '' }, by);
+    const who = deciderOf(req);
+    if (!soApprovalNeeded(s, SO_ACTION.CANCEL) && (await decidesAll(asked.approval, who))) {
+      const done = await decideSo(asked.submissionId, who, SO_SETTINGS.AUTO_REMARK);
+      return res.json({ data: { ...asked, status: done.status, saleOrderCode: done.saleOrderCode ?? null, waitingFor: done.waitingFor, direct: true } });
     }
-    res.json({ data: asked });
+    res.json({ data: { ...asked, waitingFor: pendingParts(asked.approval) } });
   } catch (err) {
     next(err);
   }

@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { APPROVAL_KIND, ApprovalKind, ERROR_CODES, IST_OFFSET_MS, REVIEW_SUBMISSION_STATUS, REVIEW_SUBMISSION_TYPE, ReviewSubmissionStatus, TABLES } from '../../constants';
+import { APPROVAL_KIND, ApprovalKind, ERROR_CODES, IST_OFFSET_MS, REVIEW_SUBMISSION_STATUS, REVIEW_SUBMISSION_TYPE, ReviewSubmissionStatus, TABLES, SoApproval, SoPart } from '../../constants';
 import { ReviewFixes } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { getPoReview, PoReviewDetail } from './po-review.service';
@@ -34,7 +34,11 @@ export interface ApprovalListItem {
   /** Re-punch requests (2026-11-03): old -> new sale order code and why; null for the others. */
   repunch: { fromCode: string; toCode: string; reason: string; note: string | null; codeOnly: boolean; removedLines: number } | null;
   /** Cancel of the sale order from POST FG (2026-12-16): the code, the PO Overview cancel status, note, Uniware's last status. */
-  cancel: { fromCode: string; status: string; note: string | null; uniwareStatus: string | null } | null;
+  cancel: { fromCode: string; status: string; note: string | null; uniwareStatus: string | null; reason: string | null; reasonLabel: string | null } | null;
+  /** Re-punch v2 step 1 (2026-12-23): the order's stage at the request and each approver part (null = a PO review, or an
+   *  older request). `myParts` (the parts the person looking may decide) is added per person by the route. */
+  soApproval: SoApproval | null;
+  myParts?: SoPart[];
   /** Submitted after the PO was reopened from Rejected (2026-11-03): the tag + the rejection it undid. */
   reopened: { rejectedReason: string | null; rejectedFrom: string | null } | null;
   /** Issues the reviewer resolved (fixed or accepted). */
@@ -90,18 +94,32 @@ const SELECT = `
 const fixesOf = (v: Row['fixes']): ReviewFixes | null => (typeof v === 'string' ? (JSON.parse(v) as ReviewFixes) : v);
 
 /** Price check lines that update our master when approved (the channel's value is taken AND "update master" ticked). */
-const masterUpdatesOf = (f: ReviewFixes | null): number => (f?.choices ?? []).filter((c) => c.updateMaster).length;
+const masterUpdatesOf = (f: ReviewFixes | null): number => (f?.choices ?? []).filter((c) => c.updateMaster).length + (f?.facility?.updateMaster ? 1 : 0);
 
 /** The approval's kind (APPROVAL_KIND); later kinds (appointment change, qty update ...) are added here. */
 export const kindOf = (f: ReviewFixes | null): ApprovalKind =>
   f?.cancel ? APPROVAL_KIND.CANCEL : f?.repunch ? APPROVAL_KIND.REPUNCH : masterUpdatesOf(f) > 0 ? APPROVAL_KIND.MASTER_UPDATE : APPROVAL_KIND.REVIEW;
 
 /** SQL for the same kind test on po_review_submissions.fixes (s.fixes), so the filter covers every page. */
-const MASTER_UPDATE_SQL = `JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.choices[*].updateMaster'), JSON_ARRAY()), 'true')`;
+const MASTER_UPDATE_SQL = `(JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.choices[*].updateMaster'), JSON_ARRAY()), 'true')
+  OR JSON_CONTAINS(COALESCE(JSON_EXTRACT(s.fixes, '$.facility.updateMaster'), CAST('false' AS JSON)), 'true'))`;
 /** A re-punch request (2026-11-03): fixes.repunch is there. */
 const REPUNCH_SQL = `JSON_EXTRACT(s.fixes, '$.repunch') IS NOT NULL`;
 /** A sale order cancel request (2026-12-16): fixes.cancel is there. */
 const CANCEL_SQL = `JSON_EXTRACT(s.fixes, '$.cancel') IS NOT NULL`;
+/**
+ * PRD piece 8 (2026-12-24): every pending cancel / re-punch request with its approval state (few at a time), so a stage
+ * manager's list and badge can leave out the ones that are not theirs.
+ */
+export const pendingSoApprovals = async (): Promise<{ id: string; approval: SoApproval | undefined }[]> => {
+  const rows = await AppDataSource.query<{ id: string | number; fixes: string | ReviewFixes | null }[]>(
+    `SELECT s.id, s.fixes FROM ${TABLES.PO_REVIEW_SUBMISSIONS} s WHERE s.status = ? AND (${REPUNCH_SQL} OR ${CANCEL_SQL})`, [REVIEW_SUBMISSION_STATUS.PENDING]);
+  return rows.map((r) => {
+    const f = (typeof r.fixes === 'string' ? JSON.parse(r.fixes) : r.fixes) as ReviewFixes | null;
+    return { id: String(r.id), approval: f?.approval };
+  });
+};
+
 const KIND_SQL: Record<ApprovalKind, string> = {
   [APPROVAL_KIND.REPUNCH]: REPUNCH_SQL,
   [APPROVAL_KIND.CANCEL]: CANCEL_SQL,
@@ -138,7 +156,8 @@ const toItem = (r: Row): ApprovalListItem => {
     kind: kindOf(fixes),
     fixedIssues: fixedIssuesOf(fixes),
     masterUpdates: masterUpdatesOf(fixes),
-    cancel: fixes?.cancel ? { fromCode: fixes.cancel.fromCode, status: fixes.cancel.status, note: fixes.cancel.note, uniwareStatus: fixes.cancel.uniwareStatus } : null,
+    cancel: fixes?.cancel ? { fromCode: fixes.cancel.fromCode, status: fixes.cancel.status, note: fixes.cancel.note, uniwareStatus: fixes.cancel.uniwareStatus, reason: fixes.cancel.reason ?? null, reasonLabel: fixes.cancel.reasonLabel ?? null } : null,
+    soApproval: fixes?.approval ?? null,
     repunch: fixes?.repunch
       ? { fromCode: fixes.repunch.fromCode, toCode: fixes.repunch.toCode, reason: fixes.repunch.reasonLabel, note: fixes.repunch.note, codeOnly: fixes.repunch.codeOnly, removedLines: fixes.repunch.removedLines.length }
       : null,

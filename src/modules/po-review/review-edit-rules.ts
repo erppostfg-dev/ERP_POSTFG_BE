@@ -58,10 +58,11 @@ export const canEdit = (r: EditRules, lineNo: string, field: LineField): boolean
 /** The changes the body asks for that the rules do not open: "location", "line 3 MRP" … (empty = all allowed). */
 export const lockedChanges = (
   r: EditRules,
-  body: { locationId?: string; lines: ({ lineNo: string } & Partial<Record<LineField, unknown>>)[] },
+  body: { locationId?: string; facility?: unknown; lines: ({ lineNo: string } & Partial<Record<LineField, unknown>>)[] },
 ): string[] => {
   const out: string[] = [];
   if (body.locationId && !r.location) out.push('delivery location');
+  if (body.facility && !r.location) out.push('warehouse');
   const names: Record<LineField, string> = { pepCode: 'SKU', qty: 'qty', mrp: 'MRP', rate: 'rate' };
   for (const c of body.lines) {
     for (const f of ALL) if (c[f] !== undefined && !canEdit(r, c.lineNo, f)) out.push(`line ${c.lineNo} ${names[f]}`);

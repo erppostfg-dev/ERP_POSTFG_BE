@@ -328,7 +328,27 @@ export const ERRORS = {
   SO_CANCEL_NOT_FOUND: define(404, (id: string) => `Cancel record ${id} not found`),
   SO_CANCEL_NOT_OPEN: define(409, (id: string, status: string) => `Cancel record ${id} is ${status}: nothing to confirm`),
   SO_ACTION_OFF: define(409, (what: string) => `${what} is switched off (Users & Roles > Settings > Sale orders)`),
-  NOT_COPT_APPROVER: define(403, () => 'Only the COPT team (or an admin / developer) can approve or reject a sale order cancel / re-punch'),
+  NOT_COPT_APPROVER: define(403, () => 'Only the COPT team (or an admin / developer) can tick a sale order as cancelled by hand'),
+  // --- Re-punch v2 step 1 (2026-12-23) ---
+  SO_STAGE_BLOCKED: define(409, (code: string, why: string) => `${code} cannot be cancelled or re-punched now: ${why}`),
+  NOT_SO_STAGE_APPROVER: define(403, (waiting: string) => `This request waits for ${waiting}: you cannot approve or reject it (admin / developer can)`),
+  SO_REMARK_REQUIRED: define(400, () => 'Write a remark: it is required for every cancel and re-punch'),
+  /** Re-punch v2 step 2 (2026-12-23): cancel / change requests from the Bulk portal. */
+  SO_PORTAL_OFF: define(403, () => 'Asking to cancel or change a placed order is switched off (ask our team)'),
+  SO_PORTAL_NO_SALE_ORDER: define(409, (po: string) => `${po} has no sale order yet: edit or cancel the order itself instead (reload it)`),
+  SO_PORTAL_CHANGE_ONE: define(400, () => 'Pick one receiver for a change: each receiver has its own sale order'),
+  SO_PORTAL_BAD_LINES: define(400, (why: string) => `Change not possible: ${why}`),
+  /** Re-punch v2 step 3 (2026-12-24). */
+  SO_SWITCH_UNSURE: define(502, (code: string, why: string) => `The facility switch of ${code} could not be confirmed in Uniware (${why}): check it there, then approve again`),
+  // Facility selection (2026-12-24)
+  FACILITY_PICK_BAD: define(400, (why: string) => `Facility switch: ${why}`),
+  FACILITY_NOT_ACTIVE: define(400, (code: string) => `${code} is not an active warehouse`),
+  FACILITY_REASON_REQUIRED: define(400, () => 'Pick why the PO ships from another warehouse (a note for "Other")'),
+  FACILITY_SAME: define(409, (code: string) => `The PO already ships from ${code}`),
+  FACILITY_EDIT_LOCKED: define(409, (why: string) => `The facility cannot change here: ${why}`),
+  FACILITY_MASTER_NOT_ALLOWED: define(403, () => 'Only an Operations Manager, admin or developer can also update the channel master here (or leave it unticked)'),
+  SO_PUTBACK_NOT_OPEN: define(409, (id: string) => `Request ${id} has no put back waiting (reload it)`),
+  NOT_PUTBACK_PERSON: define(403, () => 'Only the Warehouse Manager of that warehouse (or an admin / developer) can tick the put back'),
   REVIEW_INCOMPLETE: define(422, (count: number) => `${count} issue(s) are still open: correct them, accept them (where allowed) or reject the PO`),
   // --- PO review approvals (2026-10-15) ---
   SUBMISSION_NOT_FOUND: define(404, (id: string) => `No PO review submission ${id}`),

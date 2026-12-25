@@ -3,8 +3,9 @@ import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
   APPROVER_ROLES, BULK_EVENT, BULK_ORDER_STATUS, ERROR_CODES, LOG_SOURCE, PO_REVIEW_REMARK_MAX, PO_TEAM, REVIEW_SUBMISSION_STATUS,
-  REVIEW_SUBMISSION_TYPE, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, SO_ACTION, SO_CANCEL, SO_CANCEL_HOW, SO_CANCEL_HOW_LABEL,
-  SO_CANCEL_OPEN, SO_CANCEL_STATUS, STATUS_STAGE, UNIWARE_CREATE_STATUS, UPLOAD_STATUS, SoAction, SoCancelHow, SoCancelStatus,
+  REVIEW_SUBMISSION_TYPE, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, SO_ACTION, SO_CANCEL, SYSTEM_ACTOR, SO_CANCEL_HOW, SO_CANCEL_HOW_LABEL,
+  SO_CANCEL_OPEN, SO_CANCEL_STATUS, SO_REASON_LABEL, STATUS_STAGE, UNIWARE_CREATE_STATUS, UPLOAD_STATUS, SoAction, SoApproval, SoCancelHow,
+  SoCancelStatus, SoReason,
 } from '../../constants';
 import {
   BulkOrder, BulkOrderReceiver, MasterPurchaseOrder, MasterShipmentStatus, PoReviewSubmission, PoUpload, ReviewFixes, ShipmentLog,
@@ -13,11 +14,13 @@ import {
 import { AppError, appError } from '../../utils/AppError';
 import { logError } from '../../utils/classify-error';
 import { log } from '../../utils/logger';
+import { autoCreateRepunched } from './so-auto-create';
 import { addEvent } from '../bulk-orders/bulk-orders.service';
 import { flushChanges } from '../po-overview/po-overview.live';
 import { bumpReview } from '../po-review/po-review.live';
 import { readSaleOrder } from '../po-uniware-sync/sale-order';
 import { isThrottled, poUniwareClient, refusalMessages, UniwarePoster } from '../po-uniware-sync/uniware-client';
+import { newApproval, notifyAsked, readStage } from './so-stage';
 import { SoUniwareState, soReady } from './so-state';
 
 /*
@@ -39,7 +42,8 @@ const LOG = '[so-cancel]';
 export interface SoActor { id: number; email: string }
 interface DecideAuth { roles: string[]; user: { id: number; email: string; poTeam?: string | null } }
 
-/** Approve / reject a cancel or re-punch: the COPT team, or an admin / developer (user 2026-12-16). */
+/** Tick "cancelled by hand": the COPT team, or an admin / developer (2026-12-16). Since re-punch v2 step 1 (2026-12-23) the
+ *  approval itself follows the order's stage (so-approval.service.ts). */
 export const canDecideSoAction = (auth: DecideAuth | undefined): boolean =>
   !!auth && (auth.roles.some((r) => (APPROVER_ROLES as readonly string[]).includes(r)) || auth.user.poTeam === PO_TEAM.COPT);
 
@@ -119,18 +123,24 @@ export const bulkFollow = async (m: EntityManager, poUid: string, action: SoActi
 
 // ---- cancel request + decision ------------------------------------------------------------------------------------------
 
-export interface CancelBody { status: string; note?: string }
+export interface CancelBody { status: string; reason: SoReason; note: string }
 
 /** POST /po-review/:uploadId/cancel (PO review editor): -> Approvals, kind cancel. Nothing changes until approved. */
-export const requestCancel = async (uploadId: string, body: CancelBody, by: SoActor): Promise<{ status: string; submissionId: string }> => {
+export const requestCancel = async (uploadId: string, body: CancelBody, by: SoActor, opts: { portal?: boolean } = {}): Promise<{ status: string; submissionId: string; approval: SoApproval }> => {
   const statuses = await cancelStatuses();
   if (!statuses.includes(body.status)) throw appError(ERROR_CODES.SO_CANCEL_STATUS_INVALID, statuses.join(' / '));
   const r = await soReady(uploadId);
   if (r.blocked) throw r.blocked;
-  const note = body.note?.trim() || null;
+  // re-punch v2 step 1: the order as it is in Uniware NOW decides whether it may go ahead and who approves
+  const stage = await readStage(r.code, r.facility, r.state);
+  if (stage.blocked) throw appError(ERROR_CODES.SO_STAGE_BLOCKED, r.code, stage.blocked);
+  const note = body.note.trim();
+  const reasonLabel = SO_REASON_LABEL[body.reason];
+  const approval = { ...newApproval(stage.info, body.reason, reasonLabel), ...(opts.portal ? { portal: true } : {}) };
   const fixes: ReviewFixes = {
     location: null, lines: [], issues: [],
-    cancel: { status: body.status, note, fromCode: r.code, fromPoUid: String(r.upload.poUid), uniwareStatus: r.state.status },
+    cancel: { status: body.status, note, fromCode: r.code, fromPoUid: String(r.upload.poUid), uniwareStatus: stage.info.soStatus ?? r.state.status, reason: body.reason, reasonLabel },
+    approval,
   };
   let submissionId = '';
   await AppDataSource.transaction(async (m) => {
@@ -142,13 +152,14 @@ export const requestCancel = async (uploadId: string, body: CancelBody, by: SoAc
     const row = await repo.save(repo.create({
       uploadId, type: REVIEW_SUBMISSION_TYPE.APPROVAL, status: REVIEW_SUBMISSION_STATUS.PENDING, poNumber: u.poNumber, channel: u.channel,
       changes: { cancel: true, ...fixes.cancel }, fixes, submittedBy: by.id, submittedAt: new Date(),
-      submitRemark: [`Cancel (${body.status})`, note].filter(Boolean).join(': ').slice(0, PO_REVIEW_REMARK_MAX),
+      submitRemark: [`Cancel (${body.status})`, reasonLabel, note].filter(Boolean).join(': ').slice(0, PO_REVIEW_REMARK_MAX),
     }));
     submissionId = String(row.id);
   });
-  log.info(LOG_SOURCE.APP, `${LOG} ${uploadId}: cancel of ${r.code} asked by ${by.email} (request ${submissionId})`);
+  log.info(LOG_SOURCE.APP, `${LOG} ${uploadId}: cancel of ${r.code} asked by ${by.email} (request ${submissionId}, waits for ${approval.parts.map((p) => p.part).join(' + ')}, ${stage.info.source})`);
   bumpReview();
-  return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId };
+  await notifyAsked(SO_ACTION.CANCEL, approval, r.code, r.upload.poNumber ?? '', by);
+  return { status: REVIEW_SUBMISSION_STATUS.PENDING, submissionId, approval };
 };
 
 const lockedPending = async (m: EntityManager, id: string): Promise<PoReviewSubmission> => {
@@ -241,6 +252,8 @@ const confirm = async (row: UniwareCancel, how: SoCancelHow, by: number | null) 
   if (!r.affected) return;
   log.info(LOG_SOURCE.APP, `${LOG} ${SO_CANCEL.LOG_REMARK_CANCELLED(row.saleOrderCode, SO_CANCEL_HOW_LABEL[how])}${row.newCode ? `: ${row.newCode} unlocked` : ''}`);
   bumpReview();
+  // piece 7: the re-punched code to Create in Uniware by itself (setting + create switch)
+  if (row.action === SO_ACTION.REPUNCH) void autoCreateRepunched(String(row.uploadId), row.newCode, { id: by ?? row.requestedBy, email: SYSTEM_ACTOR });
 };
 
 /** POST /po-review/so-cancels/:id/cancelled-by-hand (COPT / admin / developer): Uniware done by hand. */
