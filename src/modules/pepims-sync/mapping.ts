@@ -1,7 +1,7 @@
 import {
   BULK_ORDER_TYPE, BULK_SALE, DELIVERY_TYPE, OTHERS_CHANNEL, PEPIMS_CHANNEL_RENAMES, PEPIMS_DATE_RANGE, PEPIMS_FACILITY_FIXES, PEPIMS_FIELD_KIND,
-  PEPIMS_INSTITUTIONAL_NAMES, PEPIMS_INTERNAL_TRANSFER_NAMES, PEPIMS_LINE_FIELDS, PEPIMS_MARKETING_NAMES, PEPIMS_PO_FIELDS, PEPIMS_SKIP_CHANNELS,
-  PEPIMS_STATUS_FIXES, PepimsFieldKind, PO_GROUP, PoGroup, poGroupOf, pepimsCleanName, pepimsNameKey, STATUS_STAGE,
+  PEPIMS_INSTITUTIONAL_NAMES, PEPIMS_INTERNAL_TRANSFER_NAMES, PEPIMS_LINE_FIELDS, PEPIMS_MARKETING_NAMES, PEPIMS_NEVER_CLEARS, PEPIMS_PO_FIELDS, PEPIMS_SKIP_CHANNELS,
+  PEPIMS_STATUS_FIXES, PepimsFieldKind, PO_GROUP, PoGroup, poGroupOf, pepimsCleanName, pepimsNameKey, SALE_ORDER_CODE_SHAPE, STATUS_STAGE,
 } from '../../constants';
 
 /*
@@ -196,3 +196,41 @@ export const mapLine = (r: Row): Record<string, string | null> =>
 /** Canonical values -> values to write. */
 export const toValues = (canonical: Record<string, string | null>, kinds: Readonly<Record<string, PepimsFieldKind>>): Row =>
   Object.fromEntries(Object.entries(canonical).map(([f, c]) => [f, valueOf(kinds[f], c)]));
+
+/** A PO's sale order code may be this text: looks like one and is not the PO number typed in the wrong box. */
+export const isSaleOrderCode = (code: string, poNumber: string): boolean => SALE_ORDER_CODE_SHAPE.test(code) && code !== poNumber.trim();
+
+/**
+ * One field of a PO POST_FG already has: may PEPIMS's value be written (2026-12-28)? `base` = PEPIMS's value at the last
+ * sync, undefined on the first link.
+ *   - empty in PEPIMS: on the first link never (PEPIMS only never had it); later only when PEPIMS cleared it, ours did not
+ *     change it meanwhile and it is not one of PEPIMS_NEVER_CLEARS;
+ *   - sale order code of a PO made here: only a text that is a sale order code (a warehouse or PO number typed there is not).
+ */
+export const mayTake = (f: string, pep: string | null, ours: string | null, base: string | null | undefined, po: { poNumber: string; imported: boolean }): boolean => {
+  if (pep === null) return base !== undefined && ours === base && !PEPIMS_NEVER_CLEARS.includes(f);
+  if (f === 'orderNo1' && !po.imported) return isSaleOrderCode(pep, po.poNumber);
+  return true;
+};
+
+/**
+ * PEPIMS lines -> our lines of the same PO, each of ours used once: by SKU code first, then by channel SKU + quantity (the
+ * same item under its twin code, CMB181_WB_N / CMB181_S, HYPMUWB044F010 / ..._F: until 2026-12-28 those were added again).
+ */
+export const matchLines = <T extends Row>(pepLines: Record<string, string | null>[], ours: T[]): { matched: ({ line: T; twin: boolean } | null)[]; rest: T[] } => {
+  const rest = [...ours];
+  const key = (v: unknown) => textOf(v).trim().toLowerCase();
+  const take = (same: (o: T) => boolean): T | null => {
+    const at = rest.findIndex(same);
+    return at < 0 ? null : rest.splice(at, 1)[0];
+  };
+  const bySku = pepLines.map((p) => take((o) => key(o.skuCode) === key(p.skuCode)));
+  const matched = pepLines.map((p, i) => {
+    const same = bySku[i];
+    if (same) return { line: same, twin: false };
+    if (!key(p.channelSkuCode) || p.qty === null) return null;
+    const twin = take((o) => key(o.channelSkuCode) === key(p.channelSkuCode) && Number(o.qty) === Number(p.qty));
+    return twin ? { line: twin, twin: true } : null;
+  });
+  return { matched, rest };
+};

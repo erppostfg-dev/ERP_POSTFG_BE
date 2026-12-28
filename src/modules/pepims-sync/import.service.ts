@@ -8,13 +8,14 @@ import {
   SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES,
 } from '../../constants';
 import { DetailsPurchaseOrder, MasterPurchaseOrder, PepimsSyncLineLink, PepimsSyncLink, ShipmentLog } from '../../entities';
-import { channelChoice, ChannelChoice, mapLine, MappedPo, mapPo, Masters, partnerKeyOf, Row, statusKeyOf, textOf, toValues } from './mapping';
+import { channelChoice, ChannelChoice, mapLine, MappedPo, mapPo, Masters, matchLines, mayTake, partnerKeyOf, Row, statusKeyOf, textOf, toValues } from './mapping';
 
 /*
  * PEPIMS -> POST_FG (2026-11-16, step 2a of the PEPIMS + dev -> prod migration; constants/pepims-sync.ts). One run =
  * the import the first time and the PEPIMS -> POST_FG half of the sync after that:
  *   - PEPIMS is READ only (own connection, START TRANSACTION READ ONLY); we write only to the app's own database.
- *   - a PEPIMS PO not linked yet: same channel + PO number already ours -> linked, PEPIMS values win (user); else
+ *   - a PEPIMS PO not linked yet: same channel + PO number already ours -> linked, PEPIMS values win (user; an
+ *     empty one never does, 2026-12-28); else
  *     inserted with its PEPIMS uid (another uid only when that one is taken), lines with their PEPIMS ids, importedFrom
  *     'pepims', History: "imported from PEPIMS" + PEPIMS's own log lines.
  *   - a linked PO: a field PEPIMS changed since the last sync is taken, unless ours changed it too and later (then ours
@@ -41,6 +42,8 @@ export interface SyncReport {
   unchanged: number;
   fieldChanges: number;
   conflictsKeptOurs: { uid: string; field: string; pepims: string | null; ours: string | null }[];
+  /** Values of ours kept because PEPIMS has nothing there. */
+  emptyKeptOurs: number;
   linesInserted: number;
   linesLinked: number;
   linesUpdated: number;
@@ -66,7 +69,7 @@ const LINK_OF: Record<string, string> = {
 };
 
 /** Our PO / line values in the canonical form (dates as text, numbers as text). */
-const ourPoSelect = ['uid', 'channel', 'poNumber', 'updatedAt', ...Object.keys(PEPIMS_PO_FIELDS).map((f) => (DATE_FIELDS.includes(f) ? `DATE_FORMAT(\`${f}\`, '%Y-%m-%d') AS \`${f}\`` : `\`${f}\``))]
+const ourPoSelect = ['uid', 'channel', 'poNumber', 'importedFrom', 'updatedAt', ...Object.keys(PEPIMS_PO_FIELDS).map((f) => (DATE_FIELDS.includes(f) ? `DATE_FORMAT(\`${f}\`, '%Y-%m-%d') AS \`${f}\`` : `\`${f}\``))]
   .map((c) => (c.includes('`') ? c : `\`${c}\``)).join(', ');
 const canonOurs = (r: Row, kinds: Readonly<Record<string, string>>): Canon =>
   Object.fromEntries(Object.keys(kinds).map((f) => [f, toCanon(kinds[f], r[f])]));
@@ -135,7 +138,7 @@ export const runPepimsSync = async (o: { apply: boolean; limit?: number; log?: (
   const say = o.log ?? (() => undefined);
   const report: SyncReport = {
     apply: o.apply, source: env.pepimsSync.sourceDb, target: String(AppDataSource.options.database), read: 0, skipped: [], inserted: 0, newUid: 0, linked: 0,
-    updated: 0, unchanged: 0, fieldChanges: 0, conflictsKeptOurs: [], linesInserted: 0, linesLinked: 0, linesUpdated: 0, oursWithoutPepimsLine: 0,
+    updated: 0, unchanged: 0, fieldChanges: 0, conflictsKeptOurs: [], emptyKeptOurs: 0, linesInserted: 0, linesLinked: 0, linesUpdated: 0, oursWithoutPepimsLine: 0,
     logsAdded: 0, byGroup: {}, byChannel: {}, channelNotes: {}, unmatched: { facility: {}, transporter: {}, location: {}, status: {} }, junkDates: {}, saved: null, noLinkTables: false,
   };
   const src = new DataSource({
@@ -239,6 +242,11 @@ const planBatch = async (
     noteUnmatched(mp);
     const pepLines = linesOf.get(pepUid) ?? [];
     const link = links.get(pepUid);
+    // ours stays: counted when PEPIMS is empty there, listed when it has another value
+    const keepOurs = (uid: string, f: string, pep: string | null, cur: string | null) => {
+      if (pep === null) report.emptyKeptOurs++;
+      else report.conflictsKeptOurs.push({ uid, field: f, pepims: pep, ours: cur });
+    };
     const fieldsWithLinks = (set: Row, f: string) => {
       const lf = LINK_OF[f];
       if (lf) set[lf] = mp.links[lf as keyof MappedPo['links']];
@@ -253,9 +261,10 @@ const planBatch = async (
       const set: Row = {};
       const pepNewer = textOf(p.updatedAt) >= toDbText(ours.updatedAt);
       for (const f of Object.keys(PEPIMS_PO_FIELDS)) {
-        const pep = mp.fields[f];
         const b = f in base ? (base[f] as string | null) : cur[f];
-        if (pep === b || pep === cur[f]) continue;
+        const pep = f === 'orderNo1' ? mp.fields[f]?.trim() ?? null : mp.fields[f];
+        if (mp.fields[f] === b || pep === cur[f]) continue;
+        if (!mayTake(f, pep, cur[f], b, { poNumber: String(p.poNumber), imported: ours.importedFrom === PO_IMPORTED_FROM.PEPIMS })) { keepOurs(link.poUid, f, pep, cur[f]); continue; }
         if (cur[f] !== b && !pepNewer) { report.conflictsKeptOurs.push({ uid: link.poUid, field: f, pepims: pep, ours: cur[f] }); continue; }
         set[f] = toValues({ [f]: pep }, PEPIMS_PO_FIELDS)[f];
         fieldsWithLinks(set, f);
@@ -271,15 +280,17 @@ const planBatch = async (
 
     const existing = byKey.get(`${choice.channel.toLowerCase()}|${String(p.poNumber)}`);
     if (existing) {
-      // ours already (same channel + PO number): link it, PEPIMS values win (user)
+      // ours already (same channel + PO number): link it, PEPIMS values win (user), an empty one never does (mayTake)
       const uid = String(existing.uid);
       const cur = canonOurs(existing, PEPIMS_PO_FIELDS);
       const set: Row = {};
       for (const f of Object.keys(PEPIMS_PO_FIELDS)) {
-        if (mp.fields[f] === cur[f]) continue;
-        set[f] = toValues({ [f]: mp.fields[f] }, PEPIMS_PO_FIELDS)[f];
+        const pep = f === 'orderNo1' ? mp.fields[f]?.trim() ?? null : mp.fields[f];
+        if (pep === cur[f]) continue;
+        if (!mayTake(f, pep, cur[f], undefined, { poNumber: String(p.poNumber), imported: existing.importedFrom === PO_IMPORTED_FROM.PEPIMS })) { keepOurs(uid, f, pep, cur[f]); continue; }
+        set[f] = toValues({ [f]: pep }, PEPIMS_PO_FIELDS)[f];
         fieldsWithLinks(set, f);
-        history(uid, SHIPMENT_LOG_ACTION.FIELD_CHANGED, `from PEPIMS (linked to PEPIMS uid ${pepUid})`, { fieldName: f, oldValue: cur[f], newValue: mp.fields[f] });
+        history(uid, SHIPMENT_LOG_ACTION.FIELD_CHANGED, `from PEPIMS (linked to PEPIMS uid ${pepUid})`, { fieldName: f, oldValue: cur[f], newValue: pep });
         report.fieldChanges++;
       }
       plan.poUpdates.push({ uid, set: { ...set, updatedAt: now } });
@@ -325,6 +336,9 @@ const planBatch = async (
 
 const toDbText = (v: unknown): string => (v instanceof Date ? v.toISOString().replace('T', ' ').slice(0, 19) : textOf(v));
 
+/** Line fields a twin-code match leaves as ours. */
+const TWIN_KEEPS = ['skuCode', 'skuName'];
+
 type HistoryFn = (uid: string, action: string, remark: string, extra?: Row) => void;
 
 /** Lines of a linked PO: 3-way per field, new PEPIMS lines added. */
@@ -362,15 +376,19 @@ const planLinkedLines = async (
   }
 };
 
-/** Lines of a PO linked now by channel + PO number: matched by SKU (in order), PEPIMS values win; extra PEPIMS lines added. */
+/**
+ * Lines of a PO linked now by channel + PO number: matched by matchLines, PEPIMS values win (an empty one never does; a line
+ * matched under its twin code keeps our SKU: that is what went to Uniware); extra PEPIMS lines added.
+ */
 const planMatchedLines = async (plan: Plan, report: SyncReport, uid: string, pepLines: Row[], takenLineIds: Set<string>, poNumber: string, now: Date, history: HistoryFn) => {
   const ours = await AppDataSource.query<Row[]>(
     `SELECT id, ${Object.keys(PEPIMS_LINE_FIELDS).map((f) => `\`${f}\``).join(', ')} FROM ${TABLES.DETAILS_PURCHASE_ORDERS} WHERE shipmentOrderId = ? ORDER BY id`, [uid]);
-  const free = [...ours];
-  for (const l of pepLines) {
-    const pep = mapLine(l);
-    const at = free.findIndex((o) => textOf(o.skuCode).toLowerCase() === (pep.skuCode ?? '').toLowerCase());
-    if (at < 0) {
+  const mapped = pepLines.map((l) => mapLine(l));
+  const { matched, rest } = matchLines(mapped, ours);
+  for (const [i, l] of pepLines.entries()) {
+    const pep = mapped[i];
+    const match = matched[i];
+    if (!match) {
       const idFree = !takenLineIds.has(String(l.id));
       plan.lineLinks.push({ lineId: idFree ? String(l.id) : null, pepimsLineId: Number(l.id), poUid: uid, syncedValues: pep,
         insertRow: { ...toValues(pep, PEPIMS_LINE_FIELDS), ...(idFree ? { id: String(l.id) } : {}), shipmentOrderId: uid, poNumber, createdAt: now, updatedAt: now } });
@@ -378,11 +396,11 @@ const planMatchedLines = async (plan: Plan, report: SyncReport, uid: string, pep
       report.linesInserted++;
       continue;
     }
-    const [o] = free.splice(at, 1);
+    const { line: o, twin } = match;
     const cur = canonOurs(o, PEPIMS_LINE_FIELDS);
     const set: Row = {};
     for (const f of Object.keys(PEPIMS_LINE_FIELDS)) {
-      if (pep[f] === cur[f]) continue;
+      if (pep[f] === cur[f] || pep[f] === null || (twin && TWIN_KEEPS.includes(f))) continue;
       set[f] = toValues({ [f]: pep[f] }, PEPIMS_LINE_FIELDS)[f];
       history(uid, SHIPMENT_LOG_ACTION.FIELD_CHANGED, `from PEPIMS (line ${pep.skuCode ?? o.id as string})`, { fieldName: f, lineId: String(o.id), oldValue: cur[f], newValue: pep[f] });
     }
@@ -390,7 +408,7 @@ const planMatchedLines = async (plan: Plan, report: SyncReport, uid: string, pep
     plan.lineLinks.push({ lineId: String(o.id), pepimsLineId: Number(l.id), poUid: uid, syncedValues: pep });
     report.linesLinked++;
   }
-  report.oursWithoutPepimsLine += free.length;
+  report.oursWithoutPepimsLine += rest.length;
 };
 
 const applyPlan = async (m: EntityManager, plan: Plan, report: SyncReport) => {

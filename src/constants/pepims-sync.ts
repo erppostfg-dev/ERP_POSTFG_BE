@@ -148,6 +148,14 @@ export const PEPIMS_LINE_FIELDS: Readonly<Record<string, PepimsFieldKind>> = {
   poNumber: T.TEXT,
 };
 
+/**
+ * What an empty value in PEPIMS may never clear on a linked PO (2026-12-28: the first link had wiped the invoice of 732
+ * POs and the sale order code of 41): what the PO needs to be found in Uniware and what Uniware's own answer filled.
+ */
+export const PEPIMS_NEVER_CLEARS: readonly string[] = ['orderNo1', 'facility', 'invoiceChallanNumber', 'invoiceDate', 'invoiceValue'];
+/** A Uniware sale order code as the teams write it: erp_ / erp_b2b_ / sf_ or nothing, then the date + serial, then _1, _2 of a re-made order. */
+export const SALE_ORDER_CODE_SHAPE = /^(?:(?:erp|sf)_(?:[a-z0-9]+_)?)?20\d{9,}(?:_\d+)?$/i;
+
 /** Lost characters (U+FFFD, PEPIMS kept them as such) and non-breaking spaces: read as a space. */
 const ODD_SPACE = new RegExp('[\\uFFFD\\u00A0]', 'g');
 /** A name as the lists compare it: case, repeated / broken spaces and lost characters ignored. */

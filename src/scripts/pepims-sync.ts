@@ -42,8 +42,9 @@ const print = (r: SyncReport) => {
   top('location not linked (text kept)', r.unmatched.location);
   top('status not in the master (kept as is)', r.unmatched.status);
   top('junk dates left empty', r.junkDates);
+  if (r.emptyKeptOurs) console.log(`\nempty in PEPIMS, ours kept: ${r.emptyKeptOurs} value(s)`);
   if (r.conflictsKeptOurs.length) {
-    console.log(`\nchanged on both sides, ours newer (kept ours): ${r.conflictsKeptOurs.length}`);
+    console.log(`\nkept ours (ours newer, or no sale order code): ${r.conflictsKeptOurs.length}`);
     for (const c of r.conflictsKeptOurs.slice(0, TOP)) console.log(`  uid ${c.uid} ${c.field}: PEPIMS ${String(c.pepims)} / ours ${String(c.ours)}`);
   }
   console.log(r.apply ? `\nSaved watermarks: ${JSON.stringify(r.saved)}` : '\nDry run only: nothing written. Add --apply --target <DB_NAME> to write.');
