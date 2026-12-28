@@ -110,6 +110,10 @@ export const setPoUniwareClient = (api: UniwarePoster | null): void => {
 /** Uniware said 429 even after the retries: the run stops (the rest next time). */
 export const isThrottled = (err: unknown): boolean => err instanceof UniwareHttpError && err.status === 429;
 
+/** Uniware refused (successful: false) but said nothing about why: no errors, no message (seen live 4 times in Dec 2026). */
+export const refusedWithoutReason = (err: unknown): boolean =>
+  err instanceof Error && !(err instanceof UniwareHttpError) && / refused: (?:null|\{)/.test(err.message);
+
 /** The messages of a refusal (successful: false), or null for any other error (HTTP, network, timeout). */
 export const refusalMessages = (err: unknown): string[] | null => {
   if (!(err instanceof Error) || err instanceof UniwareHttpError) return null;

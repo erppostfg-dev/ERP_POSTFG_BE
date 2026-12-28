@@ -61,9 +61,11 @@ export const UNIWARE_SKU_SYNC = {
   COMBO_PRODUCT_TYPE: 'Combo',
   /** IST time of the nightly run; a server down then catches up until END_HOUR the same day, else the next day. */
   NIGHTLY_IST: { HOUR: 7, MINUTE: 30, END_HOUR: 11 },
+  /** A failed nightly run is tried again the same morning after so many minutes, then given up until the next day. */
+  NIGHTLY_RETRY_MINUTES: [5, 15, 30, 60],
   IST_OFFSET_MINUTES: 330,
   CHECK_EVERY_MS: 60_000,
-  /** app_state key of the IST day the nightly run last ran. */
+  /** app_state key: the IST day the nightly run was last done (lastDate) and today's tries. */
   NIGHTLY_KEY: 'uniware-sku-sync:nightly',
   BY_NIGHTLY: 'nightly',
   /** A run row still "running" after this long is a crashed run: it no longer blocks a new one. */
