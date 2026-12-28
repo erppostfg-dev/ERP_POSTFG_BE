@@ -50,7 +50,7 @@ const recommendedText = (e: EngineRow): string | null => {
 };
 
 /** The engine's rows of these POs in a run (with their options). */
-const engineRows = async (runId: number, uids: number[]): Promise<Map<number, EngineRow>> => {
+export const engineRows = async (runId: number, uids: number[]): Promise<Map<number, EngineRow>> => {
   const map = new Map<number, EngineRow>();
   for (let i = 0; i < uids.length; i += OPW_OPEN.IN_CHUNK) {
     const ids = uids.slice(i, i + OPW_OPEN.IN_CHUNK);
@@ -68,18 +68,18 @@ const engineRows = async (runId: number, uids: number[]): Promise<Map<number, En
 };
 
 /** A PO the engine has nothing to decide on (done / not a mother warehouse): why, else null. */
-const closedWhy = (e: EngineRow): string | null => {
+export const closedWhy = (e: EngineRow): string | null => {
   if (e.tag === OPW_ENGINE.TAG.DONE) return 'nothing is left to send (done): no action needed';
   if (e.tag === OPW_ENGINE.TAG.NOT_MOTHER) return 'its warehouse is not a mother warehouse: not worked here';
   return null;
 };
 
-interface Row {
+export interface FinalRow {
   e: EngineRow; runId: number; action: string; actionText: string; loss: number | null; holdUntil: string | null; recallFrom: string | null;
   appointmentDate: string | null; isOverride: boolean; reason: string | null; remark: string | null; source: string;
 }
 /** Switch off the current decisions of these POs and write the new ones (one transaction). */
-const writeRows = async (m: EntityManager, rows: Row[], by: OpwActor): Promise<void> => {
+export const writeRows = async (m: EntityManager, rows: FinalRow[], by: OpwActor): Promise<void> => {
   const uids = rows.map((r) => r.e.uid);
   for (let i = 0; i < uids.length; i += OPW_OPEN.IN_CHUNK) {
     const ids = uids.slice(i, i + OPW_OPEN.IN_CHUNK);
@@ -98,12 +98,12 @@ const writeRows = async (m: EntityManager, rows: Row[], by: OpwActor): Promise<v
   }
 };
 /** Cancel short qty came in or went out: the engine's split changes, so it runs again (in the background). */
-const rerunIfSplitMoves = (rows: Row[], before: Map<number, OpwFinalBrief>) => {
+export const rerunIfSplitMoves = (rows: FinalRow[], before: Map<number, OpwFinalBrief>) => {
   if (rows.some((r) => r.action === O.CANCEL_SHORT || before.get(r.e.uid)?.action === O.CANCEL_SHORT)) requestEngineRun(OPW_ENGINE.TRIGGER.FINAL_ACTION);
 };
 
 /** The run the screen showed must still be the newest good one. */
-const checkRun = async (rawRunId: unknown, po: string) => {
+export const checkRun = async (rawRunId: unknown, po: string) => {
   const run = await latestDoneRun();
   if (!run) throw appError(ERROR_CODES.OPW_ENGINE_PO_NOT_FOUND, po);
   if (num(rawRunId) !== run.id) throw appError(ERROR_CODES.OPW_RUN_CHANGED, po);
@@ -168,7 +168,7 @@ export const takeFinalAction = async (body: unknown, by: OpwActor) => {
   if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
 
   const before = await currentFinals([e.uid]);
-  const row: Row = {
+  const row: FinalRow = {
     e, runId: run.id, action, actionText, loss: option?.loss ?? null, holdUntil, recallFrom, appointmentDate,
     isOverride, reason: isOverride ? reason : null, remark, source: OPW_FINAL.SOURCE.SINGLE,
   };
@@ -193,7 +193,7 @@ export const acceptRecommended = async (body: unknown, by: OpwActor) => {
   const engine = await engineRows(run.id, uids);
   const before = await currentFinals(uids);
   const today = istToday();
-  const rows: Row[] = [];
+  const rows: FinalRow[] = [];
   const skipped: { uid: number; poNumber: string | null; why: string }[] = [];
   for (const uid of uids) {
     const e = engine.get(uid);

@@ -363,6 +363,7 @@
   "POST /po-working/escalations",
   "POST /po-working/final-actions",
   "POST /po-working/final-actions/accept",
+  "POST /po-working/group-actions",
   "POST /po-working/masters/:type",
   "POST /po-working/masters/:type/:id/active",
   "POST /po-working/masters/:type/bulk/apply",

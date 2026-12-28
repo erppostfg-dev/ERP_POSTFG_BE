@@ -3,6 +3,7 @@ import {
   ColumnAccess,
   ColumnDef,
   DELIVERY_TYPE,
+  OPW_PO_STATUS,
   ERROR_CODES,
   PICKUP_CHANNELS,
   PO_KEY_COLUMNS,
@@ -20,6 +21,7 @@ import { DetailsPurchaseOrder, MasterCourierRate, MasterPurchaseOrder, PoUniware
 import { appError } from '../../utils/AppError';
 import { matchKey } from '../masters/master-match';
 import { currentFinals } from '../po-working/opw-final-read';
+import { picklistedPackages, poStatusOf, uniwareStates } from '../po-working/opw-packages';
 import {
   facilitiesByIds,
   filterOptions,
@@ -94,7 +96,7 @@ export type ShipmentItem = Omit<Record<string, unknown>, keyof ShipmentComputed>
 const contextFor = async (pos: MasterPurchaseOrder[]) => {
   const ids = <T>(values: (T | null | undefined)[]) => [...new Set(values.filter((v): v is T => v !== null && v !== undefined))];
   const partnerIds = ids(pos.map((p) => p.firstTransporterId));
-  const [totals, finals, facilities, partners, rates, locations, uniware, opwFinals] = await Promise.all([
+  const [totals, finals, facilities, partners, rates, locations, uniware, opwFinals, opwStates, picklisted] = await Promise.all([
     lineTotals(pos.map((p) => p.uid)),
     finalStatusRows(),
     facilitiesByIds(ids(pos.map((p) => p.facilityId))),
@@ -104,6 +106,8 @@ const contextFor = async (pos: MasterPurchaseOrder[]) => {
     uniwareStatesOf(pos.map((p) => p.uid)),
     // Open PO Working final actions (step 7, read only; table missing = none)
     currentFinals(pos.map((p) => Number(p.uid))),
+    uniwareStates(pos.map((p) => Number(p.uid))),
+    picklistedPackages(),
   ]);
   return {
     totals,
@@ -114,9 +118,21 @@ const contextFor = async (pos: MasterPurchaseOrder[]) => {
     locations: new Map(locations.map((l) => [String(l.id), l])),
     uniware,
     opwFinals,
+    opwStates,
+    picklisted,
   };
 };
 type Context = Awaited<ReturnType<typeof contextFor>>;
+
+/** The PO's status as Open PO Working shows it (same rule), + each shipment's own; not read in Uniware = empty. */
+const poStatusFields = (po: MasterPurchaseOrder, c: Context) => {
+  const info = poStatusOf(c.opwStates.get(Number(po.uid)), null, po.orderNo1, c.picklisted);
+  const label = (s: string) => OPW_PO_STATUS.LABEL[s] ?? null;
+  return {
+    opwPoStatus: label(info.status),
+    opwShipments: info.shipments.length ? info.shipments.map((s) => `${s.code} ${label(s.status) ?? s.status}`).join(', ') : null,
+  };
+};
 
 /** The read-only Uniware columns of a shipment (PO_UNIWARE_COLUMNS); never read = all empty. */
 const uniwareFields = (po: MasterPurchaseOrder, u: PoUniwareState | undefined): Record<string, unknown> => {
@@ -169,6 +185,7 @@ const toShipmentItem = (po: MasterPurchaseOrder, c: Context): ShipmentItem => {
     deliveryType: po.deliveryType || (PICKUP_CHANNELS.includes(matchKey(po.channel)) ? DELIVERY_TYPE.PICK_UP : DELIVERY_TYPE.DROP_IN),
     channelType: po.channelType || location?.appointmentChannelType || null,
     ...uniwareFields(po, c.uniware.get(String(po.uid))),
+    ...poStatusFields(po, c),
     opwFinalAction: c.opwFinals.get(Number(po.uid))?.actionText ?? null,
     opwOverrideReason: c.opwFinals.get(Number(po.uid))?.reason ?? null,
   };

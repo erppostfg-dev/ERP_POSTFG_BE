@@ -58,6 +58,9 @@ export const PO_KEY_COLUMNS: readonly ColumnDef[] = [
 
 /** Set when the PO is saved or computed: nobody edits them; shown on the Overview tab. */
 export const PO_SYSTEM_COLUMNS: readonly ColumnDef[] = [
+  // Open PO Working's status of the PO (2026-12-28, PM POSTFG-64 item 1): lowest of its Uniware shipments; read only
+  c('opwPoStatus', 'PO Status'),
+  c('opwShipments', 'Shipments'),
   c('uid', 'UID', K.MONO),
   // PEPIMS -> prod migration (2026-11-16): the kind of order and, for bucket channels, the buyer's own name
   c('poGroup', 'Group'),
