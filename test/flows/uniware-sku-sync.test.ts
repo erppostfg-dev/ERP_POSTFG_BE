@@ -179,6 +179,22 @@ describe('Uniware SKU sync', () => {
     expect(await one('SELECT triggered_by, mode FROM uniware_sku_sync_runs')).toEqual({ triggered_by: 'nightly', mode: 'report' });
   });
 
+  it('nightly: a failed run is tried again the same morning (5, 15, 30, 60 min), done after a success, given up after 5 tries', async () => {
+    Object.assign(env.uniwareSkuSync, { enabled: true, mode: 'report' });
+    const busy = async () => { throw new Error('login failed, 429: '); };
+    const at = (min: number, day = 3) => new Date(Date.UTC(2026, 11, day, 2, min)); // 02:00 UTC = 07:30 IST
+    await expect(runUniwareSkuNightlyIfDue(at(0), busy)).rejects.toThrow('login failed, 429:  (try 1 of 5, next in 5 min)');
+    expect(await runUniwareSkuNightlyIfDue(at(4), fetcher)).toBeNull(); // not yet
+    expect(await runUniwareSkuNightlyIfDue(at(5), fetcher)).toMatchObject({ mode: 'report' });
+    expect(await runUniwareSkuNightlyIfDue(at(30), fetcher)).toBeNull(); // done today
+    expect((await rows<{ status: string }>('SELECT status FROM uniware_sku_sync_runs ORDER BY id')).map((r) => r.status)).toEqual(['failed', 'succeeded']);
+
+    for (const min of [0, 5, 20, 50]) await expect(runUniwareSkuNightlyIfDue(at(min, 4), busy)).rejects.toThrow('next in');
+    await expect(runUniwareSkuNightlyIfDue(at(110, 4), busy)).rejects.toThrow('given up until tomorrow');
+    expect(await runUniwareSkuNightlyIfDue(at(180, 4), fetcher)).toBeNull();
+    expect(await runUniwareSkuNightlyIfDue(at(0, 5), fetcher)).toMatchObject({ mode: 'report' }); // the next day
+  });
+
   it('Admin > Data sync routes: admins only; Sync now refuses apply here and needs the Uniware login; a run with its report', async () => {
     const viewer = await loginAs('viewer');
     expect((await api().get('/api/v1/admin/data-sync/uniware-skus').set('Cookie', viewer.cookie)).status).toBe(403);

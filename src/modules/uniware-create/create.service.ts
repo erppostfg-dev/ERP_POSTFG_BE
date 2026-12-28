@@ -17,7 +17,7 @@ import { bumpReview } from '../po-review/po-review.live';
 import { runGentle } from '../po-uniware-sync/pacing';
 import { readSaleOrder } from '../po-uniware-sync/sale-order';
 import { runPoSyncPass } from '../po-uniware-sync/sync.service';
-import { isThrottled, poUniwareClient, refusalMessages, UniwarePoster } from '../po-uniware-sync/uniware-client';
+import { isThrottled, poUniwareClient, refusalMessages, refusedWithoutReason, UniwarePoster } from '../po-uniware-sync/uniware-client';
 import { unverifiedIds } from '../po-verify/po-verify.service';
 import { isMotherWarehouse } from '../bulk-orders/bulk-process.service';
 import { buildCreateRequest, type CreateKind } from './payload';
@@ -232,7 +232,7 @@ export const createStates = async (ids: string[]) => {
 
 // ---- one PO ------------------------------------------------------------------------------------------------------------
 
-const finish = async (row: UniwareCreate, status: UniwareCreateStatus, extra: Partial<UniwareCreate> = {}) => {
+const finish = async (row: UniwareCreate, status: UniwareCreateStatus, extra: Partial<UniwareCreate> = {}, note = '') => {
   const now = new Date();
   const done = status === UNIWARE_CREATE_STATUS.CREATED || status === UNIWARE_CREATE_STATUS.EXISTS;
   await AppDataSource.transaction(async (m) => {
@@ -245,7 +245,7 @@ const finish = async (row: UniwareCreate, status: UniwareCreateStatus, extra: Pa
     void forgetCache(CACHE_NS.PO_OVERVIEW_COUNTS); // PO Overview list totals (2026-11-27): the PO now shows there
     await m.getRepository(ShipmentLog).insert({
       shipmentUid: row.poUid, userId: row.requestedBy, action: SHIPMENT_LOG_ACTION.UNIWARE_UPLOADED, source: SHIPMENT_LOG_SOURCE.TOOL_API,
-      remark: `${row.saleOrderCode} ${status === UNIWARE_CREATE_STATUS.CREATED ? 'created in Uniware (API)' : 'already in Uniware: nothing sent'}`,
+      remark: `${row.saleOrderCode} ${status === UNIWARE_CREATE_STATUS.CREATED ? 'created in Uniware (API)' : 'already in Uniware: nothing sent'}${note}`,
     });
   });
   bumpReview();
@@ -258,10 +258,10 @@ const finish = async (row: UniwareCreate, status: UniwareCreateStatus, extra: Pa
 
 /*
  * channelProductId (the channel's SKU, 2026-12-14) is not in Uniware's create docs. Safety net (user 2026-12-14: try it on
- * prod, safely): Uniware refuses an order that carries it -> the same order is sent again at once WITHOUT it, and this
- * server stops sending it until a restart (one log line), so no create ever fails because of it.
+ * prod, safely): Uniware refuses an order that carries it -> the same order is sent once more WITHOUT it, so no create
+ * fails because of it. Only THAT order (2026-12-28: one refusal used to stop the channel SKU for every order until a
+ * restart: 46 orders went without it). Refused without a reason -> first the same request again (all 4 were such).
  */
-let channelSkuRefused = false;
 const hasChannelSku = (payload: Record<string, unknown>): boolean =>
   ((payload.saleOrder as { saleOrderItems?: Record<string, unknown>[] } | undefined)?.saleOrderItems ?? []).some((i) => 'channelProductId' in i);
 const withoutChannelSku = (payload: Record<string, unknown>): Record<string, unknown> => {
@@ -269,10 +269,35 @@ const withoutChannelSku = (payload: Record<string, unknown>): Record<string, unk
   const items = (so.saleOrderItems as Record<string, unknown>[]).map(({ channelProductId: _drop, ...rest }) => rest);
   return { ...payload, saleOrder: { ...so, saleOrderItems: items } };
 };
-/** Test hook. */
-export const resetChannelSkuRefused = (): void => { channelSkuRefused = false; };
-
 const errorText = (err: unknown): string => (refusalMessages(err) ?? [err instanceof Error ? err.message : String(err)]).join(' | ').slice(0, 2000);
+
+/** saleOrder/create of one order with the safety net above; true = created without the channel SKU. */
+const sendOrder = async (api: UniwarePoster, row: UniwareCreate, payload: Record<string, unknown>, facility: string): Promise<boolean> => {
+  const send = (body: Record<string, unknown>) => api.post(UNIWARE_CREATE.CREATE_SO, body, facility);
+  // another try only after a clear refusal of an order with the channel SKU that is really not in Uniware
+  const mayTryAgain = async (err: unknown) => !isThrottled(err) && refusalMessages(err) !== null && hasChannelSku(payload)
+    && !(await readSaleOrder(api, row.saleOrderCode, row.facility).catch(() => null));
+  let refusal: unknown;
+  try {
+    await send(payload);
+    return false;
+  } catch (err) {
+    if (!(await mayTryAgain(err))) throw err;
+    refusal = err;
+  }
+  if (refusedWithoutReason(refusal)) {
+    try {
+      await send(payload);
+      return false;
+    } catch (err) {
+      if (!(await mayTryAgain(err))) throw err;
+      refusal = err;
+    }
+  }
+  await send(withoutChannelSku(payload));
+  logError(LOG_SOURCE.APP, `${LOG} ${row.saleOrderCode}: Uniware refused the order with channelProductId (${errorText(refusal)}), created it without the channel SKU (only this order)`, refusal);
+  return true;
+};
 
 /** Works one claimed row; throws only a 429 (the round stops). */
 const createOne = async (row: UniwareCreate, api: UniwarePoster) => {
@@ -291,22 +316,10 @@ const createOne = async (row: UniwareCreate, api: UniwarePoster) => {
   const sizes = { items: request.items, orderValue: request.value.toFixed(2) };
 
   // 3. create; any error -> read back
-  const payload = channelSkuRefused && hasChannelSku(request.payload) ? withoutChannelSku(request.payload) : request.payload;
   try {
-    try {
-      await api.post(UNIWARE_CREATE.CREATE_SO, payload, request.facility);
-    } catch (err) {
-      // refused while carrying the channel SKU -> not created? then once more without it (safety net above)
-      if (isThrottled(err) || refusalMessages(err) === null || !hasChannelSku(payload)) throw err;
-      if (await readSaleOrder(api, row.saleOrderCode, row.facility).catch(() => null)) throw err;
-      await api.post(UNIWARE_CREATE.CREATE_SO, withoutChannelSku(payload), request.facility);
-      // refused WITH it, created WITHOUT it = the field is the problem: stop sending it (a refusal for another reason
-      // fails both tries and changes nothing here)
-      channelSkuRefused = true;
-      logError(LOG_SOURCE.APP, `${LOG} ${row.saleOrderCode}: Uniware refused the order with channelProductId (${errorText(err)}), created it without; no channel SKU sent from now until a restart`, err);
-    }
+    const noChannelSku = await sendOrder(api, row, request.payload, request.facility);
     log.info(LOG_SOURCE.APP, `${LOG} created ${row.saleOrderCode} (${request.items} unit(s), ${request.value})`);
-    return finish(row, UNIWARE_CREATE_STATUS.CREATED, sizes);
+    return finish(row, UNIWARE_CREATE_STATUS.CREATED, sizes, noChannelSku ? ' without the channel SKU (Uniware refused it)' : '');
   } catch (err) {
     if (isThrottled(err)) throw err;
     const there = await readSaleOrder(api, row.saleOrderCode, row.facility).catch(() => null);

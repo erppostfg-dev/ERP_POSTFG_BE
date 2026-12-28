@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../../src/config/env';
-import { resetChannelSkuRefused, runCreateRound, startUniwareCreate } from '../../src/modules/uniware-create/create.service';
+import { runCreateRound, startUniwareCreate } from '../../src/modules/uniware-create/create.service';
 import { setPoUniwareClient, UniwareHttpError, type UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, insert, resetDb, rows } from '../helpers/db';
@@ -74,7 +74,6 @@ beforeEach(async () => {
   calls = [];
   onCreate = () => undefined;
   setPoUniwareClient(fake);
-  resetChannelSkuRefused();
   env.uniwareCreate.enabled = true;
   env.uniwareCreate.orderPhone = '9999999999';
 });
@@ -207,7 +206,7 @@ describe('creating', () => {
     expect(creates()).toHaveLength(1);
   });
 
-  it('2026-12-14 safety net: Uniware refuses channelProductId -> the same order again without it (created); later orders go without', async () => {
+  it('2026-12-14 safety net: Uniware refuses channelProductId -> the same order again without it (created); only that order', async () => {
     onCreate = (body) => {
       const items = (body.saleOrder as { saleOrderItems: Record<string, unknown>[] }).saleOrderItems;
       if (items.some((i) => 'channelProductId' in i)) throw new Error(`${CREATE} refused: ${JSON.stringify([{ code: 1002, message: 'INVALID_REQUEST', description: 'Unrecognized field channelProductId' }])}`);
@@ -218,13 +217,28 @@ describe('creating', () => {
     expect(await stateOf(a.id)).toMatchObject({ status: 'created', error: null });
     const tried = creates().map((c) => (c.body.saleOrder as { saleOrderItems: Record<string, unknown>[] }).saleOrderItems[0]);
     expect(tried).toEqual([expect.objectContaining({ channelProductId: m.channelCode }), expect.not.objectContaining({ channelProductId: expect.anything() })]);
+    const [hist] = await rows<{ remark: string }>("SELECT remark FROM shipment_logs WHERE shipment_uid = ? AND source = 'tool_api'", [a.po_uid]);
+    expect(hist.remark).toContain('created in Uniware (API) without the channel SKU');
+    // 2026-12-28: only that order; the next one carries it again
     calls = [];
+    onCreate = () => undefined;
     const b = await ready('IRA91100031');
     await ask([b.id]).expect(202);
     await settle();
     expect(await stateOf(b.id)).toMatchObject({ status: 'created' });
-    expect(creates()).toHaveLength(1); // straight without it
-    expect((creates()[0].body.saleOrder as { saleOrderItems: Record<string, unknown>[] }).saleOrderItems[0]).not.toHaveProperty('channelProductId');
+    expect(creates()).toHaveLength(1);
+    expect((creates()[0].body.saleOrder as { saleOrderItems: Record<string, unknown>[] }).saleOrderItems[0]).toMatchObject({ channelProductId: m.channelCode });
+  });
+
+  it.each(['null', '{"successful":false,"message":""}'])('2026-12-28: refused without a reason (%s) -> the same request once more, the channel SKU stays', async (said) => {
+    let n = 0;
+    onCreate = () => { if (++n === 1) throw new Error(`${CREATE} refused: ${said}`); };
+    const a = await ready('IRA91100033');
+    await ask([a.id]).expect(202);
+    await settle();
+    expect(await stateOf(a.id)).toMatchObject({ status: 'created', error: null });
+    const tried = creates().map((c) => (c.body.saleOrder as { saleOrderItems: Record<string, unknown>[] }).saleOrderItems[0]);
+    expect(tried).toEqual([expect.objectContaining({ channelProductId: m.channelCode }), expect.objectContaining({ channelProductId: m.channelCode })]);
   });
 
   it('a refusal for another reason still fails after the retry without channelProductId (never created twice)', async () => {
