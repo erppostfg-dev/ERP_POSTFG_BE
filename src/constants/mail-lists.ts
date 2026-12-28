@@ -23,10 +23,17 @@ export const MAIL_LIST = {
   B2B_DAILY: 'b2b-daily',
   D2C_OPEN_SALE: 'd2c-open-sale',
   D2C_AUTO_UNIWARE: 'd2c-auto-uniware',
+  POST_FG_FAILURES: 'post-fg-failures',
 } as const;
 export type MailListKey = (typeof MAIL_LIST)[keyof typeof MAIL_LIST];
 
 export const MAIL_LISTS: readonly MailListDef[] = [
+  {
+    key: MAIL_LIST.POST_FG_FAILURES,
+    name: 'POST FG failures',
+    description: 'The Flipkart robot, the Amazon pull or the Gmail intake failed 2 times in a row, or the Myntra STR robot failed: what is wrong, since when and what to do. One reminder a day while it fails, and a message when it works again. People here who use POST_FG get it in the bell too.',
+    area: 'POST FG',
+  },
   {
     key: MAIL_LIST.INTRANSIT_DAILY,
     name: 'In-transit daily report',
