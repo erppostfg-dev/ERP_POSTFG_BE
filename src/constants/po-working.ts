@@ -535,6 +535,9 @@ export const OPW_PICKLIST = {
   },
   /** A shipping package in this status can go into a picklist. */
   PACKAGE_READY: 'CREATED',
+  PACKAGE_DEAD: 'CANCELLED',
+  /** Uniware's refusal when the items already have a package (allocating stock in Uniware makes one by itself). */
+  PACKAGE_EXISTS: /already created/i,
   /** Package statuses that mean picking has started or is done (the PO is skipped). */
   PACKAGE_PICKED: ['PICKING', 'PICKED', 'PACKED', 'READY_TO_SHIP', 'MANIFESTED', 'DISPATCHED', 'SHIPPED', 'DELIVERED'] as readonly string[],
   /** Sale order item status of allocated stock not yet in a shipping package. */
@@ -564,6 +567,7 @@ export const OPW_PICKLIST = {
     noAnswer: (step: string) => `Uniware did not answer in time while trying to ${step}. Check in Uniware whether it was done before pressing again.`,
     login: 'Our Uniware login failed (user name / password on the server). Tell the developer.',
     refused: (step: string, why: string) => `Uniware refused to ${step}: ${why}`,
+    noReason: (step: string, answer: string) => `Uniware refused to ${step} but gave no reason. Try making it by hand in Uniware to see why, and tell the developer. Uniware's answer: ${answer}`,
     packagesMade: (codes: string) => `Shipping package(s) ${codes} were made in Uniware, the picklist was not. Press again: they are picked up as ready.`,
     noCode: 'Uniware answered OK but sent no picklist code: check Fulfillment > Picklists in Uniware.',
     someLeftOut: (n: number) => `${n} PO(s) were left out because their shipping package could not be made (see the list).`,
@@ -691,6 +695,27 @@ export const OPW_PACKAGES = {
   DONE_REASON: 'Uniware shows it dispatched (Uniware sync): nothing left to send',
 } as const;
 export type OpwPackStage = (typeof OPW_PACKAGES.STAGE)[keyof typeof OPW_PACKAGES.STAGE];
+
+/**
+ * PO status column (PM 2026-12-28): one status per shipping package, the PO = the lowest of its packages. Uniware has no
+ * "picklist created" of its own: shown for a package still CREATED that is on a picklist made from POST_FG.
+ */
+export const OPW_PO_STATUS = {
+  STATUS: {
+    NOT_IN_UNIWARE: 'not_in_uniware', // no sale order code yet, or the code is not seen in Uniware
+    NOT_READ: 'not_read', // has a sale order code, the Uniware sync has not read it
+    SO_CREATED: 'so_created', PICKLIST_CREATED: 'picklist_created', PICKING: 'picking', PICKED: 'picked', PACKED: 'packed',
+    RTS: 'rts', DISPATCHED: 'dispatched', CANCELLED: 'cancelled',
+  },
+  /** Lowest first. */
+  LADDER: ['so_created', 'picklist_created', 'picking', 'picked', 'packed', 'rts', 'dispatched'] as readonly string[],
+  /** Uniware package status -> ours (anything unknown = so_created). */
+  PACKAGE: {
+    CREATED: 'so_created', PICKING: 'picking', PICKED: 'picked', PACKED: 'packed', READY_TO_SHIP: 'rts', MANIFESTED: 'rts',
+    DISPATCHED: 'dispatched', SHIPPED: 'dispatched', DELIVERED: 'dispatched', RETURN_EXPECTED: 'dispatched', RETURNED: 'dispatched',
+  } as Record<string, string>,
+} as const;
+export type OpwPoStatus = (typeof OPW_PO_STATUS.STATUS)[keyof typeof OPW_PO_STATUS.STATUS];
 
 /**
  * DRR first version (user 2026-12-17: the sales tables give the daily run rate, DRR of a day = last 7 days / 7). The _CM table

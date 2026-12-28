@@ -5,6 +5,7 @@ import { seedMasters, type Masters } from '../helpers/fixtures';
 import { covers } from '../helpers/routes';
 import { istToday } from '../../src/modules/intransit/input-store';
 import { addDays } from '../../src/modules/po-working/opw-open-pos';
+import { poStatusOf, type OpwUniwareState } from '../../src/modules/po-working/opw-packages';
 
 /*
  * Open PO Working step 9 (2026-12-07, option A = read only): packages / picklists stay in Uniware; the PO's stage comes
@@ -95,6 +96,10 @@ describe('packages from Uniware (read only)', () => {
     expect(row(rts).pack).toMatchObject({ stage: 'rts', packages: 1, rtsPackages: 1, ready: true });
     expect(row(part).pack).toMatchObject({ stage: 'picklist_part', packages: 0, allSent: false });
     expect(row(none).pack).toMatchObject({ stage: 'not_read', packages: 0 });
+    // PO status (PM 2026-12-28): the lowest of its shipments, each shipment beside it
+    expect(row(packed).poStatus).toEqual({ status: 'packed', shipments: [{ code: 'SP/1', status: 'packed' }, { code: 'SP/2', status: 'rts' }], leftUnits: 0 });
+    expect(row(rts).poStatus.status).toBe('rts');
+    expect(row(part).poStatus.status).toBe('so_created');
 
     // capacity: packed (not RTS) = own column; RTS = off the tables; picking = allocated
     const cap = (await api().get(`${V}/capacity`).set('Cookie', viewer.cookie).expect(200)).body.data;
@@ -102,5 +107,32 @@ describe('packages from Uniware (read only)', () => {
     expect((await api().get(`${V}/capacity/pos?col=packed`).set('Cookie', viewer.cookie).expect(200)).body.data.pos).toMatchObject([{ uid: packed, units: 6 }]);
 
     expect({ st: await count('po_uniware_state'), pos: await count('master_purchase_orders'), fin: await count('opw_final_actions') }).toEqual(before);
+  });
+});
+
+describe('PO status (PM 2026-12-28)', () => {
+  const st = (soStatus: string, packs: [string, string][], extra: Partial<OpwUniwareState> = {}) => ({
+    soCode: 'erp_1', soStatus, fullyDispatched: false, qtyOrdered: 10, qtyCancelled: 0, qtyDispatched: 0,
+    packages: packs.map(([code, status]) => ({ code, status, step: null })), ...extra,
+  }) as OpwUniwareState;
+  const of = (s: OpwUniwareState | undefined, code: string | null = 'erp_1', picked: string[] = []) => poStatusOf(s, null, code, new Set(picked));
+
+  it('the lowest live package decides; every status of the ladder', () => {
+    expect(of(st('CREATED', [])).status).toBe('so_created');
+    expect(of(st('PROCESSING', [['A', 'CREATED']])).status).toBe('so_created');
+    expect(of(st('PROCESSING', [['A', 'CREATED']]), 'erp_1', ['A']).status).toBe('picklist_created');
+    expect(of(st('PROCESSING', [['A', 'PICKED'], ['B', 'DISPATCHED'], ['C', 'PACKED']]))).toMatchObject({ status: 'picked', shipments: [{ status: 'picked' }, { status: 'dispatched' }, { status: 'packed' }] });
+    expect(of(st('PROCESSING', [['A', 'PICKING'], ['B', 'PICKED']])).status).toBe('picking');
+    expect(of(st('PROCESSING', [['A', 'CANCELLED'], ['B', 'MANIFESTED']]))).toMatchObject({ status: 'rts', shipments: [{ code: 'B' }] });
+    expect(of(st('COMPLETE', [['A', 'DISPATCHED']])).status).toBe('dispatched');
+    expect(of(st('CANCELLED', [['A', 'CANCELLED']])).status).toBe('cancelled');
+  });
+  it('all packages sent but units left = dispatched with the units left', () => {
+    expect(of(st('PROCESSING', [['A', 'DISPATCHED']], { qtyDispatched: 6 }))).toMatchObject({ status: 'dispatched', leftUnits: 4 });
+  });
+  it('no sale order code / not read / re-punched to a new code', () => {
+    expect(of(undefined, null).status).toBe('not_in_uniware');
+    expect(of(undefined).status).toBe('not_read');
+    expect(of(st('CANCELLED', []), 'erp_1_1').status).toBe('not_read');
   });
 });

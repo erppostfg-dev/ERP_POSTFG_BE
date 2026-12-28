@@ -81,7 +81,11 @@ class Client implements UniwarePoster {
     }
     if (!res!.ok) throw await failed(res!, apiPath);
     const body = (await res!.json()) as T & { successful?: boolean; errors?: unknown; message?: string };
-    if (body.successful === false) throw new Error(`${apiPath} refused: ${JSON.stringify(body.errors ?? body.message)}`);
+    if (body.successful === false) {
+      // no reason given (errors + message empty, seen live 2026-12-28): keep Uniware's whole answer, never just "null"
+      const why = Array.isArray(body.errors) && !body.errors.length ? null : body.errors;
+      throw new Error(`${apiPath} refused: ${JSON.stringify(why ?? (body.message || body)).slice(0, 1500)}`);
+    }
     return body;
   }
 }

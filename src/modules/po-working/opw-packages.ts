@@ -1,6 +1,6 @@
 import { AppDataSource } from '../../config/data-source';
 import {
-  ERROR_CODES, OPW_ENGINE, OPW_PACKAGES, PO_UNIWARE_SYNC, TABLES, UNIWARE_PACKAGE_STEP, UNIWARE_WAREHOUSE_LADDER, type OpwPackStage,
+  ERROR_CODES, OPW_ENGINE, OPW_PACKAGES, OPW_PICKLIST, OPW_PO_STATUS, PO_UNIWARE_SYNC, TABLES, UNIWARE_PACKAGE_STEP, UNIWARE_WAREHOUSE_LADDER, type OpwPackStage, type OpwPoStatus,
 } from '../../constants';
 import { appError } from '../../utils/AppError';
 import { opwTableExists } from './opw-final-read';
@@ -98,6 +98,46 @@ export const stageOf = (s: OpwUniwareState | undefined, daily: OpwDaily | null):
   }
   if (pk.length) return S.PICKLIST_PART;
   return s ? S.NOT_PICKLISTED : S.NOT_READ;
+};
+
+export interface OpwShipment { code: string; status: OpwPoStatus }
+export interface OpwPoStatusInfo {
+  status: OpwPoStatus;
+  /** Live (not cancelled) packages, in Uniware's order. */
+  shipments: OpwShipment[];
+  /** Every package is dispatched but the sale order is not: units still without a package / not sent. */
+  leftUnits: number;
+}
+/** The PO's status = the lowest of its live packages (PM 2026-12-28); picklisted = package codes on a POST_FG picklist. */
+export const poStatusOf = (s: OpwUniwareState | undefined, daily: OpwDaily | null, saleOrderCode: string | null, picklisted: ReadonlySet<string>): OpwPoStatusInfo => {
+  const P = OPW_PO_STATUS.STATUS;
+  // re-punched: the stored answer is the old code's
+  const own = s && (!saleOrderCode || s.soCode.trim() === saleOrderCode.trim()) ? s : undefined;
+  const shipments = live(own).map((p): OpwShipment => {
+    const status = (OPW_PO_STATUS.PACKAGE[p.status] ?? P.SO_CREATED) as OpwPoStatus;
+    return { code: p.code, status: status === P.SO_CREATED && picklisted.has(p.code) ? P.PICKLIST_CREATED : status };
+  });
+  const only = (status: OpwPoStatus, leftUnits = 0): OpwPoStatusInfo => ({ status, shipments, leftUnits });
+  if (own?.soStatus === OPW_PACKAGES.SO_CANCELLED) return only(P.CANCELLED);
+  if (uniwareSent(own)) return only(P.DISPATCHED);
+  if (shipments.length) {
+    const low = Math.min(...shipments.map((x) => OPW_PO_STATUS.LADDER.indexOf(x.status)));
+    const status = OPW_PO_STATUS.LADDER[low] as OpwPoStatus;
+    return only(status, status === P.DISPATCHED && own ? Math.max(0, own.qtyOrdered - own.qtyCancelled - own.qtyDispatched) : 0);
+  }
+  if (own || daily) return only(P.SO_CREATED);
+  return only(saleOrderCode ? P.NOT_READ : P.NOT_IN_UNIWARE);
+};
+
+/** Package codes on the picklists POST_FG made in Uniware (one read for the whole list). */
+export const picklistedPackages = async (): Promise<Set<string>> => {
+  if (!(await opwTableExists(TABLES.OPW_PICKLISTS))) return new Set();
+  const rows = await AppDataSource.query<Raw[]>(
+    `SELECT package_codes FROM ${TABLES.OPW_PICKLISTS} WHERE status = ? AND created_at >= NOW() - INTERVAL ${OPW_PICKLIST.WAREHOUSE_LIST_DAYS} DAY`, [OPW_PICKLIST.STATUS.CREATED]);
+  return new Set(rows.flatMap((r) => {
+    const v: unknown = typeof r.package_codes === 'string' ? JSON.parse(r.package_codes) : r.package_codes;
+    return Array.isArray(v) ? v.map(txt) : [];
+  }));
 };
 
 export interface OpwPackBrief {
