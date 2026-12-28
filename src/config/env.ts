@@ -87,7 +87,9 @@ const flag = (key: string, fallback = 'false'): boolean => (process.env[key] ?? 
  */
 const uniwareTestFacility = (process.env.UNIWARE_TEST_FACILITY ?? '').trim();
 const uniwareTestChannel = (process.env.UNIWARE_TEST_CHANNEL ?? '').trim();
-const uniwareTestOn = !laptopMode && !!uniwareTestFacility && !!uniwareTestChannel;
+/** Safety lock (2026-12-28): test mode can never be on where the database is prod's, whatever its settings say. */
+export const uniwareTestAllowed = (dbName: string | undefined): boolean => !/prod/i.test(dbName ?? '');
+const uniwareTestOn = !laptopMode && !!uniwareTestFacility && !!uniwareTestChannel && uniwareTestAllowed(process.env.DB_NAME);
 
 const num = (key: string, fallback: number): number => {
   const v = Number(process.env[key]);

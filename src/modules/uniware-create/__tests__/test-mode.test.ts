@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { env } from '../../../config/env';
+import { env, uniwareTestAllowed } from '../../../config/env';
 import { UNIWARE_CSV } from '../../../constants';
 import { buildCreateRequest } from '../payload';
 import { sentUnits, testCodeOf, testReport, toTestPayload, uniwareUnits } from '../test-mode';
@@ -17,6 +17,11 @@ const was = { ...env.uniwareTest };
 afterEach(() => { Object.assign(env.uniwareTest, was); });
 
 describe('Uniware test mode', () => {
+  it('can never be on with the prod database', () => {
+    expect(['mcaff_postfg_prod', 'MCAFF_POSTFG_PROD'].map(uniwareTestAllowed)).toEqual([false, false]);
+    expect(uniwareTestAllowed('mcaff_postfg_dev')).toBe(true);
+  });
+
   it('both shapes carry every unit: SKU + qty (3 rows) and one row per unit (12 rows)', () => {
     const qty = buildCreateRequest(ORDER, null, { perUnit: true, shape: 'quantity' }).request!.payload;
     const per = buildCreateRequest(ORDER, null, { shape: 'perUnit' }).request!.payload;
