@@ -36,6 +36,7 @@ import { getApproval, listApprovals, pendingSoApprovals } from '../modules/po-re
 import { reviewEvents, reviewVersion } from '../modules/po-review/po-review.live';
 import { approveMarginRequest, listMarginRequests, MarginActor, rejectMarginRequest } from '../modules/masters/margin-approval.service';
 import { appError } from '../utils/AppError';
+import { approveTransferRequest, listTransferRequests, rejectTransferRequest } from '../modules/po-working/opw-transfer-requests';
 import { bodyReader, Problem } from './po-review.routes';
 
 /*
@@ -302,5 +303,14 @@ router.post(MARGIN_APPROVAL.ROUTES.REJECT, requireAuth, requirePage(PAGE.APPROVA
     next(err);
   }
 });
+
+// Open PO Working transfers between cities (2026-12-28, POSTFG-64): approved = the D2C internal transfer draft is made
+const transferAnswer = (fn: (req: Request) => Promise<unknown>) => (req: Request, res: Response, next: NextFunction) => {
+  fn(req).then((data) => res.json({ data })).catch(next);
+};
+const approvalsViewer = [requireAuth, requirePage(PAGE.APPROVALS, ACCESS_LEVEL.VIEWER)];
+router.get('/transfer-requests', ...approvalsViewer, transferAnswer((req) => listTransferRequests(req.query.status, marginActor(req))));
+router.post('/transfer-requests/:id/approve', ...approvalsViewer, transferAnswer((req) => approveTransferRequest(String(req.params.id), req.body, marginActor(req))));
+router.post('/transfer-requests/:id/reject', ...approvalsViewer, transferAnswer((req) => rejectTransferRequest(String(req.params.id), req.body, marginActor(req))));
 
 export default router;

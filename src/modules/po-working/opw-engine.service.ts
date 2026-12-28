@@ -8,8 +8,8 @@ import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEng
 import { modeChangeOf, planDates } from './opw-dates';
 import type { PoOutcome } from './opw-outcome';
 import { currentDateEdits, currentEscalations, currentFinals, editInForce, type OpwFinalBrief } from './opw-final-read';
-import { packBriefOf, picklistedPackages, poStatusOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
-import { addDays, listOpenPos, type OpenPoRow } from './opw-open-pos';
+import { isComplete, packBriefOf, picklistedPackages, poStatusOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
+import { addDays, listOpenPos, warehousesOf, type OpenPoRow } from './opw-open-pos';
 import { readOpwSettings, tieOrderOf } from './opw-settings.service';
 
 /*
@@ -407,7 +407,10 @@ export const listOpenPosWithEngine = async () => {
   const picklisted = await picklistedPackages();
   const edits = await currentDateEdits(uids);
   const today = istToday();
-  return { ...list, engineRunId: runId, uniwareSyncAt: await uniwareSyncAt(), rows: list.rows.map((r) => {
+  // PM 2026-12-28: every shipment at RTS or further = 'Complete Orders' tab, not here (the engine still sees them)
+  const poStatuses = new Map(list.rows.map((r) => [r.uid, poStatusOf(states.get(r.uid), r.uniware, r.saleOrderCode, picklisted)]));
+  const open = list.rows.filter((r) => !isComplete(poStatuses.get(r.uid)!, states.get(r.uid), r.uniware, finals.get(r.uid)?.action ?? null));
+  return { ...list, engineRunId: runId, uniwareSyncAt: await uniwareSyncAt(), complete: list.rows.length - open.length, warehouses: warehousesOf(open), rows: open.map((r) => {
     const engine = map.get(r.uid) ?? null;
     const f = finals.get(r.uid);
     // rollout step A: working / dispatch dates + mode worked out live (an edit or a new appointment shows at once);
@@ -418,7 +421,7 @@ export const listOpenPosWithEngine = async () => {
     const modeChange = modeChangeOf(engine?.plan ?? null, { mode: dates.mode, dispatchDate: dates.dispatchDate, deadline: r.deadline, warehouse: r.warehouse });
     // step 9: packages + stage from Uniware (read only)
     return { ...r, engine, dates, modeChange, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null),
-      poStatus: poStatusOf(states.get(r.uid), r.uniware, r.saleOrderCode, picklisted), escalation: escalations.get(r.uid) ?? null };
+      poStatus: poStatuses.get(r.uid)!, escalation: escalations.get(r.uid) ?? null };
   }) };
 };
 

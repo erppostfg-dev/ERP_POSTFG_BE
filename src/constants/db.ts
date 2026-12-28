@@ -213,6 +213,7 @@ export const TABLES = {
   OPW_PO_ESCALATIONS: 'opw_po_escalations',
   OPW_PO_DATE_EDITS: 'opw_po_date_edits',
   OPW_MFG_REQUESTS: 'opw_mfg_requests',
+  OPW_TRANSFER_REQUESTS: 'opw_transfer_requests',
   OPW_PICKLISTS: 'opw_picklists',
 } as const;
 

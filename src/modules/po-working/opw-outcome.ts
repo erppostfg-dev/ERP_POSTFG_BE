@@ -1,4 +1,4 @@
-import { OPW_ENGINE } from '../../constants';
+import { OPW_BLOCKER, OPW_ENGINE, type OpwBlocker } from '../../constants';
 import { daysBetween } from './opw-open-pos';
 
 /*
@@ -36,12 +36,34 @@ export interface PoOutcome {
   /** 2026-12-22 (PM: 'why are these blank'): a PO the engine does not plan (done in Uniware / not a mother warehouse)
    * still shows its PO qty / value / GMV; every planning number is then left out (shown as '-'). */
   notWorked?: boolean;
+  /** POSTFG-64: why it cannot go out in full (null = it can; absent = a run before 28 Dec 2026). */
+  blocker?: OpwBlocker | null;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : null);
 const COMING_KIND: Record<string, HoldSource['kind']> = { purchase: 'inward', putaway: 'putaway', virtual: 'virtual' };
 const KIND_LABEL: Record<HoldSource['kind'], string> = { transfer: 'Transfer', inward: 'New inward (mfg)', putaway: 'Putaway', virtual: 'Virtual stock' };
+
+/**
+ * The cause of most of the short units. PURE. late = the last dispatch day has passed (only a new appointment helps);
+ * laterUnits = what comes in after the last dispatch day; a tie = the cause that is quickest to solve.
+ */
+export const blockerOf = (lines: Pick<OutcomeLine, 'remaining' | 'now' | 'coming' | 'transfers'>[], o: { late: boolean; laterUnits: number; capacityShort: boolean }): OpwBlocker | null => {
+  const B = OPW_BLOCKER;
+  if (o.late) return B.APPOINTMENT;
+  let short = 0, coming = 0, moved = 0;
+  for (const l of lines) {
+    short += Math.max(0, l.remaining - l.now);
+    coming += l.coming.reduce((s, c) => s + c.qty, 0);
+    moved += l.transfers.reduce((s, t) => s + t.qty, 0);
+  }
+  if (short <= 0) return o.capacityShort ? B.CAPACITY : null;
+  const rest = Math.max(0, short - coming - moved);
+  const later = Math.min(rest, Math.max(0, o.laterUnits));
+  const causes: [OpwBlocker, number][] = [[B.OTHER_WAREHOUSE, moved], [B.INWARD_IN_TIME, coming], [B.INWARD_LATE, later], [B.NO_INWARD, rest - later]];
+  return causes.reduce((a, b) => (b[1] > a[1] ? b : a))[0];
+};
 
 export const outcomeOf = (lines: OutcomeLine[], options: OutcomeOption[], today: string): PoOutcome => {
   const O = OPW_ENGINE.OPTION;
