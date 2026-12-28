@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OTHERS_CHANNEL, PEPIMS_FIELD_KIND, PEPIMS_LINE_FIELDS, PEPIMS_PO_FIELDS, PEPIMS_SYNC_STATE_KEY, PO_GROUP } from '../../src/constants';
 import { env } from '../../src/config/env';
 import { runPepimsSync } from '../../src/modules/pepims-sync/import.service';
@@ -19,6 +19,12 @@ covers(['GET /admin/data-sync', 'POST /admin/data-sync/pepims', 'POST /admin/dat
  * text it cannot match, writes History (+ PEPIMS's log lines), links both sides; a re-run takes only PEPIMS changes
  * (ours changed later = ours stays); a PO we already have (channel + PO number) is linked, PEPIMS values win.
  */
+
+// Open PO Working's engine run after a sync (2026-12-28) is recorded, not run
+const engineRuns = vi.hoisted(() => [] as string[]);
+vi.mock('../../src/modules/po-working/opw-engine.service', async (orig) => ({
+  ...(await orig<object>()), requestEngineRunSoon: (trigger: string) => { engineRuns.push(trigger); },
+}));
 
 const PEP = 'postfg_test_pepims';
 type Conn = { query: (sql: string, params?: unknown[]) => Promise<unknown>; end: () => Promise<void> };
@@ -287,6 +293,18 @@ describe('Admin > Data sync (GET /admin/data-sync, POST /admin/data-sync/pepims,
     const done = await waitDone(dev);
     expect(done.pepims).toMatchObject({ ok: true, error: null, by: dev.email, summary: { read: 5, inserted: 4 } });
     expect(await count('master_purchase_orders', "importedFrom = 'pepims'")).toBe(4);
+  });
+
+  it('a sync that changed POs asks for new Open PO Working recommendations once; one that changed nothing does not', async () => {
+    const dev = await loginAs('developer');
+    const run = async () => {
+      engineRuns.length = 0;
+      await api().post('/api/v1/admin/data-sync/pepims').set('Cookie', dev.cookie).send({}).expect(202);
+      await waitDone(dev);
+      return [...engineRuns];
+    };
+    expect(await run()).toEqual(['pepims_sync']);
+    expect(await run()).toEqual([]);
   });
 
   it('refuses on a server whose database is not the target (dev server / laptop): nothing runs', async () => {
