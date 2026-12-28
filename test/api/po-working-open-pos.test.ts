@@ -67,8 +67,8 @@ describe('which POs are open', () => {
 
   it('a PO whose balance moved to another PO (latest qty 0) still gives its original qty', async () => {
     const uid = await po('PO-MOVED');
-    await line(uid, 50, 500, { updatedQty: 0, updatedPoValue: 0 });
-    expect((await list()).rows[0]).toMatchObject({ orderedQty: 0, originalQty: 50 });
+    await line(uid, 50, 500, { updatedQty: 0, updatedPoValue: 0, gmv: 900, updatedGmv: 0 });
+    expect((await list()).rows[0]).toMatchObject({ orderedQty: 0, originalQty: 50, orderedValue: 0, originalValue: 500, orderedGmv: 0, originalGmv: 900 });
   });
 
   it('ordered qty / value: updated values win; line count; sale order code; warehouse counts', async () => {
