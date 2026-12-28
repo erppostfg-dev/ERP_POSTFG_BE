@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, db, resetDb, rows, grantCapability } from '../helpers/db';
+import { closeDb, db, resetDb, rows, grantCapability, insert } from '../helpers/db';
 import { bigBasketPo, seedMasters, type Masters } from '../helpers/fixtures';
 import { runPo, type Upload } from '../helpers/po-flow';
 import { covers } from '../helpers/routes';
@@ -135,6 +135,53 @@ describe('with edits', () => {
     await api().post(`${V}/po-verify/verify`).set('Cookie', reviewer.cookie).send({ uploadIds: [u.id] }).expect(200);
     // the next re-punch starts from the edited sale order
     expect((await view(u)).body.data.lines.map((l: { qty: number; removed: boolean }) => [l.qty, l.removed])).toEqual([[3, false], [5, true]]);
+  });
+});
+
+describe('ship from another warehouse (2026-12-28)', () => {
+  const OTHER = 'GGN_TEST_2';
+  const facilityOf = async (uid: string) => (await rows<{ facility: string }>('SELECT facility FROM master_purchase_orders WHERE uid = ?', [uid]))[0].facility;
+  beforeEach(() => insert('master_facilities', { code: OTHER, name: 'Second warehouse', entity: 'PEP', state: 'Haryana', is_active: 1, source: 'manual', uniware_export: 0 }));
+
+  it('same location, other warehouse: PO + CSV take it, the approver sees it, History + exception row; the next re-punch keeps it', async () => {
+    const u = await processedPo('IRA95000041');
+    const { po_uid } = await upload(u);
+    const v = (await view(u).expect(200)).body.data;
+    expect(v).toMatchObject({ facility: m.facilityCode, shipFrom: m.facilityCode });
+    expect(v.facilityOptions.map((f: { code: string }) => f.code)).toEqual(expect.arrayContaining([OTHER, m.facilityCode]));
+
+    const body = { reason: 'wrong_facility', note: 'stock is in GGN', facility: { code: OTHER } };
+    const c = (await check(u, body).expect(200)).body.data;
+    expect(c).toMatchObject({ shipFrom: OTHER, changes: { location: null, facility: { from: m.facilityCode, to: OTHER }, lines: [] } });
+
+    const { submissionId } = (await ask(u, body).expect(200)).body.data;
+    expect(await facilityOf(po_uid)).toBe(m.facilityCode); // nothing before the approval
+    const [a] = (await api().get(`${V}/approvals/po-reviews?status=pending&kind=repunch`).set('Cookie', admin.cookie).expect(200)).body.data;
+    expect(a.repunch.codeOnly).toBe(false);
+    const [stored] = await rows<{ fixes: unknown }>('SELECT fixes FROM po_review_submissions WHERE id = ?', [submissionId]);
+    expect(typeof stored.fixes === 'string' ? JSON.parse(stored.fixes) : stored.fixes).toMatchObject({ facility: { from: m.facilityCode, to: OTHER, reason: 'wrong_facility' } });
+
+    await approve(submissionId).expect(200);
+    expect(await facilityOf(po_uid)).toBe(OTHER);
+    expect(await rows('SELECT old_value o, new_value n FROM shipment_logs WHERE shipment_uid = ? AND field_name = ?', [po_uid, 'facility'])).toEqual([{ o: m.facilityCode, n: OTHER }]);
+    expect(await rows('SELECT master_facility mf, from_facility f, to_facility t FROM po_facility_exceptions WHERE upload_id = ?', [u.id])).toEqual([{ mf: m.facilityCode, f: m.facilityCode, t: OTHER }]);
+    await api().post(`${V}/po-verify/verify`).set('Cookie', reviewer.cookie).send({ uploadIds: [u.id] }).expect(200);
+
+    // code only after that: the picked warehouse stays (was: silently back to the master's)
+    const again = (await ask(u, { reason: 'price_issue', note: 'code again' }).expect(200)).body.data;
+    await approve(again.submissionId).expect(200);
+    expect(await facilityOf(po_uid)).toBe(OTHER);
+  });
+
+  it('a warehouse that is not active is refused; one switched off before the approval returns the request', async () => {
+    const u = await processedPo('IRA95000042');
+    const { po_uid } = await upload(u);
+    expect((await check(u, { reason: 'wrong_facility', note: 'x', facility: { code: 'NOPE' } })).body.error.code).toBe('FACILITY_NOT_ACTIVE');
+    expect((await ask(u, { reason: 'wrong_facility', note: 'x', facility: {} })).status).toBe(400);
+    const { submissionId } = (await ask(u, { reason: 'wrong_facility', note: 'x', facility: { code: OTHER } }).expect(200)).body.data;
+    await (await db()).query('UPDATE master_facilities SET is_active = 0 WHERE code = ?', [OTHER]);
+    expect((await approve(submissionId)).body.error.code).toBe('REPUNCH_RETURNED');
+    expect(await facilityOf(po_uid)).toBe(m.facilityCode);
   });
 });
 
