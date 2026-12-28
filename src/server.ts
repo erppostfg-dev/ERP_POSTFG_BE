@@ -45,6 +45,7 @@ import { startCache, stopCache } from './modules/cache/cache.service';
 import { logCrashes, startProcessMonitor } from './utils/process-monitor';
 import { startDiskCheck } from './modules/admin/server-health.service';
 import { startNoticeMailer } from './modules/notices/notices.service';
+import { startFailureAlerts } from './modules/failure-alerts/failure-alerts.service';
 
 const start = async (): Promise<void> => {
   logCrashes();
@@ -129,6 +130,8 @@ const start = async (): Promise<void> => {
   const diskCheck = !env.laptopMode ? startDiskCheck() : undefined;
   // Urgent notice emails (2026-12-09): important notices with 'also email', 15 min after, to who has not seen them. Not on a laptop.
   const noticeMailer = AppDataSource.isInitialized && !env.laptopMode ? startNoticeMailer() : undefined;
+  // Failure alerts (2026-12-28): Flipkart / Myntra robots, Amazon pull, Gmail intake failing -> bell + email. Not on a laptop.
+  const failureAlerts = AppDataSource.isInitialized && !env.laptopMode ? startFailureAlerts() : undefined;
   // Myntra STRs: no retry timer since 2026-11-27 (user: "don't keep on trying, it blocks the Myntra session"): waiting
   // STRs run with the next STR email, Run robot now or Connect & run only.
 
@@ -245,6 +248,7 @@ const start = async (): Promise<void> => {
     uniwareKeepAlive?.stop();
     diskCheck?.stop();
     if (noticeMailer) clearInterval(noticeMailer);
+    failureAlerts?.stop();
     await worker?.stop();
     if (recheckTimer) clearInterval(recheckTimer);
     if (releaseTimer) clearInterval(releaseTimer);

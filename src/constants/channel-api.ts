@@ -112,6 +112,9 @@ export const FLIPKART = {
   /** The table footer: "1-16 of 16 items 1 of 1 pages". */
   PAGER_ITEMS: /of\s+(\d+)\s+items/,
   PAGER_PAGES: /of\s+(\d+)\s+pages/,
+  /** The Scheduled card above the table: its count, then its name ("34 Scheduled"). */
+  SCHEDULED_CARD: 'Scheduled',
+  SCHEDULED_COUNT: /(\d+)\s+Scheduled\b/,
   /** The consignment CSV's columns (by name; renamed / missing ones go to review, never guessed). */
   CSV: {
     NAME: 'Product Name',

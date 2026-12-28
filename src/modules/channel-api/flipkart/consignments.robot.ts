@@ -45,12 +45,27 @@ const waitForRows = async (page: Page): Promise<void> => {
   await page.locator(FLIPKART.ROWS).filter({ hasText: FLIPKART.ROW_ID }).first().waitFor({ timeout: 30_000 }).catch(() => undefined);
 };
 
-/** (items, pages) from the footer, e.g. "1-16 of 16 items 1 of 1 pages". */
-const pager = async (page: Page): Promise<{ total: number; pages: number }> => {
-  const body = await page.locator('body').innerText();
+/** From the page's text: the footer ("1-16 of 16 items 1 of 1 pages") and the Scheduled card's count; null = not shown. */
+export const readCounts = (body: string): { total: number | null; pages: number; scheduled: number | null } => {
   const items = FLIPKART.PAGER_ITEMS.exec(body);
   const pages = FLIPKART.PAGER_PAGES.exec(body);
-  return { total: items ? Number(items[1]) : 0, pages: pages ? Number(pages[1]) : 1 };
+  const card = FLIPKART.SCHEDULED_COUNT.exec(body);
+  return { total: items ? Number(items[1]) : null, pages: pages ? Number(pages[1]) : 1, scheduled: card ? Number(card[1]) : null };
+};
+
+/**
+ * (items, pages) once the table lists exactly what the Scheduled card counts. Opened by its address the table can first
+ * count every consignment (613, 28-Dec-2026), and a page that did not load used to pass as "0 listed": both fail here, so
+ * a consignment of another tab never becomes a PO.
+ */
+const scheduledPager = async (page: Page): Promise<{ total: number; pages: number }> => {
+  let c = readCounts('');
+  for (let i = 0; i < 30; i++) {
+    c = readCounts(await page.locator('body').innerText());
+    if (c.scheduled !== null && (c.total ?? 0) === c.scheduled) return { total: c.scheduled, pages: c.pages };
+    await page.waitForTimeout(1_000);
+  }
+  throw new Error(`Seller Hub: the list shows ${c.total ?? 'no'} consignment(s) but the Scheduled card ${c.scheduled ?? 'is not shown'}`);
 };
 
 const goToPage = async (page: Page, n: number): Promise<void> => {
@@ -87,12 +102,15 @@ export const fetchScheduledConsignments = (cfg: SellerHubConfig, cacheDir: strin
     log('Seller Hub: opening Consignments > Scheduled');
     await page.goto(FLIPKART.SCHEDULED_URL);
     await waitForRows(page);
+    await page.getByText(FLIPKART.SCHEDULED_CARD, { exact: true }).first().click();
+    await scheduledPager(page);
+    await waitForRows(page);
     const size = page.locator('select').filter({ has: page.locator('option', { hasText: FLIPKART.PAGE_SIZE }) });
     if ((await size.count()) > 0) {
       await size.first().selectOption(FLIPKART.PAGE_SIZE);
       await waitForRows(page);
     }
-    const { total, pages } = await pager(page);
+    const { total, pages } = await scheduledPager(page);
     log(`  the list has ${total} consignment(s) on ${pages} page(s)`);
 
     const seen: string[] = [];

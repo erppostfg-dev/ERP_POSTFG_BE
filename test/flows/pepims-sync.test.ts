@@ -1,7 +1,8 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OTHERS_CHANNEL, PEPIMS_FIELD_KIND, PEPIMS_LINE_FIELDS, PEPIMS_PO_FIELDS, PEPIMS_SYNC_STATE_KEY, PO_GROUP } from '../../src/constants';
 import { env } from '../../src/config/env';
 import { runPepimsSync } from '../../src/modules/pepims-sync/import.service';
+import { isSaleOrderCode, matchLines } from '../../src/modules/pepims-sync/mapping';
 import { runNightlyIfDue } from '../../src/modules/pepims-sync/sync-runner';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, count, insert, resetDb, rows } from '../helpers/db';
@@ -18,6 +19,12 @@ covers(['GET /admin/data-sync', 'POST /admin/data-sync/pepims', 'POST /admin/dat
  * text it cannot match, writes History (+ PEPIMS's log lines), links both sides; a re-run takes only PEPIMS changes
  * (ours changed later = ours stays); a PO we already have (channel + PO number) is linked, PEPIMS values win.
  */
+
+// Open PO Working's engine run after a sync (2026-12-28) is recorded, not run
+const engineRuns = vi.hoisted(() => [] as string[]);
+vi.mock('../../src/modules/po-working/opw-engine.service', async (orig) => ({
+  ...(await orig<object>()), requestEngineRunSoon: (trigger: string) => { engineRuns.push(trigger); },
+}));
 
 const PEP = 'postfg_test_pepims';
 type Conn = { query: (sql: string, params?: unknown[]) => Promise<unknown>; end: () => Promise<void> };
@@ -186,6 +193,80 @@ describe('PEPIMS sync (later runs)', () => {
   });
 });
 
+describe('PEPIMS never damages a PO we already have (2026-12-28)', () => {
+  const invoice = { invoiceChallanNumber: 'PEP/2627/MH/16170', invoiceValue: 1500 };
+  const fillInvoice = (uid: string) => rows("UPDATE master_purchase_orders SET invoiceChallanNumber = ?, invoiceDate = '2026-11-06', invoiceValue = ? WHERE uid = ?", [invoice.invoiceChallanNumber, invoice.invoiceValue, uid]);
+  const invoiceKept = async (uid: string) => {
+    const row = await po(uid);
+    expect(row.invoiceChallanNumber).toBe(invoice.invoiceChallanNumber);
+    expect(row.invoiceDate).not.toBeNull();
+    expect(Number(row.invoiceValue)).toBe(invoice.invoiceValue);
+    return row;
+  };
+
+  it('first link: a field empty in PEPIMS keeps ours (sale order code, warehouse, invoice), a filled one still wins', async () => {
+    const uid = (await runPo(bigBasketPo(m, { po_number: 'BB-1' }))).po_uid!;
+    const before = await po(uid);
+    await fillInvoice(uid);
+    await pep.query('UPDATE shipment_orders SET orderNo1 = NULL, facility = NULL, invoiceValue = NULL WHERE uid = 101');
+    const r = await sync();
+    expect(r.linked).toBe(1);
+    expect(r.emptyKeptOurs).toBeGreaterThanOrEqual(5);
+    const row = await invoiceKept(uid);
+    expect(before.orderNo1).toBeTruthy();
+    expect(row).toMatchObject({ orderNo1: before.orderNo1, facility: before.facility, facilityId: before.facilityId, statusWarehouse: 'Dispatched' });
+    expect(await count('shipment_logs', "shipment_uid = ? AND source = 'script' AND field_name IS NOT NULL AND new_value IS NULL", [uid])).toBe(0);
+  });
+
+  it('later runs: PEPIMS clearing the code / invoice changes nothing; another field it cleared is cleared, unless ours changed it', async () => {
+    await sync();
+    await fillInvoice('101');
+    await rows("UPDATE master_purchase_orders SET deliveryType = 'Pickup' WHERE uid = 101");
+    await pep.query("UPDATE shipment_orders SET orderNo1 = NULL, invoiceValue = NULL, dispatchDate = NULL, deliveryType = NULL, updatedAt = '2030-01-01 10:00:00' WHERE uid = 101");
+    await sync();
+    expect(await invoiceKept('101')).toMatchObject({ orderNo1: 'sf_20261101001', dispatchDate: null, deliveryType: 'Pickup' });
+  });
+
+  it('a text that is no sale order code never replaces ours; a re-made order (_1, with a space before it) does', async () => {
+    const uid = (await runPo(bigBasketPo(m, { po_number: 'BB-1' }))).po_uid!;
+    const code = (await po(uid)).orderNo1 as string;
+    await pep.query("UPDATE shipment_orders SET orderNo1 = 'MUM_WAREHOUSE2' WHERE uid = 101");
+    const r = await sync();
+    expect(r.conflictsKeptOurs).toContainEqual({ uid: String(uid), field: 'orderNo1', pepims: 'MUM_WAREHOUSE2', ours: code });
+    expect((await po(uid)).orderNo1).toBe(code);
+    await pep.query("UPDATE shipment_orders SET orderNo1 = ?, updatedAt = '2030-01-01 10:00:00' WHERE uid = 101", [` ${code}_1`]);
+    await sync();
+    expect((await po(uid)).orderNo1).toBe(`${code}_1`);
+  });
+
+  it('the same item under its twin code (same channel SKU + quantity) is matched, not added; ours keeps its SKU', async () => {
+    const uid = (await runPo(bigBasketPo(m, { po_number: 'BB-1' }))).po_uid!;
+    const [line] = await rows<{ id: string; skuCode: string; channelSkuCode: string; qty: number }>('SELECT id, skuCode, channelSkuCode, qty FROM details_purchase_orders WHERE shipmentOrderId = ?', [uid]);
+    expect(line.channelSkuCode).toBeTruthy();
+    await pep.query('DELETE FROM sku_orders WHERE id = 9002');
+    await pep.query('UPDATE sku_orders SET skuCode = ?, channelSkuCode = ?, qty = ? WHERE id = 9001', [`${line.skuCode}_S`, line.channelSkuCode, line.qty]);
+    expect(await sync()).toMatchObject({ linked: 1, linesLinked: 1, linesInserted: 0 });
+    await sync();
+    const after = await rows<{ id: string; skuCode: string }>('SELECT id, skuCode FROM details_purchase_orders WHERE shipmentOrderId = ?', [uid]);
+    expect(after.map((l) => [String(l.id), l.skuCode])).toEqual([[String(line.id), line.skuCode]]);
+  });
+
+  it('matchLines: SKU code first, then channel SKU + quantity, each of our lines once; no channel SKU or another quantity = no match', () => {
+    const ours = [{ id: 1, skuCode: 'A', channelSkuCode: 'c1', qty: 5 }, { id: 2, skuCode: 'A_S', channelSkuCode: 'c1', qty: 5 }, { id: 3, skuCode: 'B', channelSkuCode: 'c2', qty: 7 }];
+    const line = (skuCode: string, channelSkuCode: string | null, qty: string) => ({ skuCode, channelSkuCode, qty });
+    const ids = (p: ReturnType<typeof line>[]) => matchLines(p, ours).matched.map((x) => x && [x.line.id, x.twin]);
+    expect(ids([line('A_F', 'c1', '5'), line('a', 'c1', '5')])).toEqual([[2, true], [1, false]]);
+    expect(ids([line('B_F', 'c2', '6'), line('B_F', null, '7')])).toEqual([null, null]);
+    expect(matchLines([line('B', 'c2', '7')], ours).rest.map((o) => o.id)).toEqual([1, 2]);
+  });
+
+  it('isSaleOrderCode: every shape the teams use; not a warehouse, a PO number or an invoice', () => {
+    for (const c of ['erp_b2b_20261208127_25', 'erp_20261127020_1', 'erp_ins_20261203074', 'erp_it_20261126011', 'sf_20261121008', '202611260014', '20262311191']) expect(isSaleOrderCode(c, 'PO-1'), c).toBe(true);
+    for (const c of ['MUM_WAREHOUSE2', 'KOL27095', '205309820', '5000511809', 'PEP/2627/MH/16170', 'GP/MWH22374']) expect(isSaleOrderCode(c, 'PO-1'), c).toBe(false);
+    expect(isSaleOrderCode('202611260014', '202611260014')).toBe(false);
+  });
+});
+
 describe('Admin > Data sync (GET /admin/data-sync, POST /admin/data-sync/pepims, PUT /admin/data-sync/nightly)', () => {
   const waitDone = async (who: TestLogin) => {
     let status: Record<string, unknown> = {};
@@ -212,6 +293,18 @@ describe('Admin > Data sync (GET /admin/data-sync, POST /admin/data-sync/pepims,
     const done = await waitDone(dev);
     expect(done.pepims).toMatchObject({ ok: true, error: null, by: dev.email, summary: { read: 5, inserted: 4 } });
     expect(await count('master_purchase_orders', "importedFrom = 'pepims'")).toBe(4);
+  });
+
+  it('a sync that changed POs asks for new Open PO Working recommendations once; one that changed nothing does not', async () => {
+    const dev = await loginAs('developer');
+    const run = async () => {
+      engineRuns.length = 0;
+      await api().post('/api/v1/admin/data-sync/pepims').set('Cookie', dev.cookie).send({}).expect(202);
+      await waitDone(dev);
+      return [...engineRuns];
+    };
+    expect(await run()).toEqual(['pepims_sync']);
+    expect(await run()).toEqual([]);
   });
 
   it('refuses on a server whose database is not the target (dev server / laptop): nothing runs', async () => {

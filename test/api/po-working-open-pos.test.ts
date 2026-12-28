@@ -65,12 +65,18 @@ describe('which POs are open', () => {
     expect(rows.find((r) => r.poNumber === 'OPEN-HOLD')?.status).toBe('Hold'); // planning's hold wins over the warehouse status
   });
 
+  it('a PO whose balance moved to another PO (latest qty 0) still gives its original qty', async () => {
+    const uid = await po('PO-MOVED');
+    await line(uid, 50, 500, { updatedQty: 0, updatedPoValue: 0, gmv: 900, updatedGmv: 0 });
+    expect((await list()).rows[0]).toMatchObject({ orderedQty: 0, originalQty: 50, orderedValue: 0, originalValue: 500, orderedGmv: 0, originalGmv: 900 });
+  });
+
   it('ordered qty / value: updated values win; line count; sale order code; warehouse counts', async () => {
     const uid = await po('PO-Q', { orderNo1: 'erp_20261201001' });
     await line(uid, 10, 1000);
     await line(uid, 5, 500, { updatedQty: 3, updatedPoValue: 300 });
     const [r] = (await list()).rows;
-    expect(r).toMatchObject({ orderedQty: 13, orderedValue: 1300, lines: 2, saleOrderCode: 'erp_20261201001', warehouse: m.facilityCode, isMother: false, uniware: null });
+    expect(r).toMatchObject({ orderedQty: 13, originalQty: 15, orderedValue: 1300, lines: 2, saleOrderCode: 'erp_20261201001', warehouse: m.facilityCode, isMother: false, uniware: null });
     expect((await list()).warehouses).toEqual([{ code: m.facilityCode, isMother: false, count: 1 }]);
   });
 });

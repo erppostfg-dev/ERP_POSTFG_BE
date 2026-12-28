@@ -1,9 +1,10 @@
 import { env } from '../../config/env';
 import { AppDataSource } from '../../config/data-source';
-import { DATA_SYNC, DATA_SYNC_JOB, DataSyncJob, ERROR_CODES, TABLES } from '../../constants';
+import { DATA_SYNC, DATA_SYNC_JOB, DataSyncJob, ERROR_CODES, OPW_ENGINE, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
+import { requestEngineRunSoon } from '../po-working/opw-engine.service';
 import { runDevCopy } from './dev-copy.service';
 import { runPepimsSync } from './import.service';
 
@@ -57,6 +58,8 @@ const where = () => {
 const work: Record<DataSyncJob, () => Promise<Record<string, number>>> = {
   pepims: async () => {
     const r = await runPepimsSync({ apply: true });
+    // 2026-12-28: PO quantities came in or changed -> Open PO Working recommendations worked out again (in the background)
+    if (r.inserted + r.linked + r.updated + r.linesInserted + r.linesLinked + r.linesUpdated > 0) requestEngineRunSoon(OPW_ENGINE.TRIGGER.PEPIMS_SYNC);
     return { read: r.read, inserted: r.inserted, linked: r.linked, updated: r.updated, unchanged: r.unchanged, conflicts: r.conflictsKeptOurs.length, logsAdded: r.logsAdded };
   },
   devCopy: async () => {

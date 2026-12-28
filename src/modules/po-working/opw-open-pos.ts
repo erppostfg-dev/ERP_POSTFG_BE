@@ -27,7 +27,8 @@ export interface OpenPoRow {
   /** Board 2026-12-15: Drop-in / Pickup, the channel's days to assume, and why the deadline is projected (null = not projected). */
   delivery: string; assumeDays: number | null; projectedNote: string | null;
   laneMode: string | null; laneDays: number | null; criticalDispatch: string | null;
-  orderedQty: number; orderedValue: number; lines: number; saleOrderCode: string | null;
+  /** Latest qty (updated wins). originalQty = as the PO came: shown as the PO qty when the latest is 0 (balance moved to another PO, 2026-12-28). */
+  orderedQty: number; originalQty: number; orderedValue: number; originalValue: number; orderedGmv: number; originalGmv: number; lines: number; saleOrderCode: string | null;
   /** Step 4: PO Overview's Pick List No (team), every mode the lane has (cheapest first), the channel's fill rules. */
   pickListNo: string | null; facilityId: number | null; lanes: { mode: string; days: number }[];
   minFillPct: number | null; partialAllowed: boolean | null;
@@ -196,13 +197,14 @@ export const listOpenPos = async (onlyUids?: number[]) => {
   if (doneInUniware) pos.splice(0, pos.length, ...pos.filter((p) => !finished(Number(p.uid))));
 
   // line totals (updated qty / value win, as PO Overview shows them), in chunks of uids
-  const lineTotals = new Map<number, { qty: number; value: number; lines: number }>();
+  const lineTotals = new Map<number, { qty: number; original: number; value: number; originalValue: number; gmv: number; originalGmv: number; lines: number }>();
   for (let i = 0; i < pos.length; i += OPW_OPEN.IN_CHUNK) {
     const ids = pos.slice(i, i + OPW_OPEN.IN_CHUNK).map((p) => Number(p.uid));
     const rows = await AppDataSource.query<Raw[]>(
-      `SELECT shipmentOrderId id, COUNT(*) n, SUM(COALESCE(updatedQty, qty, 0)) qty, SUM(COALESCE(updatedPoValue, poValue, 0)) value
+      `SELECT shipmentOrderId id, COUNT(*) n, SUM(COALESCE(updatedQty, qty, 0)) qty, SUM(COALESCE(qty, 0)) original, SUM(COALESCE(updatedPoValue, poValue, 0)) value,
+              SUM(COALESCE(poValue, 0)) originalValue, SUM(COALESCE(updatedGmv, gmv, 0)) gmv, SUM(COALESCE(gmv, 0)) originalGmv
          FROM ${TABLES.DETAILS_PURCHASE_ORDERS} WHERE shipmentOrderId IN (${placeholders(ids.length)}) GROUP BY shipmentOrderId`, ids);
-    for (const r of rows) lineTotals.set(Number(r.id), { qty: num(r.qty), value: num(r.value), lines: num(r.n) });
+    for (const r of rows) lineTotals.set(Number(r.id), { qty: num(r.qty), original: num(r.original), value: num(r.value), originalValue: num(r.originalValue), gmv: num(r.gmv), originalGmv: num(r.originalGmv), lines: num(r.n) });
   }
 
   // rate city: the location's pincode first, else its city; lane = PO's warehouse x rate city
@@ -267,7 +269,7 @@ export const listOpenPos = async (onlyUids?: number[]) => {
       ? `Projected appointment ${deadline}: no appointment yet, so PO date + ${assumeDays} days (${txt(p.channel)}, ${delivery}). Ask COPT for the real date`
       : null;
     const warehouse = str(p.facilityCode) ?? str(p.facility);
-    const t = lineTotals.get(Number(p.uid)) ?? { qty: 0, value: 0, lines: 0 };
+    const t = lineTotals.get(Number(p.uid)) ?? { qty: 0, original: 0, value: 0, originalValue: 0, gmv: 0, originalGmv: 0, lines: 0 };
     const statusPlanning = str(p.statusPlanning);
     const statusWarehouse = str(p.statusWarehouse);
     return {
@@ -278,7 +280,8 @@ export const listOpenPos = async (onlyUids?: number[]) => {
       currentAppointment, firstAppointment, expiry, deadline, deadlineSource: source, closingTatDays, delivery, assumeDays, projectedNote,
       laneMode: pickup ? OPW_PICKUP_MODE : mode?.label ?? null, laneDays: pickup ? 0 : laneDays,
       criticalDispatch: deadline ? addDays(deadline, -(pickup ? 0 : laneDays ?? 0)) : null,
-      orderedQty: t.qty, orderedValue: Math.round(t.value * 100) / 100, lines: t.lines, saleOrderCode: str(p.orderNo1),
+      orderedQty: t.qty, originalQty: t.original, orderedValue: Math.round(t.value * 100) / 100, originalValue: Math.round(t.originalValue * 100) / 100,
+      orderedGmv: Math.round(t.gmv * 100) / 100, originalGmv: Math.round(t.originalGmv * 100) / 100, lines: t.lines, saleOrderCode: str(p.orderNo1),
       uniware: so.map.get(`${txt(p.poNumber)}\u0001${warehouse ?? ''}`) ?? null,
       pickListNo: str(p.pickListNo), facilityId: p.facilityId === null || p.facilityId === undefined ? null : num(p.facilityId), lanes,
       minFillPct: p.minFill === null || p.minFill === undefined ? null : num(p.minFill),

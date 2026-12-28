@@ -104,15 +104,29 @@ const ensureLogin = async (page: Page, context: BrowserContext, cfg: SellerHubCo
     const { user, password } = requireLogin(cfg);
     log('Seller Hub: logging in');
     await page.getByRole('button', { name: 'Login' }).click();
-    await page.getByRole('textbox', { name: /Username or phone number/ }).fill(user);
-    await page.getByRole('button', { name: 'Next' }).click();
-    await page.getByRole('textbox', { name: 'Enter password' }).fill(password);
+    await page.getByRole('textbox', { name: /Mobile number or email|Username or phone number/ }).fill(user);
+    await page.getByRole('button', { name: /^(Continue|Next)$/ }).click();
+    // New login page (Flipkart, 23-Dec-2026): it asks for an OTP first. That one goes to the phone, and its "Send OTP on
+    // email" did not arrive; "Use password" mails the OTP to support@ as before.
+    const usePassword = page.getByRole('button', { name: 'Use password' });
+    const passwordBox = page.locator('input[type="password"]').filter({ visible: true }).first();
+    await usePassword.or(passwordBox).first().waitFor();
+    const newPage = await usePassword.isVisible();
+    if (newPage) await usePassword.click();
+    await passwordBox.fill(password);
     const sentAfterMs = Date.now();
-    await page.getByTestId('button').nth(1).click();
+    await (newPage ? page.getByRole('button', { name: 'Continue to login' }) : page.getByTestId('button').nth(1)).click();
     log('  waiting for the OTP mail ...');
     const otp = await waitForOtp({ query: OTP_QUERY, pattern: OTP_PATTERN, sentAfterMs });
-    await page.getByRole('textbox', { name: 'Please enter verification' }).fill(otp[0]);
-    for (let i = 1; i < otp.length; i++) await page.getByRole('textbox', { name: `Digit ${i + 1}` }).fill(otp[i]);
+    if (newPage) {
+      const boxes = page.getByRole('textbox', { name: /OTP character/ });
+      for (let i = 0; i < otp.length; i++) await boxes.nth(i).fill(otp[i]);
+      // the last digit may log in by itself: then the button is gone, and the dashboard check below decides
+      await page.getByRole('button', { name: 'Continue to login' }).click({ timeout: 5_000 }).catch(() => undefined);
+    } else {
+      await page.getByRole('textbox', { name: 'Please enter verification' }).fill(otp[0]);
+      for (let i = 1; i < otp.length; i++) await page.getByRole('textbox', { name: `Digit ${i + 1}` }).fill(otp[i]);
+    }
     if (!(await onDashboard(page, DASHBOARD_TIMEOUT_MS))) throw new Error('Seller Hub did not open the dashboard after the OTP');
     log('Seller Hub: logged in');
   }
