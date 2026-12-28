@@ -93,12 +93,12 @@ describe('packages from Uniware (read only)', () => {
     expect(list.doneInUniware).toBe(2);
     expect(row(later).engine.tag).toBe('ready'); // PK-SENT's stock went to it
     expect(row(packed).pack).toMatchObject({ stage: 'packed', packages: 2, rtsPackages: 1, allSent: true, allRts: false, ready: false });
-    expect(row(rts).pack).toMatchObject({ stage: 'rts', packages: 1, rtsPackages: 1, ready: true });
+    expect(row(rts)).toBeUndefined(); // 2026-12-28: every shipment at RTS = Complete Orders tab
+    expect(list.complete).toBe(1);
     expect(row(part).pack).toMatchObject({ stage: 'picklist_part', packages: 0, allSent: false });
     expect(row(none).pack).toMatchObject({ stage: 'not_read', packages: 0 });
     // PO status (PM 2026-12-28): the lowest of its shipments, each shipment beside it
     expect(row(packed).poStatus).toEqual({ status: 'packed', shipments: [{ code: 'SP/1', status: 'packed' }, { code: 'SP/2', status: 'rts' }], leftUnits: 0 });
-    expect(row(rts).poStatus.status).toBe('rts');
     expect(row(part).poStatus.status).toBe('so_created');
 
     // capacity: packed (not RTS) = own column; RTS = off the tables; picking = allocated

@@ -1,5 +1,5 @@
 import { cancelMfgRequest, createMfgRequest, listMfgRequests } from '../modules/po-working/opw-mfg-requests';
-import { listTransfers } from '../modules/po-working/opw-transfers';
+import { listTransfersWithState, requestTransferDrafts } from '../modules/po-working/opw-transfer-requests';
 import { createPicklist, picklistOverview, previewPicklist, savePicklistSettings } from '../modules/po-working/opw-picklist';
 import { planningSettings, replyMfgRequest, savePlanningSettings, sendPlanningNow } from '../modules/po-working/opw-planning';
 import { NextFunction, Request, Response, Router } from 'express';
@@ -11,6 +11,7 @@ import {
   addRow, bulkApply, bulkCheck, editRow, formOptions, listMaster, rowHistory, setRowActive,
 } from '../modules/po-working/opw-masters.service';
 import { getOpwSettings, saveOpwSettings, settingsHistory } from '../modules/po-working/opw-settings.service';
+import { listCompletePos } from '../modules/po-working/opw-complete-pos';
 import { enginePo, engineStatus, listOpenPosWithEngine, requestEngineRun, runEngineNow } from '../modules/po-working/opw-engine.service';
 import { capacityGrid, capacityPos } from '../modules/po-working/opw-capacity';
 import { packagesOfPo } from '../modules/po-working/opw-packages';
@@ -115,13 +116,15 @@ router.get(OPW_ROUTES.OPTIONS, ...viewer, answer(() => formOptions()));
 router.get(OPW_ROUTES.STOCK_STATUS, ...viewer, answer(() => stockStatus()));
 router.get(OPW_ROUTES.STOCK, ...viewer, answer((req) => listStock(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.OPEN_POS, ...viewer, answer(() => listOpenPosWithEngine()));
+router.get(OPW_ROUTES.COMPLETE_POS, ...viewer, answer((req) => listCompletePos(req.query.days)));
 router.get(OPW_ROUTES.ENGINE_STATUS, ...viewer, answer(() => engineStatus()));
 router.post(OPW_ROUTES.ENGINE_RUN, ...editor, answer((req) => runEngineNow({ trigger: OPW_ENGINE.TRIGGER.BUTTON, by: { id: req.auth!.user.id } })));
 router.get(OPW_ROUTES.ENGINE_PO, ...viewer, answer((req) => enginePo(req.params.uid)));
 router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
-router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(() => listTransfers()));
+router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(() => listTransfersWithState()));
+router.post(OPW_ROUTES.TRANSFER_DRAFTS, ...editor, answer((req) => requestTransferDrafts(req.body, actor(req)), 201));
 router.get(OPW_ROUTES.MFG_REQUESTS, ...viewer, answer((req) => listMfgRequests(req.query as Record<string, unknown>)));
 router.post(OPW_ROUTES.MFG_REQUESTS, ...editor, answer((req) => createMfgRequest(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.MFG_REQUEST_CANCEL, ...editor, answer((req) => cancelMfgRequest(String(req.params.id), actor(req))));
