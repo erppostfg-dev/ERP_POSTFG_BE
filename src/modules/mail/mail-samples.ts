@@ -1,4 +1,5 @@
 import { INTRANSIT_RUN_KIND, INTRANSIT_RUN_STATUS, MAIL_LIST } from '../../constants';
+import { failureExample } from '../failure-alerts/failure-message';
 import { facilityCheckMail } from '../intransit/facility-check-mail';
 import { getFacilityCheck } from '../intransit/facility-check.service';
 import { qcRunMail } from '../intransit/qc/qc-mail';
@@ -66,6 +67,7 @@ const SAMPLES: Record<string, () => Promise<Content>> = {
   [MAIL_LIST.B2B_DAILY]: b2bDaily,
   [MAIL_LIST.INTRANSIT_FETCH_FAILURE]: fetchFailure,
   [MAIL_LIST.INTRANSIT_FACILITY_CHANGES]: facilityChanges,
+  [MAIL_LIST.POST_FG_FAILURES]: async () => { const { subject, text, html } = failureExample(); return { subject, text, html }; },
 };
 
 /** The test content of mail `key` (404 for an unknown mail). */
