@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../../src/config/env';
 import { setPoUniwareClient, UniwareHttpError, type UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
 import { classifySaleOrder, uniwareProblem } from '../../src/modules/po-working/opw-picklist';
+import type { SoDetail } from '../../src/modules/po-uniware-sync/sale-order';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, insert, resetDb, rows } from '../helpers/db';
 import { covers } from '../helpers/routes';
@@ -25,6 +26,7 @@ let calls: Call[];
 let orders: Record<string, Record<string, unknown> | null>;
 let failPicklist: boolean;
 let readStatus: number | null;
+let packageExists: Record<string, unknown> | null;
 let admin: TestLogin;
 let viewer: TestLogin;
 
@@ -39,6 +41,10 @@ const fake: UniwarePoster = {
       if (!so) throw new Error(`${path} refused: ${JSON.stringify([{ message: 'INVALID_SALE_ORDER_CODE' }])}`);
       return { saleOrderDTO: so } as unknown as T;
     }
+    if (path === PKG && packageExists) {
+      orders[String(p.saleOrderCode)] = packageExists; // Uniware made it by itself between our read and our create
+      throw new Error(`${path} refused: ${JSON.stringify([{ message: 'INVALID_SALE_ORDER_STATE', description: 'Package already created for saleOrderItem: i2' }])}`);
+    }
     if (path === PKG) return { shippingPackageCode: `SP-${String(p.saleOrderCode)}` } as unknown as T;
     if (failPicklist) throw new Error(`${path} refused: ${JSON.stringify([{ message: 'NOT_ALLOWED' }])}`);
     return { picklist: { code: 'PK1' } } as unknown as T;
@@ -51,7 +57,7 @@ beforeEach(async () => {
   await resetDb();
   // master_purchase_orders.channel links to master_channels.display_name (fk_master_po_channel)
   await insert('master_channels', { id: BB.id, slug: BB.slug, display_name: BB.name, db_aliases: [BB.name, BB.slug], has_processor: 1, is_active: 1, channel_type: 'B2B' });
-  calls = []; failPicklist = false; readStatus = null;
+  calls = []; failPicklist = false; readStatus = null; packageExists = null;
   orders = {
     'erp_ready': { code: 'erp_ready', status: 'PROCESSING', saleOrderItems: [item('i1', 'FULFILLABLE', 'SP9')], shippingPackages: [{ code: 'SP9', status: 'CREATED' }] },
     'erp_loose': { code: 'erp_loose', status: 'PROCESSING', saleOrderItems: [item('i2', 'FULFILLABLE'), item('i3', 'UNFULFILLABLE')], shippingPackages: [] },
@@ -74,6 +80,16 @@ describe('classifySaleOrder', () => {
     expect(c('erp_picked').state).toBe('picked');
     expect(c('erp_noalloc').state).toBe('not_allocated');
     expect(c('nothing').state).toBe('not_in_uniware');
+  });
+  // live 2026-12-28 (erp_b2b_20261226037): allocating in Uniware made the package, the items do not name it
+  it('items without a package code that a package already holds are ready, never packaged again', () => {
+    const it2 = (code: string, total: number) => ({ code, itemSku: code, statusCode: 'FULFILLABLE', packageCode: null, counted: true, total, cancelled: 0, completed: 0, sellingPrice: null });
+    const pkg = (lines: { sku: string; qty: number }[], status = 'CREATED') => ({ code: 'SP1', status, lines }) as unknown as SoDetail['packages'][number];
+    const so = (items: SoDetail['items'], packages: SoDetail['packages']): SoDetail => ({ code: 'x', status: 'PROCESSING', items, packages });
+    expect(classifySaleOrder(so([it2('A', 4), it2('B', 18)], [pkg([{ sku: 'a', qty: 4 }, { sku: 'B', qty: 18 }])]))).toMatchObject({ state: 'ready', packages: ['SP1'], items: [], units: 22 });
+    expect(classifySaleOrder(so([it2('A', 4)], [pkg([])]))).toMatchObject({ state: 'ready', items: [] });
+    expect(classifySaleOrder(so([it2('A', 4), it2('C', 2)], [pkg([{ sku: 'A', qty: 4 }])]))).toMatchObject({ state: 'needs_package', items: ['C'], packages: ['SP1'] });
+    expect(classifySaleOrder(so([it2('A', 4)], [pkg([{ sku: 'A', qty: 4 }], 'CANCELLED')]))).toMatchObject({ state: 'needs_package', items: ['A'], packages: [] });
   });
 });
 
@@ -127,6 +143,14 @@ describe('create', () => {
       expect(calls.filter((c) => c.path !== GET_SO)).toHaveLength(0);
       expect(await rows('SELECT id FROM opw_picklists')).toHaveLength(0);
     } finally { Object.assign(env.uniwareTest, was); }
+  });
+  it('"Package already created" = the package Uniware has goes into the picklist, no error', async () => {
+    env.opwPicklist.enabled = true;
+    packageExists = { code: 'erp_loose', status: 'PROCESSING', saleOrderItems: [item('i2', 'FULFILLABLE')], shippingPackages: [{ code: 'SP55', status: 'CREATED' }] };
+    const id = await po('P9', 'erp_loose');
+    const res = await api().post(`${V}/picklists`).set('Cookie', admin.cookie).send({ poUids: [id] }).expect(201);
+    expect(res.body.data.run).toMatchObject({ status: 'created', packageCodes: ['SP55'], error: null });
+    expect(calls.filter((c) => c.path === PICK).map((c) => c.payload.shippingPackageCodes)).toEqual([['SP55']]);
   });
   it('nothing to pick = 409 and no write', async () => {
     env.opwPicklist.enabled = true;
@@ -204,6 +228,7 @@ describe('Uniware errors in plain words', () => {
     expect(uniwareProblem(new UniwareHttpError(502, '502'), 'read')).toMatch(/error of its own while trying to read the sale order \(HTTP 502\)/);
     expect(uniwareProblem(new UniwareHttpError(401, 'Uniware login failed, 401: bad'), 'read')).toMatch(/Uniware login failed/);
     expect(uniwareProblem(new Error(`/p refused: ${JSON.stringify([{ message: 'Package not in CREATED state' }])}`), 'picklist')).toBe('Uniware refused to create the picklist: Package not in CREATED state');
+    expect(uniwareProblem(new Error('/p refused: {"successful":false,"message":null}'), 'picklist')).toMatch(/gave no reason.*"successful":false/);
     expect(uniwareProblem(new Error('The operation was aborted due to timeout'), 'package')).toMatch(/did not answer in time/);
   });
   it('a read refused by Uniware shows as one plain line per PO (no HTML)', async () => {

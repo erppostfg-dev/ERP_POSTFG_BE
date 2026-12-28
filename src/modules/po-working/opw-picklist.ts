@@ -55,7 +55,10 @@ export const uniwareProblem = (err: unknown, step: Step): string => {
   const what = OPW_PICKLIST.STEP[step];
   const P = OPW_PICKLIST.PROBLEM;
   const refused = refusalMessages(err);
-  if (refused) return P.refused(what, refused.join(' | ')).slice(0, 2000);
+  if (refused) {
+    const why = refused.filter(Boolean).join(' | ');
+    return (!why || why.startsWith('{') ? P.noReason(what, why || 'empty') : P.refused(what, why)).slice(0, 2000);
+  }
   if (err instanceof UniwareHttpError) {
     if (/login failed/i.test(err.message)) return P.login;
     if (err.status === 401 || err.status === 403) return P.forbidden(what, err.status);
@@ -169,9 +172,21 @@ export const classifySaleOrder = (so: SoDetail | null): Pick<PreviewRow, 'state'
   const picked = so.packages.filter((p) => OPW_PICKLIST.PACKAGE_PICKED.includes(p.status));
   if (picked.length) return { state: OPW_PICKLIST.STATE.PICKED, reason: OPW_PICKLIST.REASON.picked(picked.map((p) => p.code).join(', ')), packages: [], items: [], units: 0 };
   const packages = so.packages.filter((p) => p.status === OPW_PICKLIST.PACKAGE_READY).map((p) => p.code);
-  const loose = so.items.filter((i) => i.statusCode === OPW_PICKLIST.ITEM_ALLOCATED && !i.packageCode);
+  const qtyOf = (i: SoDetail['items'][number]) => Math.max(1, i.total - i.cancelled);
+  // Uniware does not always name the package on the item (live 2026-12-28): what the packages hold per SKU decides then
+  const live = so.packages.filter((p) => p.status !== OPW_PICKLIST.PACKAGE_DEAD);
+  const unknown = live.some((p) => !p.lines?.length && !so.items.some((i) => i.packageCode === p.code));
+  const packed = new Map<string, number>();
+  for (const l of live.flatMap((p) => p.lines ?? [])) packed.set(l.sku.toLowerCase(), (packed.get(l.sku.toLowerCase()) ?? 0) + l.qty);
+  for (const i of so.items) if (i.packageCode) packed.set(i.itemSku.toLowerCase(), (packed.get(i.itemSku.toLowerCase()) ?? 0) - qtyOf(i));
+  const loose: SoDetail['items'] = [];
   const inPackages = so.items.filter((i) => i.packageCode && packages.includes(i.packageCode));
-  const units = [...loose, ...inPackages].reduce((a, i) => a + Math.max(1, i.total - i.cancelled), 0);
+  for (const i of so.items) {
+    if (i.statusCode !== OPW_PICKLIST.ITEM_ALLOCATED || i.packageCode) continue;
+    const have = packed.get(i.itemSku.toLowerCase()) ?? 0;
+    if (have > 0 || unknown) { packed.set(i.itemSku.toLowerCase(), have - qtyOf(i)); inPackages.push(i); } else loose.push(i);
+  }
+  const units = [...loose, ...inPackages].reduce((a, i) => a + qtyOf(i), 0);
   if (loose.length) return { state: OPW_PICKLIST.STATE.NEEDS_PACKAGE, reason: null, packages, items: loose.map((i) => i.code), units };
   if (packages.length) return { state: OPW_PICKLIST.STATE.READY, reason: null, packages, items: [], units };
   return { state: OPW_PICKLIST.STATE.NOT_ALLOCATED, reason: OPW_PICKLIST.REASON.not_allocated, packages: [], items: [], units: 0 };
@@ -247,7 +262,11 @@ export const createPicklist = async (body: unknown, by: OpwActor, client?: Uniwa
           const res = await api.post<{ shippingPackageCode?: string }>(OPW_PICKLIST.PATH.CREATE_PACKAGE, { saleOrderCode: r.saleOrderCode, saleOrderItemCodes: r.items }, warehouse);
           if (res.shippingPackageCode) { line.made = res.shippingPackageCode; line.packages = [...r.packages, res.shippingPackageCode]; }
         } catch (err) {
-          line.error = uniwareProblem(err, 'package');
+          // "Package already created": not a problem, use the package Uniware has (read again, it may be brand new)
+          const exists = refusalMessages(err)?.some((m) => OPW_PICKLIST.PACKAGE_EXISTS.test(m));
+          const again = exists && r.saleOrderCode ? classifySaleOrder(await readSaleOrder(api, r.saleOrderCode, warehouse).catch(() => null)) : null;
+          if (again?.packages.length) line.packages = again.packages;
+          else line.error = uniwareProblem(err, 'package');
         }
       }
       if (line.state === OPW_PICKLIST.STATE.READY || line.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE) codes.push(...line.packages);

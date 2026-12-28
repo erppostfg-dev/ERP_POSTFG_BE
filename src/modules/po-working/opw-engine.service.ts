@@ -8,7 +8,7 @@ import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEng
 import { modeChangeOf, planDates } from './opw-dates';
 import type { PoOutcome } from './opw-outcome';
 import { currentDateEdits, currentEscalations, currentFinals, editInForce, type OpwFinalBrief } from './opw-final-read';
-import { packBriefOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
+import { packBriefOf, picklistedPackages, poStatusOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
 import { addDays, listOpenPos, type OpenPoRow } from './opw-open-pos';
 import { readOpwSettings, tieOrderOf } from './opw-settings.service';
 
@@ -404,6 +404,7 @@ export const listOpenPosWithEngine = async () => {
   const finals = await currentFinals(uids);
   const escalations = await currentEscalations(uids);
   const states = await uniwareStates(uids);
+  const picklisted = await picklistedPackages();
   const edits = await currentDateEdits(uids);
   const today = istToday();
   return { ...list, engineRunId: runId, uniwareSyncAt: await uniwareSyncAt(), rows: list.rows.map((r) => {
@@ -416,7 +417,8 @@ export const listOpenPosWithEngine = async () => {
       workingEdit: editInForce(e?.working, r.deadline), dispatchEdit: editInForce(e?.dispatch, r.deadline) }, today);
     const modeChange = modeChangeOf(engine?.plan ?? null, { mode: dates.mode, dispatchDate: dates.dispatchDate, deadline: r.deadline, warehouse: r.warehouse });
     // step 9: packages + stage from Uniware (read only)
-    return { ...r, engine, dates, modeChange, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null), escalation: escalations.get(r.uid) ?? null };
+    return { ...r, engine, dates, modeChange, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null),
+      poStatus: poStatusOf(states.get(r.uid), r.uniware, r.saleOrderCode, picklisted), escalation: escalations.get(r.uid) ?? null };
   }) };
 };
 
