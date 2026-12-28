@@ -211,6 +211,8 @@ export const OPW_ROUTES = {
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
   FINAL_PO: '/final-actions/pos/:uid',
+  /** POSTFG-64: one action for a whole group of partial POs. */
+  GROUP_ACTIONS: '/group-actions',
   FINAL_ACCURACY: '/final-actions/accuracy',
   CAPACITY: '/capacity',
   CAPACITY_POS: '/capacity/pos',
@@ -719,6 +721,10 @@ export const OPW_PO_STATUS = {
   },
   /** Lowest first. */
   LADDER: ['so_created', 'picklist_created', 'picking', 'picked', 'packed', 'rts', 'dispatched'] as readonly string[],
+  /** As PO Overview shows it (same words as the Open PO Working screen); not read / not in Uniware = empty there. */
+  LABEL: {
+    so_created: 'SO Created', picklist_created: 'Picklist created', picking: 'Picking', picked: 'Picked', packed: 'Packed', rts: 'RTS', dispatched: 'Dispatched', cancelled: 'Cancelled',
+  } as Record<string, string>,
   /** Uniware package status -> ours (anything unknown = so_created). */
   PACKAGE: {
     CREATED: 'so_created', PICKING: 'picking', PICKED: 'picked', PACKED: 'packed', READY_TO_SHIP: 'rts', MANIFESTED: 'rts',
@@ -730,6 +736,23 @@ export const OPW_BLOCKER = {
   NO_INWARD: 'no_inward', INWARD_LATE: 'inward_late', INWARD_IN_TIME: 'inward_in_time', OTHER_WAREHOUSE: 'other_warehouse', APPOINTMENT: 'appointment', CAPACITY: 'capacity',
 } as const;
 export type OpwBlocker = (typeof OPW_BLOCKER)[keyof typeof OPW_BLOCKER];
+
+/** One action for a group of partial POs (PM 2026-12-28, POSTFG-64 item 7; modules/po-working/opw-group-actions.ts). */
+export const OPW_GROUP = {
+  ACTION: { PLANNING: 'planning', TRANSFER: 'transfer', COPT: 'copt', PARTIAL: 'partial' },
+  /** Override reason of the final actions a group action writes (accuracy shows it). */
+  REASON: 'Group action',
+  LINK: '/operations/po-working?tab=pos',
+  SKIP: {
+    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so',
+  },
+  TEXT: {
+    COPT: (pos: string[], date: string) => {
+      const shown = pos.slice(0, 15);
+      return `Please ask the channel for a new appointment (${date}) for ${pos.length} PO${pos.length === 1 ? '' : 's'}: ${shown.join(', ')}${pos.length > shown.length ? ` and ${pos.length - shown.length} more (Open PO Working, Final action)` : ''}`;
+    },
+  },
+} as const;
 
 /**
  * 'Complete Orders' tab (PM 2026-12-28, POSTFG-64): a PO leaves the open list when every shipment is RTS or further with nothing

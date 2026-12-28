@@ -6,7 +6,7 @@ import { NextFunction, Request, Response, Router } from 'express';
 import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, PAGE } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
 import { accessFrom, allows, hasCapability, loadAccess } from '../modules/auth/access.service';
-import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
+import { requireAuth, requireAnyPage, requirePage } from '../modules/auth/auth.middleware';
 import {
   addRow, bulkApply, bulkCheck, editRow, formOptions, listMaster, rowHistory, setRowActive,
 } from '../modules/po-working/opw-masters.service';
@@ -16,6 +16,7 @@ import { enginePo, engineStatus, listOpenPosWithEngine, requestEngineRun, runEng
 import { capacityGrid, capacityPos } from '../modules/po-working/opw-capacity';
 import { packagesOfPo } from '../modules/po-working/opw-packages';
 import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } from '../modules/po-working/opw-final-actions';
+import { groupAction } from '../modules/po-working/opw-group-actions';
 import { saveDateEdit } from '../modules/po-working/opw-date-edits';
 import { escalatePo } from '../modules/po-working/opw-escalations';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
@@ -59,6 +60,8 @@ import { appError } from '../utils/AppError';
  *   POST  /picklists/preview              viewer: { poUids } -> per PO ready / needs a package / skipped + why (reads Uniware only)
  *   POST  /picklists                      'Open PO Working: picklists in Uniware' + switch OPW_PICKLIST_ENABLED: { poUids } -> { run }
  *   PUT   /picklists/settings             admin / developer: { destination?, maxPos? }
+ *   POST  /group-actions                 editor: { action: planning | transfer | copt | partial, runId, uids, date?, remark?, preview? } (POSTFG-64)
+ * GET /options, /engine/status, /masters/:type and its history: also a viewer of Masters > PO Working Masters.
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
  * Step 10 (2026-12-07): rules = the special permission "Open PO Working: rules & masters" (po-working:rules; admin /
  * developer always): PUT /settings and every /masters/:type write except virtual-stock / sku-remarks (= editor).
@@ -87,6 +90,8 @@ const requireRules = (req: Request, _res: Response, next: NextFunction) => {
 const requireMasterEdit = (req: Request, res: Response, next: NextFunction) =>
   (OPW_PLANNER_MASTERS.includes(req.params.type) ? requireEditor : requireRules)(req, res, next);
 const viewer = [requireAuth, requirePage(PAGE.PO_WORKING, ACCESS_LEVEL.VIEWER)];
+/** Reading the masters: Masters > PO Working Masters (2026-12-28) or Open PO Working itself (its tabs use them). */
+const masterViewer = [requireAuth, requireAnyPage([PAGE.PO_WORKING_MASTERS, PAGE.PO_WORKING], ACCESS_LEVEL.VIEWER)];
 const editor = [requireAuth, requireEditor];
 const rules = [requireAuth, requireRules];
 const requireUserAdmin = (req: Request, _res: Response, next: NextFunction) =>
@@ -112,12 +117,12 @@ router.put(OPW_ROUTES.SETTINGS, ...rules, answer((req) => saveOpwSettings(req.bo
   return r;
 })));
 router.get(OPW_ROUTES.SETTINGS_HISTORY, ...viewer, answer(() => settingsHistory()));
-router.get(OPW_ROUTES.OPTIONS, ...viewer, answer(() => formOptions()));
+router.get(OPW_ROUTES.OPTIONS, ...masterViewer, answer(() => formOptions()));
 router.get(OPW_ROUTES.STOCK_STATUS, ...viewer, answer(() => stockStatus()));
 router.get(OPW_ROUTES.STOCK, ...viewer, answer((req) => listStock(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.OPEN_POS, ...viewer, answer(() => listOpenPosWithEngine()));
 router.get(OPW_ROUTES.COMPLETE_POS, ...viewer, answer((req) => listCompletePos(req.query.days)));
-router.get(OPW_ROUTES.ENGINE_STATUS, ...viewer, answer(() => engineStatus()));
+router.get(OPW_ROUTES.ENGINE_STATUS, ...masterViewer, answer(() => engineStatus()));
 router.post(OPW_ROUTES.ENGINE_RUN, ...editor, answer((req) => runEngineNow({ trigger: OPW_ENGINE.TRIGGER.BUTTON, by: { id: req.auth!.user.id } })));
 router.get(OPW_ROUTES.ENGINE_PO, ...viewer, answer((req) => enginePo(req.params.uid)));
 router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
@@ -140,6 +145,7 @@ router.put(OPW_ROUTES.PICKLIST_SETTINGS, ...userAdmin, answer((req) => savePickl
 // step 7: final actions (a decision record only: never Uniware / PO tables)
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));
+router.post(OPW_ROUTES.GROUP_ACTIONS, ...editor, answer((req) => groupAction(req.body, actor(req))));
 router.get(OPW_ROUTES.FINAL_PO, ...viewer, answer((req) => finalActionLog(req.params.uid)));
 // board 2026-12-15: escalate a PO (= Priority) / take it back (editors of the page)
 router.post(OPW_ROUTES.ESCALATIONS, ...editor, answer((req) => escalatePo(req.body, actor(req))));
@@ -162,10 +168,10 @@ const thenRerun = <T>(req: Request, p: Promise<T>): Promise<T> => p.then((r) => 
 
 router.post(OPW_ROUTES.BULK_CHECK, ...masterEdit, answer((req) => bulkCheck(req.params.type, req.body, actor(req))));
 router.post(OPW_ROUTES.BULK_APPLY, ...masterEdit, answer((req) => thenRerun(req, bulkApply(req.params.type, req.body, actor(req)))));
-router.get(OPW_ROUTES.LIST, ...viewer, answer((req) => listMaster(req.params.type)));
+router.get(OPW_ROUTES.LIST, ...masterViewer, answer((req) => listMaster(req.params.type)));
 router.post(OPW_ROUTES.ADD, ...masterEdit, answer((req) => thenRerun(req, addRow(req.params.type, req.body, actor(req))), 201));
 router.patch(OPW_ROUTES.EDIT, ...masterEdit, answer((req) => thenRerun(req, editRow(req.params.type, req.params.id, req.body, actor(req)))));
 router.post(OPW_ROUTES.ACTIVE, ...masterEdit, answer((req) => thenRerun(req, setRowActive(req.params.type, req.params.id, req.body, actor(req)))));
-router.get(OPW_ROUTES.HISTORY, ...viewer, answer((req) => rowHistory(req.params.type, req.params.id)));
+router.get(OPW_ROUTES.HISTORY, ...masterViewer, answer((req) => rowHistory(req.params.type, req.params.id)));
 
 export default router;

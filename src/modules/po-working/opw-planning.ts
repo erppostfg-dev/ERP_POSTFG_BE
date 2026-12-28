@@ -45,7 +45,7 @@ const pageLink = () => `${env.auth.redirectUrl.replace(/\/$/, '')}${OPW_PLANNING
 
 // ---- settings --------------------------------------------------------------------------------------------------------
 
-const readPlanningSettings = async (): Promise<Settings> => {
+export const readPlanningSettings = async (): Promise<Settings> => {
   const row = await AppDataSource.getRepository(AppState).findOneBy({ key: OPW_PLANNING.SETTINGS_KEY });
   const d = OPW_PLANNING.DEFAULTS;
   return { ...d, to: [...d.to], cc: [...d.cc], times: [...d.times], planningRoles: [...d.planningRoles], replyRoles: [...d.replyRoles], ...((row?.value ?? {}) as Partial<Settings>) };
@@ -181,16 +181,17 @@ export const sendPlanningNow = (by: OpwActor) => sendWaitingToPlanning(by);
  * After a new request (never throws): mode 'each' + emails on -> its own email now (background); emails off -> the
  * planningRoles hear it in the bell at once; summary -> waits for the next time (or Send now).
  */
-export const afterPlanningRequest = async (id: number, by: OpwActor): Promise<void> => {
+export const afterPlanningRequest = async (id: number | number[], by: OpwActor): Promise<void> => {
+  const ids = Array.isArray(id) ? id : [id];
   try {
     const s = await readPlanningSettings();
     if (s.emails && s.to.length && s.mode === OPW_PLANNING.MODE.EACH) {
-      void sendWaitingToPlanning(by, [id]).catch((err) => logError(LOG_SOURCE.MAIL, `[po-working] planning email for request ${id} not sent (the next summary / Send now takes it)`, err));
+      void sendWaitingToPlanning(by, ids).catch((err) => logError(LOG_SOURCE.MAIL, `[po-working] planning email for request ${ids.join(', ')} not sent (the next summary / Send now takes it)`, err));
     } else if (!s.emails) {
-      await bell(await peopleWithRoles(s.planningRoles), OPW_PLANNING.TEXT.NEW(1), by.id);
+      await bell(await peopleWithRoles(s.planningRoles), OPW_PLANNING.TEXT.NEW(ids.length), by.id);
     }
   } catch (err) {
-    logError(LOG_SOURCE.APP, `[po-working] planning notice for request ${id} failed (the request stands)`, err);
+    logError(LOG_SOURCE.APP, `[po-working] planning notice for request ${ids.join(', ')} failed (the request stands)`, err);
   }
 };
 
