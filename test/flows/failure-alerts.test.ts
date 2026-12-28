@@ -31,7 +31,8 @@ const subjects = (): string[] => mailbox.sent.map((m) => m.subject);
 
 const addToList = async (email: string, kind: string): Promise<void> => {
   const now = new Date();
-  await insert('mail_recipients', { list_key: 'post-fg-failures', email, kind, paused: 0, created_by: 1, created_at: now, updated_by: 1, updated_at: now });
+  const by = (await rows<{ id: number }>('SELECT id FROM users ORDER BY id LIMIT 1'))[0]?.id ?? (await loginAs('developer')).userId;
+  await insert('mail_recipients', { list_key: 'post-fg-failures', email, kind, paused: 0, created_by: by, created_at: now, updated_by: by, updated_at: now });
 };
 
 beforeEach(async () => {
