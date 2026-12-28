@@ -173,7 +173,7 @@ export const REPUNCH_REASON_LABEL: Record<RepunchReason, string> = {
   other: 'Other',
 };
 /** Body fields of POST /po-review/:uploadId/repunch(/check) beside location / lines (PO_REVIEW_BODY). */
-export const REPUNCH_BODY = { REASON: 'reason', NOTE: 'note', REMOVE_LINES: 'removeLines', ACCEPT: 'accept', TYPE: 'type', FIELD: 'field' } as const;
+export const REPUNCH_BODY = { FACILITY: 'facility', FACILITY_CODE: 'code', REASON: 'reason', NOTE: 'note', REMOVE_LINES: 'removeLines', ACCEPT: 'accept', TYPE: 'type', FIELD: 'field' } as const;
 
 /** po_review_submissions.id in a URL. */
 export const SUBMISSION_ID_PATTERN = /^\d{1,19}$/;

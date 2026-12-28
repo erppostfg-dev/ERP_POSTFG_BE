@@ -583,7 +583,7 @@ const remarkRequired = (problems: Problem[], field: string) =>
   problems.push({ field, code: ERROR_CODES.SO_REMARK_REQUIRED, message: errorMessage(ERROR_CODES.SO_REMARK_REQUIRED) });
 const RB = REPUNCH_BODY;
 
-/** { reason, note?, location?: { detailsChannelId }, lines?: [{ lineNo, pepCode?, qty?, rate?, mrp? }], removeLines?: [lineNo],
+/** { reason, note?, location?: { detailsChannelId }, facility?: { code } (ship from, 2026-12-28), lines?: [{ lineNo, pepCode?, qty?, rate?, mrp? }], removeLines?: [lineNo],
  *  accept?: [{ type, lineNo?, field?, remark }] }; every bad field reported at once. */
 const parseRepunch = (body: unknown): RepunchBody => {
   const problems: Problem[] = [];
@@ -601,6 +601,9 @@ const parseRepunch = (body: unknown): RepunchBody => {
     if (typeof v !== 'string' && typeof v !== 'number') return r.bad(field, 'FIELD_NOT_TEXT', field), undefined;
     return String(v).trim() || undefined;
   };
+  const facility = r.object(b[RB.FACILITY], RB.FACILITY);
+  const facilityCode = facility ? text(facility[RB.FACILITY_CODE], `${RB.FACILITY}.${RB.FACILITY_CODE}`) : undefined;
+  if (facility && !facilityCode) r.bad(`${RB.FACILITY}.${RB.FACILITY_CODE}`, 'FIELD_REQUIRED', `${RB.FACILITY}.${RB.FACILITY_CODE}`);
   const lines = r.list(b[B.LINES], B.LINES).flatMap((raw, i) => {
     const f = (name: string) => `${B.LINES}[${i}].${name}`;
     const l = r.object(raw, `${B.LINES}[${i}]`);
@@ -625,7 +628,7 @@ const parseRepunch = (body: unknown): RepunchBody => {
     return type && remark ? [{ type, lineNo: text(a[B.LINE_NO], f(B.LINE_NO)) ?? null, field: text(a[RB.FIELD], f(RB.FIELD)) ?? null, remark }] : [];
   });
   if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
-  return { reason: reason as SoReason, note: note ?? '', locationId, lines, removeLines, accept };
+  return { reason: reason as SoReason, note: note ?? '', locationId, facilityCode, lines, removeLines, accept };
 };
 
 /** GET /po-review/:uploadId/repunch: the sale order as it is now, the next code, why it may not be re-punched, history. */

@@ -7,6 +7,8 @@ import {
   type SoCancelStatus,
   ChannelName,
   ERROR_CODES,
+  FACILITY_PICK,
+  FACILITY_SOURCE,
   LOG_SOURCE,
   PO_ACTIVE_STATUS,
   PO_REVIEW_REMARK_MAX,
@@ -28,6 +30,7 @@ SoSettings, SO_REASON_LABEL, SoApproval, SoReason, soReasonsFor, SO_SWITCH, SoSw
 import {
   DetailsPurchaseOrder,
   MasterPurchaseOrder,
+  PoFacilityException,
   PoReviewSubmission,
   PoUpload,
   PoVerification,
@@ -62,7 +65,8 @@ const reasonLabel = (r: string): string => SO_REASON_LABEL[r as SoReason] ?? REP
  * found, wrong location, cancellation revert ...), so it must go in again under a NEW code: the same code + _1, _2 ...
  * up to REPUNCH.MAX, added here (never typed). The person may also change what goes in: the location, and per line the
  * SKU, qty, sale price, MRP, or remove the line (no new lines). The SAME checks as review run on the result; acceptable
- * issues (expired PO, total off ...) are accepted with a remark.
+ * issues (expired PO, total off ...) are accepted with a remark. 2026-12-28: also the warehouse, apart from the location
+ * (this PO only, any active one); nothing picked = the warehouse the PO ships from now stays (a changed location brings its own).
  *   GET  /po-review/:uploadId/repunch         the sale order now (lines, location), the next code, history, choices.
  *   POST /po-review/:uploadId/repunch/check   what the edits give (lines, totals, issues), nothing saved.
  *   POST /po-review/:uploadId/repunch         -> po_review_submissions row (type approval, pending, fixes.repunch):
@@ -96,6 +100,8 @@ export interface RepunchBody {
   reason: SoReason;
   note: string;
   locationId?: string;
+  /** Ship from this active warehouse (2026-12-28), not the location's. */
+  facilityCode?: string;
   lines: RepunchLineEdit[];
   removeLines: string[];
   accept: RepunchAccept[];
@@ -104,6 +110,8 @@ export interface RepunchBody {
 /** What makes a sale order from processed.json: stored on the submission (`changes`) and replayed on approval. */
 interface Plan {
   locationId?: string;
+  /** The warehouse the sale order ships from. */
+  facilityCode?: string;
   lines: LineCorrection[];
   removeLines: string[];
   accept: RepunchAccept[];
@@ -147,6 +155,8 @@ export interface RepunchIssue {
 
 export interface RepunchResult {
   location: PoReviewLocation | null;
+  /** The warehouse this result ships from (the location's own one unless another was picked). */
+  shipFrom: string | null;
   lines: RepunchLine[];
   totals: ValidationResult['totals'];
   issues: RepunchIssue[];
@@ -164,8 +174,11 @@ const otherLivePos = (channel: string, uid: string) => async (poNumber: string) 
     .andWhere(`o.uid NOT IN (SELECT v.po_uid FROM ${TABLES.PO_VERIFICATIONS} v WHERE v.action = :sentBack AND v.po_uid IS NOT NULL)`, { sentBack: PO_VERIFY_ACTION.SENT_BACK })
     .getCount()) > 0;
 
+/** The sale order as it is now: its corrections + the warehouse it ships from (picked in review / Processed, or the master's then). */
+const currentPlan = async (upload: PoUpload, facility: string | null): Promise<Plan> => ({ ...(await savedPlan(upload)), facilityCode: facility ?? undefined });
+
 /** The corrections that made the CURRENT sale order: the approval that saved it (review or re-punch), else none. */
-const currentPlan = async (upload: PoUpload): Promise<Plan> => {
+const savedPlan = async (upload: PoUpload): Promise<Plan> => {
   const s = await AppDataSource.getRepository(PoReviewSubmission).findOne({
     where: { uploadId: upload.id, type: REVIEW_SUBMISSION_TYPE.APPROVAL, status: REVIEW_SUBMISSION_STATUS.APPROVED, poUid: upload.poUid ?? '' },
     order: { id: 'DESC' },
@@ -197,6 +210,8 @@ const merged = (base: Plan, body: RepunchBody): Plan => {
   for (const a of body.accept) accept.set(keyOf(a.type, a.lineNo, a.field), a);
   return {
     locationId: body.locationId ?? base.locationId,
+    // another location without a picked warehouse = that location's own warehouse
+    facilityCode: body.facilityCode ?? (body.locationId ? undefined : base.facilityCode),
     lines: [...by.values()],
     removeLines: [...new Set([...base.removeLines, ...body.removeLines])],
     accept: [...accept.values()],
@@ -243,6 +258,7 @@ const build = async (upload: PoUpload, plan: Plan, po?: ProcessedPo): Promise<Bu
   const live = master && upload.poUid ? { ...master, poExists: otherLivePos(master.channel.displayName, upload.poUid) } : master;
   const v = await validatePo(fixedPo, live, now, {
     locationId: plan.locationId,
+    facilityCode: plan.facilityCode,
     pepCodeByLine: pick((l) => l.pepCode),
     priceFromByLine: pick((l) => l.priceFrom),
     mrpFromByLine: pick((l) => l.mrpFrom),
@@ -282,7 +298,7 @@ const build = async (upload: PoUpload, plan: Plan, po?: ProcessedPo): Promise<Bu
   });
   return {
     po: read, processedUrl, master, fixedPo, v, now,
-    result: { location: loc ? toLocation(loc) : null, lines, totals: v.totals, issues },
+    result: { location: loc ? toLocation(loc) : null, shipFrom: v.location?.facilityCode ?? null, lines, totals: v.totals, issues },
     open: issues.filter((i) => !i.accepted),
   };
 };
@@ -295,14 +311,14 @@ const ready = async (uploadId: string) => {
 
 /** A bulk order's sale order is re-punched with the same lines and address (its rows come from the order, not a PO file). */
 const isBulk = (u: Pick<PoUpload, 'source'>) => u.source === UPLOAD_SOURCE.BULK;
-const EMPTY_RESULT: RepunchResult = { location: null, lines: [], totals: { poValue: '', ourValue: '', difference: '' }, issues: [] };
+const EMPTY_RESULT: RepunchResult = { location: null, shipFrom: null, lines: [], totals: { poValue: '', ourValue: '', difference: '' }, issues: [] };
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** The CSV of a bulk sale order with the new code in place of the old one (whole cells only). */
 export const csvWithCode = (csv: string, from: string, to: string): string =>
   csv.replace(new RegExp(`(^|,|")${escapeRe(from)}(?=,|"|\\r?\\n|$)`, 'gm'), (_m, lead: string) => `${lead}${to}`);
 
 /** Old -> new per line and the location, for the approver (only what this request changes). */
-const diffOf = (before: Built, after: Built): Pick<ReviewFixes, 'location' | 'lines'> & { removed: RepunchLine[] } => {
+const diffOf = (before: Built, after: Built): Pick<ReviewFixes, 'location' | 'lines'> & { facility: { from: string | null; to: string } | null; removed: RepunchLine[] } => {
   const was = new Map(before.result.lines.map((l) => [l.lineNo, l]));
   const lines = after.result.lines
     .filter((l) => !l.removed)
@@ -321,11 +337,30 @@ const diffOf = (before: Built, after: Built): Pick<ReviewFixes, 'location' | 'li
     .filter((l) => l.changes.length);
   const from = before.result.location?.locationCode ?? null;
   const to = after.result.location?.locationCode ?? null;
+  const ship = after.result.shipFrom;
   return {
     location: from !== to ? { from, to } : null,
+    facility: ship && ship !== before.result.shipFrom ? { from: before.result.shipFrom, to: ship } : null,
     lines,
     removed: after.result.lines.filter((l) => l.removed && !was.get(l.lineNo)?.removed),
   };
+};
+
+/** A picked warehouse must be an active one (validatePo would quietly keep the location's). */
+const assertPicked = (body: RepunchBody, b: Built) => {
+  if (body.facilityCode && b.v.location && b.v.location.facilityCode !== body.facilityCode) throw appError(ERROR_CODES.FACILITY_NOT_ACTIVE, body.facilityCode);
+};
+
+/** Shipped from another warehouse than the location's master one = one po_facility_exceptions row (analytics), as in Processed. */
+const recordException = async (m: EntityManager, s: PoReviewSubmission, upload: PoUpload, plan: StoredPlan, v: ValidationResult, by: Actor) => {
+  const f = s.fixes?.facility;
+  if (!f || !v.location?.masterFacilityCode) return;
+  await m.getRepository(PoFacilityException).insert({
+    uploadId: upload.id, poUid: plan.fromPoUid, channel: upload.channel ?? '', poNumber: upload.poNumber ?? v.poNumber,
+    locationId: plan.locationId ? Number(plan.locationId) : null, locationCode: v.location.locationCode || null, masterFacility: v.location.masterFacilityCode,
+    fromFacility: f.from, toFacility: f.to, reason: 'other', note: `Re-punch: ${f.reasonLabel}${f.note ? `: ${f.note}` : ''}`.slice(0, FACILITY_PICK.NOTE_MAX),
+    updateMaster: false, masterUpdated: false, source: FACILITY_SOURCE.PROCESSED, createdBy: s.submittedBy ?? by.id, createdByEmail: null,
+  });
 };
 
 const incomplete = (open: RepunchIssue[]) =>
@@ -362,6 +397,8 @@ export interface RepunchView extends RepunchResult {
   stage: StageResult | null;
   locations: PoReviewLocation[];
   skuOptions: PoReviewSkuOption[];
+  /** Active warehouses to ship from (2026-12-28; empty for bulk = code only). */
+  facilityOptions: { code: string; name: string | null }[];
   /** Step 3 (PM point 2 + Uniware admin 5): the PO's other sale orders POST FG made (Octavos <PO>/1, /2; bulk receivers). */
   linked: LinkedSaleOrder[];
   /** Step 3: the warehouse the sale order is in now (a location of another warehouse = facility switch when still CREATED). */
@@ -412,7 +449,7 @@ type HistoryRow = { id: string | number; status: string; fixes: ReviewFixes | st
 export const getRepunch = async (uploadId: string): Promise<RepunchView> => {
   const r = await ready(uploadId);
   const bulk = isBulk(r.upload);
-  const b = bulk ? null : await build(r.upload, await currentPlan(r.upload));
+  const b = bulk ? null : await build(r.upload, await currentPlan(r.upload, r.facility));
   const rows = await AppDataSource.query<HistoryRow[]>(
     `SELECT s.id, s.status, s.fixes, s.submitted_at, s.decided_at, s.decision_remark, su.email sub, du.email dec_email
        FROM ${TABLES.PO_REVIEW_SUBMISSIONS} s
@@ -444,6 +481,7 @@ export const getRepunch = async (uploadId: string): Promise<RepunchView> => {
     stage: r.blocked && r.blocked !== r.limit ? null : await readStage(r.code, r.facility, r.state),
     locations: (b?.master?.locations ?? []).map(toLocation),
     skuOptions: b ? skuOptionsOf(b.master) : [],
+    facilityOptions: [...(b?.master?.facilities.byId.values() ?? [])].filter((f) => f.isActive).map((f) => ({ code: f.code, name: f.name })).sort((x, y) => x.code.localeCompare(y.code)),
     linked: await linkedSaleOrders(r.upload),
     facility: r.facility,
     history: rows.map((h) => {
@@ -461,10 +499,11 @@ export const getRepunch = async (uploadId: string): Promise<RepunchView> => {
 export const checkRepunch = async (uploadId: string, body: RepunchBody): Promise<RepunchResult & { nextCode: string; changes: ReturnType<typeof diffOf> }> => {
   const r = await ready(uploadId);
   if (r.blocked) throw r.blocked;
-  if (isBulk(r.upload)) return { ...EMPTY_RESULT, nextCode: r.toCode, changes: { location: null, lines: [], removed: [] } };
-  const base = await currentPlan(r.upload);
+  if (isBulk(r.upload)) return { ...EMPTY_RESULT, nextCode: r.toCode, changes: { location: null, facility: null, lines: [], removed: [] } };
+  const base = await currentPlan(r.upload, r.facility);
   const before = await build(r.upload, base);
   const after = await build(r.upload, merged(base, body), before.po);
+  assertPicked(body, after);
   return { ...after.result, nextCode: r.toCode, changes: diffOf(before, after) };
 };
 
@@ -476,13 +515,14 @@ export const requestRepunch = async (
   const r = await ready(uploadId);
   if (r.blocked) throw r.blocked;
   const bulk = isBulk(r.upload);
-  const base = bulk ? { lines: [], removeLines: [], accept: [] } as unknown as Plan : await currentPlan(r.upload);
+  const base = bulk ? { lines: [], removeLines: [], accept: [] } as unknown as Plan : await currentPlan(r.upload, r.facility);
   const plan = bulk ? base : merged(base, body);
-  let diff: ReturnType<typeof diffOf> = { location: null, lines: [], removed: [] };
+  let diff: ReturnType<typeof diffOf> = { location: null, facility: null, lines: [], removed: [] };
   let after: Built | null = null;
   if (!bulk) {
     const before = await build(r.upload, base);
     after = await build(r.upload, plan, before.po);
+    assertPicked(body, after);
     if (after.open.length || !after.v.location) throw incomplete(after.open);
     diff = diffOf(before, after);
   }
@@ -492,16 +532,18 @@ export const requestRepunch = async (
   const approval = { ...newApproval(stage.info, body.reason, reasonLabel(body.reason)), ...(opts.portal ? { portal: true } : {}) };
   // step 2: a bulk order's lines lowered / removed (asked from the portal; checked by the caller)
   const bulkChange = bulk && opts.bulkChange?.length ? opts.bulkChange : undefined;
-  // step 3: only the warehouse changes (other location, same lines) and Uniware still has it CREATED = switch it
+  // step 3: only the warehouse changes (picked, or another location's; same lines) and Uniware still has it CREATED = switch it
   const toFacility = after?.v.location?.facilityCode ?? null;
-  const switchFacility: SoSwitchPlan | undefined = !bulk && diff.location && !diff.lines.length && !diff.removed.length && r.facility && toFacility
+  const switchFacility: SoSwitchPlan | undefined = !bulk && (diff.location || diff.facility) && !diff.lines.length && !diff.removed.length && r.facility && toFacility
     && toFacility !== r.facility && stage.info.soStatus === SO_SWITCH.ORDER_STATUS ? { from: r.facility, to: toFacility } : undefined;
   const stored: StoredPlan = {
-    ...plan, repunch: true, reason: body.reason, note: body.note ?? null, ...(bulkChange ? { bulkChange } : {}), ...(switchFacility ? { switchFacility } : {}),
+    // the warehouse as checked now: the approver gets exactly this one, even when the master changes meanwhile
+    ...plan, ...(toFacility ? { facilityCode: toFacility } : {}), repunch: true, reason: body.reason, note: body.note ?? null, ...(bulkChange ? { bulkChange } : {}), ...(switchFacility ? { switchFacility } : {}),
     fromPoUid: String(r.upload.poUid), fromCode: r.code, toCode: r.toCode, attempt: r.attempt,
   };
   const fixes: ReviewFixes = {
     location: diff.location,
+    ...(diff.facility ? { facility: { ...diff.facility, reason: body.reason, reasonLabel: reasonLabel(body.reason), note: body.note ?? null, updateMaster: false } } : {}),
     lines: diff.lines,
     issues: (after?.result.issues ?? []).filter((i) => i.accepted).map((i) => ({
       issueId: '', type: i.type, lineNo: i.lineNo, field: i.field, message: i.message, how: 'accepted',
@@ -511,7 +553,7 @@ export const requestRepunch = async (
       reason: body.reason, reasonLabel: reasonLabel(body.reason), note: body.note ?? null,
       fromCode: r.code, toCode: r.toCode, attempt: r.attempt, fromPoUid: String(r.upload.poUid),
       removedLines: diff.removed.map((l) => ({ lineNo: l.lineNo, channelSku: l.channelSkuCode || null, description: l.description || null })),
-      codeOnly: !bulkChange && !diff.location && !diff.lines.length && !diff.removed.length,
+      codeOnly: !bulkChange && !diff.location && !diff.facility && !diff.lines.length && !diff.removed.length,
       ...(bulkChange ? { bulkChange } : {}),
       ...(switchFacility ? { switchFacility } : {}),
     },
@@ -582,6 +624,7 @@ export const approveRepunch = async (id: string, by: Actor, remark?: string): Pr
     if (isBulk(u)) return approveBulkRepunch(s, u, plan, by, remark, st.state, st.facility);
     b = await build(u, plan);
     if (b.open.length || !b.v.location) throw incomplete(b.open);
+    if (plan.facilityCode && b.v.location.facilityCode !== plan.facilityCode) throw appError(ERROR_CODES.FACILITY_NOT_ACTIVE, plan.facilityCode);
   } catch (err) {
     // no longer possible / passing: the request is closed with the reason, the PO stays as it is (a technical error
     // such as S3 down leaves it pending for a retry)
@@ -626,7 +669,15 @@ export const approveRepunch = async (id: string, by: Actor, remark?: string): Pr
       remark: REPUNCH.LOG_REMARK(plan.fromCode, code, reasonLabel(plan.reason)).slice(0, PO_REVIEW_REMARK_MAX),
     });
 
-    // same lines + location: a verified PO stays verified (verification counts for the code it was done on)
+    if (s.fixes?.facility) {
+      await m.getRepository(ShipmentLog).insert({
+        shipmentUid: poUid, userId: by.id, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.REVIEW, fieldName: FACILITY_PICK.LOG_FIELD,
+        oldValue: s.fixes.facility.from, newValue: s.fixes.facility.to, remark: FACILITY_PICK.LOG_REMARK(`re-punch, ${reasonLabel(plan.reason)}`, plan.note).slice(0, PO_REVIEW_REMARK_MAX),
+      });
+      await recordException(m, s, u, plan, v, by);
+    }
+
+    // same lines + location + warehouse: a verified PO stays verified (verification counts for the code it was done on)
     if (s.fixes?.repunch?.codeOnly) {
       const verified = await m.getRepository(PoVerification).findOne({ where: { uploadId: u.id, poUid, saleOrderCode: plan.fromCode, action: PO_VERIFY_ACTION.VERIFIED } });
       if (verified) {
@@ -685,6 +736,7 @@ const approveSwitched = async (
       shipmentUid: poUid, userId: by.id, action: SHIPMENT_LOG_ACTION.FIELD_CHANGED, source: SHIPMENT_LOG_SOURCE.REVIEW, fieldName: SO_SWITCH.LOG_FIELD,
       oldValue: sw.from, newValue: sw.to, remark: SO_SWITCH.LOG_REMARK(code, sw.from, sw.to).slice(0, PO_REVIEW_REMARK_MAX),
     });
+    await recordException(m, s, upload, plan, v, by);
     const fixes = locked.fixes?.repunch ? { ...locked.fixes, repunch: { ...locked.fixes.repunch, toCode: code, switchFacility: { ...sw, result: 'switched' as const, why: null, at: now.toISOString() } } } : locked.fixes;
     await m.getRepository(PoReviewSubmission).save({
       ...locked, fixes, status: REVIEW_SUBMISSION_STATUS.APPROVED, decidedBy: by.id, decidedAt: now, decisionRemark: remark ?? null, poUid, saleOrderCode: code,
