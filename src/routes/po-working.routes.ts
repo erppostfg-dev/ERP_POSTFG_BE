@@ -62,7 +62,7 @@ import { appError } from '../utils/AppError';
  *   POST  /picklists/preview              viewer: { poUids } -> per PO ready / needs a package / skipped + why (reads Uniware only)
  *   POST  /picklists                      'Open PO Working: picklists in Uniware' + switch OPW_PICKLIST_ENABLED: { poUids } -> { run }
  *   PUT   /picklists/settings             admin / developer: { destination?, maxPos? }
- *   POST  /group-actions                 editor: { action: planning | transfer | copt | partial, runId, uids, date?, remark?, preview? } (POSTFG-64)
+ *   POST  /group-actions                 editor: { action: planning | transfer | copt | partial | hold, runId, uids, date?, remark?, preview? } (POSTFG-64)
  * GET /options, /engine/status, /masters/:type and its history: also a viewer of Masters > PO Working Masters.
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
  * Step 10 (2026-12-07): rules = the special permission "Open PO Working: rules & masters" (po-working:rules; admin /
