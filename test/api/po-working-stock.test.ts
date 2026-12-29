@@ -128,6 +128,18 @@ describe('load', () => {
     expect((await get(viewer, '/stock?q=face').expect(200)).body.data.rows[0].skuCode).toBe('SKU2');
   });
 
+  it('a long PO number comes with a ` in front (Excel text mark, Blinkit): stored without it, open and closed orders', async () => {
+    files.text.saleOrders = [SO_HEAD,
+      'erp_5,`49990010166074,SKU1,BB1,Scrub,BLINKIT_B2B,2026-11-20 10:00:00,PROCESSING,10,0,0,10,0,0,0,MUM_WAREHOUSE2,false',
+      'erp_6,`43886010099964,SKU1,BB1,Scrub,BLINKIT_B2B,2026-11-01 10:00:00,COMPLETE,8,0,0,0,0,0,8,MUM_WAREHOUSE2,false',
+      'erp_7,PO`7,SKU1,BB1,Scrub,CUSTOM_B2B,2026-11-21 10:00:00,CREATED,5,5,0,0,0,0,0,MUM_WAREHOUSE2,false'].join('\n');
+    await refresh(admin).expect(200);
+    expect(await rows('SELECT po_number, allocated_qty FROM opw_so_lines ORDER BY sale_order_code')).toEqual([
+      { po_number: '49990010166074', allocated_qty: 10 }, { po_number: 'PO`7', allocated_qty: 0 }, // only a mark in front goes
+    ]);
+    expect(await count('opw_so_closed_pos', 'po_number = ?', ['43886010099964'])).toBe(1);
+  });
+
   it('fresh / aged follow the setting without a reload', async () => {
     await refresh(admin).expect(200);
     await api().put(`${V}/settings`).set('Cookie', admin.cookie).send({ changes: { b2bMinShelfMonths: 9 } }).expect(200);
