@@ -64,6 +64,18 @@ export const enginePos = async (runId: number, only?: { warehouse: string; sku: 
   })).filter((p) => p.warehouse && p.lines.length);
 };
 
+/** Product names: the stock load's own, else the PEP SKU master's. */
+export const skuNames = async (loadId: number, skus: string[]): Promise<Map<string, string>> => {
+  const names = new Map<string, string>();
+  if (!skus.length) return names;
+  const ph = skus.map(() => '?').join(',');
+  for (const r of await AppDataSource.query<Raw[]>(
+    `SELECT sku_code s, MAX(product_name) n FROM ${TABLES.OPW_STOCK_SKUS} WHERE load_id = ? AND sku_code IN (${ph}) GROUP BY sku_code`, [loadId, ...skus])) names.set(txt(r.s), txt(r.n));
+  for (const r of await AppDataSource.query<Raw[]>(
+    `SELECT pep_code s, MAX(product_name) n FROM ${TABLES.MASTER_SKUS} WHERE pep_code IN (${ph}) GROUP BY pep_code`, skus)) if (!names.get(txt(r.s))) names.set(txt(r.s), txt(r.n));
+  return names;
+};
+
 const sumQ = (xs: { qty: number }[], f: (x: { qty: number; what?: string }) => boolean = () => true) => xs.filter(f).reduce((s, x) => s + x.qty, 0);
 
 /** GET /po-working/sku-short?window=all|week|next&warehouse= */
@@ -117,10 +129,7 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
       `SELECT facility_code w, sku_code s, SUM(GREATEST(qty - blocked_qty, 0)) q FROM ${TABLES.OPW_STOCK_BATCHES}
         WHERE load_id = ? AND kind = ? AND (expiry_date IS NULL OR expiry_date >= ?) AND sku_code IN (${ph}) GROUP BY facility_code, sku_code`,
       [loadId, OPW_STOCK.KIND.USABLE, dataDay, ...skus])) shelf.set(k2(txt(r.w), txt(r.s)), num(r.q));
-    for (const r of await AppDataSource.query<Raw[]>(
-      `SELECT sku_code s, MAX(product_name) n FROM ${TABLES.OPW_STOCK_SKUS} WHERE load_id = ? AND sku_code IN (${ph}) GROUP BY sku_code`, [loadId, ...skus])) names.set(txt(r.s), txt(r.n));
-    for (const r of await AppDataSource.query<Raw[]>(
-      `SELECT pep_code s, MAX(product_name) n FROM ${TABLES.MASTER_SKUS} WHERE pep_code IN (${ph}) GROUP BY pep_code`, skus)) if (!names.get(txt(r.s))) names.set(txt(r.s), txt(r.n));
+    for (const [sku, name] of await skuNames(loadId, skus)) names.set(sku, name);
     for (const r of await AppDataSource.query<Raw[]>(
       `SELECT facility_code w, sku_code s, SUM(pending_qty) q, GROUP_CONCAT(DISTINCT po_code ORDER BY po_code SEPARATOR ', ') c FROM ${TABLES.OPW_PURCHASE_LINES}
         WHERE load_id = ? AND (delivery_date IS NULL OR delivery_date < ?) AND sku_code IN (${ph}) GROUP BY facility_code, sku_code`, [loadId, dataDay, ...skus])) {

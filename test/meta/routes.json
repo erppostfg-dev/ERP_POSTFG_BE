@@ -195,6 +195,7 @@
   "GET /po-working/open-pos",
   "GET /po-working/options",
   "GET /po-working/packages/pos/:uid",
+  "GET /po-working/partial-lines",
   "GET /po-working/picklists",
   "GET /po-working/planning/settings",
   "GET /po-working/settings",

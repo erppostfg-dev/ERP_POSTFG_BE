@@ -19,6 +19,7 @@ import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } fro
 import { groupAction } from '../modules/po-working/opw-group-actions';
 import { saveDateEdit } from '../modules/po-working/opw-date-edits';
 import { escalatePo } from '../modules/po-working/opw-escalations';
+import { listPartialLines } from '../modules/po-working/opw-partial-lines';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
 import { appError } from '../utils/AppError';
@@ -45,6 +46,7 @@ import { appError } from '../utils/AppError';
  *   GET   /engine/pos/:uid                viewer -> one PO's answer: tag, recommended, lines, timeline, options, missing rules (404 OPW_ENGINE_PO_NOT_FOUND)
  *   GET   /sku-short                      viewer: ?window=all|week|next&warehouse= -> { counts, warehouses, rows per mother warehouse x SKU } (step 5, from the newest engine run)
  *   GET   /sku-short/pos                  viewer: ?warehouse=&sku=&window= -> the POs needing that SKU there, in the engine's order
+ *   GET   /partial-lines                  viewer -> the short lines of the newest engine run + inward not used yet + spare stock (Partial POs board, SKU view)
  *   GET   /capacity                       viewer: ?warehouse=all|<mother> -> units to pack per channel group per day vs packing capacity (step 8, newest engine run, read only)
  *   GET   /capacity/pos                   viewer: ?warehouse=&col=<day>|later|no_clarity|allocated&group= -> the POs behind a cell
  *   GET   /packages/pos/:uid              viewer -> { uid, syncAt, state } what the PO Uniware sync stored (sale order, packages, courier, AWB, invoice); step 9, read only
@@ -128,6 +130,7 @@ router.get(OPW_ROUTES.ENGINE_PO, ...viewer, answer((req) => enginePo(req.params.
 router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
+router.get(OPW_ROUTES.PARTIAL_LINES, ...viewer, answer(() => listPartialLines()));
 router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(() => listTransfersWithState()));
 router.post(OPW_ROUTES.TRANSFER_DRAFTS, ...editor, answer((req) => requestTransferDrafts(req.body, actor(req)), 201));
 router.get(OPW_ROUTES.MFG_REQUESTS, ...viewer, answer((req) => listMfgRequests(req.query as Record<string, unknown>)));
