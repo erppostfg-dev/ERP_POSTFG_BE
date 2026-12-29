@@ -14,12 +14,12 @@ import { openRun, runUniwareSkuSync, SyncRunResult } from './sync.service';
 /*
  * When the Uniware SKU sync runs (2026-12-02, owner), next to Admin > Data sync (sync-runner.ts, same patterns):
  *   - nightly ~07:30 IST (after the 01:00-07:00 data sync; it waits while one runs), a server down then catches up until
- *     11:00 IST; only with UNIWARE_SKU_SYNC_ENABLED=true and only on DATA_SYNC_TARGET_DB (prod) or
+ *     11:00 IST, a failed run is tried again; only with UNIWARE_SKU_SYNC_ENABLED=true and only on DATA_SYNC_TARGET_DB (prod) or
  *     UNIWARE_SKU_SYNC_APPLY_DB (dev); in the mode of UNIWARE_SKU_SYNC_MODE (report by default);
  *   - "Sync now" (admins): report mode anywhere (dev included); apply where the nightly run may apply, or on the one
  *     extra database UNIWARE_SKU_SYNC_APPLY_DB names (Release B, 2026-12-07: dev). The nightly timer runs on both.
  * One run at a time: this server's own flag, and a run row still "running" (another server, younger than
- * STALE_RUNNING_MS) also counts. The IST day of the last nightly run is in app_state (NIGHTLY_KEY).
+ * STALE_RUNNING_MS) also counts. The IST day of the last nightly run done is in app_state (NIGHTLY_KEY).
  */
 
 let starting = false;
@@ -122,18 +122,37 @@ export const uniwareSkuSyncRun = async (id: string): Promise<UniwareSkuSyncRun> 
   return row;
 };
 
-/** The nightly run when due (on, prod or the apply DB, 07:30-11:00 IST, not run this IST day, no data sync running). */
+/** app_state NIGHTLY_KEY: lastDate = the last IST day it was done; tryDate / tries / nextAt = the tries of a day not done. */
+interface NightlyState { lastDate: string | null; tryDate: string | null; tries: number; nextAt: string | null }
+
+/**
+ * The nightly run when due (on, prod or the apply DB, 07:30-11:00 IST, not done this IST day, no data sync running). A
+ * failed run (2026-12-28: "login failed, 429" four mornings in a row, never tried again) is tried again after
+ * NIGHTLY_RETRY_MINUTES; safe to repeat: an apply run writes in one transaction.
+ */
 export const runUniwareSkuNightlyIfDue = async (now = new Date(), fetcher?: ItemMasterFetcher): Promise<SyncRunResult | null> => {
   if (!env.uniwareSkuSync.enabled || !nightlyHere() || running !== null || dataSyncRunning()) return null;
   const c = istClock(now);
   const from = UNIWARE_SKU_SYNC.NIGHTLY_IST.HOUR * 60 + UNIWARE_SKU_SYNC.NIGHTLY_IST.MINUTE;
-  const state = await readKey<{ lastDate: string | null }>(UNIWARE_SKU_SYNC.NIGHTLY_KEY);
-  if (state.lastDate === c.date || c.minutes < from || c.minutes >= UNIWARE_SKU_SYNC.NIGHTLY_IST.END_HOUR * 60) return null;
-  // the day is marked first: a crash half-way never makes it run again and again the same day
-  await saveKey(UNIWARE_SKU_SYNC.NIGHTLY_KEY, { lastDate: c.date });
-  log.info(LOG_SOURCE.APP, `[uniware-sku-sync] nightly run for ${c.date} (IST), mode ${env.uniwareSkuSync.mode}`);
-  const r = await startUniwareSkuSync({ by: UNIWARE_SKU_SYNC.BY_NIGHTLY, wait: true, fetcher });
-  return 'summary' in r ? r : null;
+  if (c.minutes < from || c.minutes >= UNIWARE_SKU_SYNC.NIGHTLY_IST.END_HOUR * 60) return null;
+  const state = await readKey<NightlyState>(UNIWARE_SKU_SYNC.NIGHTLY_KEY);
+  if (state.lastDate === c.date) return null;
+  const waits = UNIWARE_SKU_SYNC.NIGHTLY_RETRY_MINUTES;
+  const tries = (state.tryDate === c.date ? state.tries ?? 0 : 0) + 1;
+  if (tries > waits.length + 1 || (tries > 1 && state.nextAt && now.getTime() < new Date(state.nextAt).getTime())) return null;
+  // the try is counted first: a crash half-way never makes it run again and again the same day
+  const wait: number | undefined = waits[tries - 1];
+  await saveKey(UNIWARE_SKU_SYNC.NIGHTLY_KEY, {
+    lastDate: state.lastDate ?? null, tryDate: c.date, tries, nextAt: wait === undefined ? null : new Date(now.getTime() + wait * 60_000).toISOString(),
+  } satisfies NightlyState);
+  log.info(LOG_SOURCE.APP, `[uniware-sku-sync] nightly run for ${c.date} (IST), mode ${env.uniwareSkuSync.mode}, try ${tries} of ${waits.length + 1}`);
+  try {
+    const r = await startUniwareSkuSync({ by: UNIWARE_SKU_SYNC.BY_NIGHTLY, wait: true, fetcher });
+    await saveKey(UNIWARE_SKU_SYNC.NIGHTLY_KEY, { lastDate: c.date });
+    return 'summary' in r ? r : null;
+  } catch (e) {
+    throw Object.assign(new Error(`${e instanceof Error ? e.message : String(e)} (try ${tries} of ${waits.length + 1}, ${wait === undefined ? 'given up until tomorrow: use Sync now in Admin > Data sync' : `next in ${wait} min`})`), { cause: e });
+  }
 };
 
 /** Server start (not on a laptop): looks once a minute; nothing unless enabled and this is prod or the apply DB. */

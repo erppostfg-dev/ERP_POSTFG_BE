@@ -1,6 +1,6 @@
 import { OPW_CLASS, OPW_ENGINE, OPW_FINAL, OPW_OPEN, OPW_PACKAGES, OPW_PICKUP_MODE, type OpwClass, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
 import { modeReaching, planDates, type DateEdit, type DatePlan } from './opw-dates';
-import { factsOf, outcomeOf, type PoOutcome } from './opw-outcome';
+import { factsOf, blockerOf, outcomeOf, type PoOutcome } from './opw-outcome';
 import { addDays, daysBetween } from './opw-open-pos';
 
 /*
@@ -515,7 +515,8 @@ export const runEngine = (input: EngineIn): EngineOut => {
       lossValue: r2(plan ? plan.loss! : lossOf(po, 0, 0)),
       fillPct: Math.round(fillOf(po, plan?.units ?? 0) * 10) / 10, missing: w.missing, defaulted: w.defaulted, reasons, capacityShort, rescued: rescued.has(po.uid), decision,
       poClass: w.poClass, classReason: w.classReason, dates: w.dates, deadline: po.deadline,
-      outcome: outcomeOf(lines.map((l) => ({ ...l, mrp: l.mrp ?? null })), options, today), lines, timeline, options,
+      outcome: { ...outcomeOf(lines.map((l) => ({ ...l, mrp: l.mrp ?? null })), options, today),
+        blocker: blockerOf(lines, { late, laterUnits: appointment ? appointment.units - (risk ? 0 : cu + moved) : 0, capacityShort }) }, lines, timeline, options,
     });
   }
 

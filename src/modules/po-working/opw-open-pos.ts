@@ -155,6 +155,18 @@ const bulkAddresses = async (poNumbers: string[]): Promise<Map<string, BulkInfo>
   return out;
 };
 
+/** Warehouse chips: POs per warehouse, mother warehouses first. PURE. */
+export const warehousesOf = (rows: { warehouse: string | null; isMother: boolean }[]) => {
+  const counts = new Map<string, { code: string; isMother: boolean; count: number }>();
+  for (const r of rows) {
+    const k = r.warehouse ?? '';
+    const c = counts.get(k) ?? { code: k, isMother: r.isMother, count: 0 };
+    c.count++;
+    counts.set(k, c);
+  }
+  return [...counts.values()].sort((a, b) => Number(b.isMother) - Number(a.isMother) || b.count - a.count || a.code.localeCompare(b.code));
+};
+
 /** GET /po-working/open-pos: every open PO (the screen filters / sorts in the browser). */
 export const listOpenPos = async (onlyUids?: number[]) => {
   const today = istToday();
@@ -192,9 +204,13 @@ export const listOpenPos = async (onlyUids?: number[]) => {
   // 2026-12-09 (user): a PO Uniware already finished (fully dispatched / complete / cancelled, per the PO Uniware sync) is
   // no work left: left out of the list, the engine and every total, even while PO Overview's own columns still say open
   const states = await uniwareStates(pos.map((p) => Number(p.uid)));
-  const finished = (uid: number) => { const st = states.get(uid); return uniwareSent(st) || st?.soStatus === OPW_PACKAGES.SO_CANCELLED; };
-  const doneInUniware = pos.filter((p) => finished(Number(p.uid))).length;
-  if (doneInUniware) pos.splice(0, pos.length, ...pos.filter((p) => !finished(Number(p.uid))));
+  // 2026-12-28: a cancelled answer counts only for the PO's CURRENT code (re-punched = the old code was cancelled, the PO is still open)
+  const finished = (p: Raw) => {
+    const st = states.get(Number(p.uid)), code = str(p.orderNo1);
+    return uniwareSent(st) || (st?.soStatus === OPW_PACKAGES.SO_CANCELLED && (!code || st.soCode.trim() === code));
+  };
+  const doneInUniware = pos.filter(finished).length;
+  if (doneInUniware) pos.splice(0, pos.length, ...pos.filter((p) => !finished(p)));
 
   // line totals (updated qty / value win, as PO Overview shows them), in chunks of uids
   const lineTotals = new Map<number, { qty: number; original: number; value: number; originalValue: number; gmv: number; originalGmv: number; lines: number }>();
@@ -290,13 +306,6 @@ export const listOpenPos = async (onlyUids?: number[]) => {
   });
   rows.sort((a, b) => (a.criticalDispatch ?? '9999').localeCompare(b.criticalDispatch ?? '9999') || (a.poDate ?? '').localeCompare(b.poDate ?? '') || a.uid - b.uid);
 
-  const counts = new Map<string, { code: string; isMother: boolean; count: number }>();
-  for (const r of rows) {
-    const k = r.warehouse ?? '';
-    const c = counts.get(k) ?? { code: k, isMother: r.isMother, count: 0 };
-    c.count++;
-    counts.set(k, c);
-  }
-  const warehouses = [...counts.values()].sort((a, b) => Number(b.isMother) - Number(a.isMother) || b.count - a.count || a.code.localeCompare(b.code));
+  const warehouses = warehousesOf(rows);
   return { today, maxAgeDays: OPW_OPEN.MAX_AGE_DAYS, stock: so.loadId ? { loadId: so.loadId, dataDay: so.dataDay } : null, truncated, doneInUniware, warehouses, rows };
 };

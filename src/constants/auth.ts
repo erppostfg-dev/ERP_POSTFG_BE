@@ -47,6 +47,8 @@ export const PAGES: readonly PageEntry[] = [
   { slug: '/masters/warehouses', label: 'Warehouses', section: 'Masters' },
   // its own page since 2026-11-26 (user: "add transfer routes to Roles"); was Warehouses' access. Starts as Masters' level.
   { slug: '/masters/transfer-routes', label: 'Transfer Routes', section: 'Masters' },
+  // 2026-12-28 (PM POSTFG-64 item 5): Open PO Working's masters moved here; its settings stay on that page
+  { slug: '/masters/po-working', label: 'PO Working Masters', section: 'Masters' },
   { slug: '/operations', label: 'B2B/B2C Operations', section: 'B2B/B2C Operations' },
   // Renamed 2026-12-01 (user): 'PO Overview (PEP IMS)', 'Open PO Working'; slugs unchanged, so every grant stays valid.
   // Sidebar order (2026-10-26): PO Processing & Review first, then PO Overview.
@@ -197,6 +199,7 @@ export const PAGE = {
   AMAZON_INBOUND: '/operations/amazon-inbound',
   D2C_TRANSFERS: '/operations/d2c-transfers',
   PO_WORKING: '/operations/po-working',
+  PO_WORKING_MASTERS: '/masters/po-working',
   OPS_ANALYTICS: '/operations/analytics',
   PLANNING: '/planning',
   INVENTORY: '/planning/inventory',

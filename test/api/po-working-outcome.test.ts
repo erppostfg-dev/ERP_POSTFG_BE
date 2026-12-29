@@ -3,7 +3,7 @@ import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, insert, resetDb } from '../helpers/db';
 import { seedMasters, type Masters } from '../helpers/fixtures';
 import { istToday } from '../../src/modules/intransit/input-store';
-import { outcomeOf, type OutcomeLine } from '../../src/modules/po-working/opw-outcome';
+import { blockerOf, outcomeOf, type OutcomeLine } from '../../src/modules/po-working/opw-outcome';
 import { addDays } from '../../src/modules/po-working/opw-open-pos';
 
 /*
@@ -87,5 +87,21 @@ describe('factsOf (pure, PM 2026-12-22)', () => {
     const shelf = { A: 20, B: 1 } as Record<string, number>;
     const s = factsOf([{ sku: 'A', ordered: 10, remaining: 8, unitPrice: 50, mrp: 100 }, { sku: 'B', ordered: 4, remaining: 4, unitPrice: 25, mrp: 10 }, { sku: 'C', ordered: 2, remaining: 2, unitPrice: 5, mrp: 5 }], (k) => shelf[k] ?? 0);
     expect(s.availableQty).toBe(9);
+  });
+});
+
+describe('what blocks a PO (POSTFG-64)', () => {
+  const l = (remaining: number, now: number, coming = 0, moved = 0) => ({
+    remaining, now, coming: coming ? [{ day: '2026-12-30', qty: coming, what: 'purchase', ref: null }] : [], transfers: moved ? [{ from: 'GGN_WAREHOUSE', qty: moved }] : [],
+  });
+  const of = (lines: ReturnType<typeof l>[], x: Partial<{ late: boolean; laterUnits: number; capacityShort: boolean }> = {}) => blockerOf(lines, { late: false, laterUnits: 0, capacityShort: false, ...x });
+  it('the cause of most of the short units; late = appointment; full = none, or capacity', () => {
+    expect(of([l(10, 10)])).toBeNull();
+    expect(of([l(10, 10)], { capacityShort: true })).toBe('capacity');
+    expect(of([l(10, 2)])).toBe('no_inward');
+    expect(of([l(10, 2)], { laterUnits: 6 })).toBe('inward_late');
+    expect(of([l(10, 2, 5), l(10, 8)])).toBe('inward_in_time');
+    expect(of([l(10, 0, 2, 7)])).toBe('other_warehouse');
+    expect(of([l(10, 5, 5)], { late: true })).toBe('appointment');
   });
 });

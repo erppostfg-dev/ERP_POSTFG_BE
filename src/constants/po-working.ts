@@ -187,6 +187,7 @@ export const OPW_ROUTES = {
   STOCK: '/stock',
   STOCK_REFRESH: '/stock/refresh',
   OPEN_POS: '/open-pos',
+  COMPLETE_POS: '/complete-pos',
   ENGINE_STATUS: '/engine/status',
   ENGINE_RUN: '/engine/run',
   ENGINE_PO: '/engine/pos/:uid',
@@ -194,6 +195,7 @@ export const OPW_ROUTES = {
   SKU_SHORT_POS: '/sku-short/pos',
   /** Rollout item 8 (read only for now): every transfer the engine suggests, per lane x SKU. */
   TRANSFERS: '/transfers',
+  TRANSFER_DRAFTS: '/transfers/drafts',
   /** Rollout item 7: send the short qty of ticked POs to a manufacturer (own table; PreFG pick-up not built). */
   MFG_REQUESTS: '/mfg-requests',
   MFG_REQUEST_CANCEL: '/mfg-requests/:id/cancel',
@@ -209,6 +211,8 @@ export const OPW_ROUTES = {
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
   FINAL_PO: '/final-actions/pos/:uid',
+  /** POSTFG-64: one action for a whole group of partial POs. */
+  GROUP_ACTIONS: '/group-actions',
   FINAL_ACCURACY: '/final-actions/accuracy',
   CAPACITY: '/capacity',
   CAPACITY_POS: '/capacity/pos',
@@ -575,7 +579,15 @@ export const OPW_PICKLIST = {
 } as const;
 
 export const OPW_TRANSFERS = {
-  STATUS: { SUGGESTED: 'suggested' },
+  /** suggested = nothing yet; waiting = asked for, on Approvals; in_transfer = a D2C transfer of this route + SKU is not dispatched yet. */
+  STATUS: { SUGGESTED: 'suggested', WAITING: 'waiting', IN_TRANSFER: 'in_transfer' },
+  /** opw_transfer_requests.status (2026-12-28, POSTFG-64). */
+  REQUEST: { PENDING: 'pending', CREATING: 'creating', CREATED: 'created', REJECTED: 'rejected', FAILED: 'failed' },
+  APPROVER_ROLES: ['operations-manager', 'admin', 'developer'] as readonly string[],
+  WHY: { ROLE: 'transfers between cities are approved by Operations Manager or Admin', ASKED: 'you asked for this transfer' },
+  MAX_ITEMS: 500, LIST_MAX: 200, REMARK_MAX: 500,
+  /** Open D2C transfers looked at (PO date), and when a claim left by a crash may be taken again. */
+  OPEN_DAYS: 60, STUCK_MS: 5 * 60_000,
   /** POs listed per row (the row still counts all). */
   MAX_POS_PER_ROW: 200,
 } as const;
@@ -709,11 +721,48 @@ export const OPW_PO_STATUS = {
   },
   /** Lowest first. */
   LADDER: ['so_created', 'picklist_created', 'picking', 'picked', 'packed', 'rts', 'dispatched'] as readonly string[],
+  /** As PO Overview shows it (same words as the Open PO Working screen); not read / not in Uniware = empty there. */
+  LABEL: {
+    so_created: 'SO Created', picklist_created: 'Picklist created', picking: 'Picking', picked: 'Picked', packed: 'Packed', rts: 'RTS', dispatched: 'Dispatched', cancelled: 'Cancelled',
+  } as Record<string, string>,
   /** Uniware package status -> ours (anything unknown = so_created). */
   PACKAGE: {
     CREATED: 'so_created', PICKING: 'picking', PICKED: 'picked', PACKED: 'packed', READY_TO_SHIP: 'rts', MANIFESTED: 'rts',
     DISPATCHED: 'dispatched', SHIPPED: 'dispatched', DELIVERED: 'dispatched', RETURN_EXPECTED: 'dispatched', RETURNED: 'dispatched',
   } as Record<string, string>,
+} as const;
+/** What keeps a PO from going out in full (PM 2026-12-28, POSTFG-64 'Partial POs'): the cause of most of its short units. */
+export const OPW_BLOCKER = {
+  NO_INWARD: 'no_inward', INWARD_LATE: 'inward_late', INWARD_IN_TIME: 'inward_in_time', OTHER_WAREHOUSE: 'other_warehouse', APPOINTMENT: 'appointment', CAPACITY: 'capacity',
+} as const;
+export type OpwBlocker = (typeof OPW_BLOCKER)[keyof typeof OPW_BLOCKER];
+
+/** One action for a group of partial POs (PM 2026-12-28, POSTFG-64 item 7; modules/po-working/opw-group-actions.ts). */
+export const OPW_GROUP = {
+  ACTION: { PLANNING: 'planning', TRANSFER: 'transfer', COPT: 'copt', PARTIAL: 'partial' },
+  /** Override reason of the final actions a group action writes (accuracy shows it). */
+  REASON: 'Group action',
+  LINK: '/operations/po-working?tab=pos',
+  SKIP: {
+    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so',
+  },
+  TEXT: {
+    COPT: (pos: string[], date: string) => {
+      const shown = pos.slice(0, 15);
+      return `Please ask the channel for a new appointment (${date}) for ${pos.length} PO${pos.length === 1 ? '' : 's'}: ${shown.join(', ')}${pos.length > shown.length ? ` and ${pos.length - shown.length} more (Open PO Working, Final action)` : ''}`;
+    },
+  },
+} as const;
+
+/**
+ * 'Complete Orders' tab (PM 2026-12-28, POSTFG-64): a PO leaves the open list when every shipment is RTS or further with nothing
+ * left to send, or when it is dispatched / cancelled (Uniware or the team's own columns). days = PO date window; the ones
+ * still at RTS are always listed.
+ */
+export const OPW_COMPLETE = {
+  DAYS: [7, 15, 30] as readonly number[], DEFAULT_DAYS: 15,
+  STATUSES: ['rts', 'dispatched', 'cancelled'] as readonly string[],
+  CLOSED_BY: { UNIWARE: 'uniware', TEAM: 'team' },
 } as const;
 export type OpwPoStatus = (typeof OPW_PO_STATUS.STATUS)[keyof typeof OPW_PO_STATUS.STATUS];
 

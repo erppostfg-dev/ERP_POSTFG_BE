@@ -1,6 +1,6 @@
 import { AppDataSource } from '../../config/data-source';
 import {
-  ERROR_CODES, OPW_ENGINE, OPW_PACKAGES, OPW_PICKLIST, OPW_PO_STATUS, PO_UNIWARE_SYNC, TABLES, UNIWARE_PACKAGE_STEP, UNIWARE_WAREHOUSE_LADDER, type OpwPackStage, type OpwPoStatus,
+  ERROR_CODES, OPW_COMPLETE, OPW_ENGINE, OPW_PACKAGES, OPW_PICKLIST, OPW_PO_STATUS, PO_UNIWARE_SYNC, TABLES, UNIWARE_PACKAGE_STEP, UNIWARE_WAREHOUSE_LADDER, type OpwPackStage, type OpwPoStatus,
 } from '../../constants';
 import { appError } from '../../utils/AppError';
 import { opwTableExists } from './opw-final-read';
@@ -127,6 +127,17 @@ export const poStatusOf = (s: OpwUniwareState | undefined, daily: OpwDaily | nul
   }
   if (own || daily) return only(P.SO_CREATED);
   return only(saleOrderCode ? P.NOT_READ : P.NOT_IN_UNIWARE);
+};
+
+/**
+ * Nothing left to do on the PO (PM 2026-12-28): cancelled, or every shipment at RTS or further AND no units left over (Uniware's
+ * own count, else the daily file's unallocated qty); the left-over given up by the final action 'cancel short qty' counts as none.
+ */
+export const isComplete = (info: OpwPoStatusInfo, s: OpwUniwareState | undefined, daily: OpwDaily | null, finalAction: string | null): boolean => {
+  if (!OPW_COMPLETE.STATUSES.includes(info.status)) return false;
+  if (info.status === OPW_PO_STATUS.STATUS.CANCELLED || uniwareSent(s)) return true;
+  if (s?.packagesCut) return false; // more packages than the stored text holds: the lowest is not known
+  return finalAction === OPW_ENGINE.OPTION.CANCEL_SHORT || (info.leftUnits === 0 && !(daily && daily.unallocated > 0));
 };
 
 /** Package codes on the picklists POST_FG made in Uniware (one read for the whole list). */

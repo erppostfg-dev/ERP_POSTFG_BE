@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
-import { closeDb, insert, resetDb } from '../helpers/db';
+import { closeDb, insert, resetDb, rows as dbRows } from '../helpers/db';
 import { covers } from '../helpers/routes';
 import { istToday } from '../../src/modules/intransit/input-store';
 import { addDays } from '../../src/modules/po-working/opw-open-pos';
@@ -11,7 +11,7 @@ import { addDays } from '../../src/modules/po-working/opw-open-pos';
  * lane x SKU, POs covered, value saved at PO price and GMV, arrives by (pair days, else the setting), and what the source
  * keeps after its own POs and every transfer out. Done / not-mother POs are left out. Dates relative to today.
  */
-covers(['GET /po-working/transfers']);
+covers(['GET /po-working/transfers', 'POST /po-working/transfers/drafts', 'GET /approvals/transfer-requests', 'POST /approvals/transfer-requests/:id/approve', 'POST /approvals/transfer-requests/:id/reject']);
 
 const V = '/api/v1/po-working';
 const today = istToday();
@@ -68,5 +68,97 @@ describe('Transfers tab', () => {
     });
     expect(a.pos.map((p: { uid: number; qty: number }) => [p.uid, p.qty])).toEqual([[2, 10], [1, 20]]); // earliest dispatch first
     expect(b).toMatchObject({ from: 'GGN_WAREHOUSE', to: 'KOL_WAREHOUSE', sku: 'SKU-B', qty: 8, transferDays: 2, arrivesBy: at(2), onTime: false, leftAtSource: -3 });
+  });
+});
+
+/*
+ * POSTFG-64 item 3 (2026-12-28): ticked transfers become D2C internal transfer drafts. MUM2 + HYP_MUM share a city (draft at
+ * once), GGN is another city (Approvals first). The draft is made by the D2C module itself, so its rows are checked too.
+ */
+describe('Transfers -> D2C drafts', () => {
+  const A = '/api/v1/approvals/transfer-requests';
+  const row = (sku: string, from = 'MUM_WAREHOUSE2') => ({ from, to: 'GGN_WAREHOUSE', sku });
+  let editor: TestLogin, manager: TestLogin, runId: number;
+  const post = (items: unknown[], run = runId, who = editor) => api().post(`${V}/transfers/drafts`).set('Cookie', who.cookie).send({ runId: run, items });
+  const drafts = () => dbRows<{ facility: string; channel: string; transferStage: string; transferCode: string; specialRemarksCOPT: string }>('SELECT * FROM master_purchase_orders WHERE transferCode IS NOT NULL');
+
+  beforeEach(async () => {
+    editor = await loginAs('operations-manager', { email: 'planner@mcaffeine.com' });
+    manager = await loginAs('operations-manager', { email: 'manager@mcaffeine.com' });
+    const now = new Date();
+    const wh = (code: string, city: string) => insert('master_facilities', { code, name: code, is_active: 1, source: 'manual', uniware_export: 0, intransit_type: 'MWH', pickup_location: city, allow_internal_transfer: 1 });
+    const mum = await wh('MUM_WAREHOUSE2', 'Mumbai'), ggn = await wh('GGN_WAREHOUSE', 'Gurgaon'), hyp = await wh('HYP_B2B_GGN', 'gurgaon');
+    const channel = await insert('master_channels', { id: 9002, slug: 'ggn-warehouse', display_name: 'GGN_WAREHOUSE', db_aliases: ['GGN_WAREHOUSE'], has_processor: 0, is_active: 0 });
+    const loc = await insert('details_channels', { channel_id: channel, channel_name: 'GGN_WAREHOUSE', channel_location_code: 'Gurgaon', transfer_facility_id: ggn, transfer_po_prefix: 'GGN_PFX', channel_category: 'D2C', is_active: 1, created_at: now, updated_at: now });
+    for (const from of [mum, hyp]) await insert('d2c_transfer_routes', { dispatch_facility_id: from, location_id: loc, uniware_channel_code: 'MWH_TRANSFER', customer_code: 'C', customer_name: 'T', vendor_code: 'V', is_active: 1 });
+    for (const code of ['SKU-A', 'SKU-B']) await insert('master_skus', { pep_code: code, product_name: code, brand_name: 'mCaffeine', product_type: 'Main Unit', mrp: 100, is_active: 1, created_at: now, updated_at: now });
+    const load = await insert('opw_stock_loads', { data_day: today, status: 'loaded', trigger_source: 'script', files: '{}' });
+    runId = await insert('opw_engine_runs', { load_id: load, data_day: today, run_day: today, status: 'done', trigger_source: 'script' });
+    await enginePo(runId, 1, 'GGN_WAREHOUSE', 'transfer', at(9), [
+      line('SKU-A', { transfers: [{ from: 'MUM_WAREHOUSE2', qty: 20 }, { from: 'HYP_B2B_GGN', qty: 6 }] }),
+      line('SKU-B', { transfers: [{ from: 'HYP_B2B_GGN', qty: 4 }] }), line('SKU-X', { transfers: [{ from: 'HYP_B2B_GGN', qty: 5 }] }),
+    ]);
+  });
+
+  it('access, a bad list and an old run are refused; nothing is made', async () => {
+    await api().post(`${V}/transfers/drafts`).send({}).expect(401);
+    await post([row('SKU-A')], runId, viewer).expect(403);
+    await post([]).expect(400);
+    expect((await post([row('SKU-A')], runId + 1).expect(409)).body.error.code).toBe('OPW_TRANSFER_RUN_CHANGED');
+    await post([row('NOT-SUGGESTED')]).expect(409);
+    expect(await drafts()).toHaveLength(0);
+  });
+
+  it('same city: one draft per route with the suggested qty, and never a second one', async () => {
+    const [r] = (await post([row('SKU-A', 'HYP_B2B_GGN'), row('SKU-B', 'HYP_B2B_GGN')]).expect(201)).body.data.results;
+    expect(r).toMatchObject({ status: 'created', units: 10, error: null });
+    const made = await drafts();
+    expect(made).toHaveLength(1);
+    expect(made[0]).toMatchObject({ facility: 'HYP_B2B_GGN', channel: 'GGN_WAREHOUSE', transferStage: 'draft', transferCode: r.transferCode, specialRemarksCOPT: `Open PO Working #${r.id}` });
+    const list = (await api().get(`${V}/transfers`).set('Cookie', viewer.cookie).expect(200)).body.data.rows as { from: string; sku: string; status: string; coveredBy: string | null; sameCity: boolean }[];
+    expect(list.find((x) => x.from === 'HYP_B2B_GGN' && x.sku === 'SKU-A')).toMatchObject({ status: 'in_transfer', coveredBy: r.transferCode, sameCity: true });
+    expect(list.find((x) => x.from === 'MUM_WAREHOUSE2')).toMatchObject({ status: 'suggested', sameCity: false });
+    const again = (await post([row('SKU-A', 'HYP_B2B_GGN')]).expect(201)).body.data;
+    expect(again).toMatchObject({ results: [], skipped: [{ sku: 'SKU-A', coveredBy: r.transferCode }] });
+    expect(await drafts()).toHaveLength(1);
+  });
+
+  it('two clicks at once make one draft', async () => {
+    const both = await Promise.all([post([row('SKU-A', 'HYP_B2B_GGN')]), post([row('SKU-A', 'HYP_B2B_GGN')])]);
+    expect(both.map((b) => b.status).filter((s) => s !== 201 && s !== 409)).toEqual([]);
+    expect(await drafts()).toHaveLength(1);
+  });
+
+  it('refused by the D2C checks: the reason is told, and it can be asked again', async () => {
+    const [r] = (await post([row('SKU-X', 'HYP_B2B_GGN')]).expect(201)).body.data.results;
+    expect(r.status).toBe('failed');
+    expect(r.error).toContain('SKU-X is not in the SKU master');
+    const list = (await api().get(`${V}/transfers`).set('Cookie', viewer.cookie).expect(200)).body.data.rows as { sku: string; status: string }[];
+    expect(list.find((x) => x.sku === 'SKU-X')?.status).toBe('suggested');
+  });
+
+  it('another city: waits on Approvals; not the asker, not a viewer; approve makes the draft once', async () => {
+    const [r] = (await post([row('SKU-A')]).expect(201)).body.data.results;
+    expect(r).toMatchObject({ status: 'pending', transferCode: null });
+    expect(await drafts()).toHaveLength(0);
+    expect((await post([row('SKU-A')]).expect(201)).body.data.results).toEqual([]);
+    const seen = (await api().get(A).set('Cookie', manager.cookie).expect(200)).body.data;
+    expect(seen).toMatchObject({ open: 1, items: [{ id: r.id, from: 'MUM_WAREHOUSE2', units: 20, canDecide: true }] });
+    await api().post(`${A}/${r.id}/approve`).set('Cookie', editor.cookie).send({}).expect(403);
+    await api().post(`${A}/${r.id}/approve`).set('Cookie', viewer.cookie).send({}).expect(403);
+    const ok = (await api().post(`${A}/${r.id}/approve`).set('Cookie', manager.cookie).send({}).expect(200)).body.data;
+    expect(ok.status).toBe('created');
+    expect((await drafts()).map((d) => d.transferCode)).toEqual([ok.transferCode]);
+    await api().post(`${A}/${r.id}/approve`).set('Cookie', manager.cookie).send({}).expect(409);
+    expect(await drafts()).toHaveLength(1);
+  });
+
+  it('reject needs a reason, makes nothing, and the transfer can be asked again', async () => {
+    const [r] = (await post([row('SKU-A')]).expect(201)).body.data.results;
+    await api().post(`${A}/${r.id}/reject`).set('Cookie', manager.cookie).send({}).expect(400);
+    expect((await api().post(`${A}/${r.id}/reject`).set('Cookie', manager.cookie).send({ remark: 'Too late' }).expect(200)).body.data).toMatchObject({ status: 'rejected', remark: 'Too late' });
+    expect(await drafts()).toHaveLength(0);
+    expect((await post([row('SKU-A')]).expect(201)).body.data.results[0].status).toBe('pending');
+    await api().post(`${A}/999/approve`).set('Cookie', manager.cookie).send({}).expect(404);
   });
 });
