@@ -266,6 +266,7 @@ export const ERRORS = {
   OPW_TRANSFER_NOT_ALLOWED: define(403, (id: string, why: string) => `You can't decide transfer request ${id}: ${why}`),
   OPW_TRANSFER_REFUSED: define(422, (why: string) => `The D2C draft could not be made: ${why}`),
   OPW_PICKLIST_OFF: define(409, () => 'Creating picklists in Uniware is switched off on this server (OPW_PICKLIST_ENABLED)'),
+  OPW_ALLOCATE_OFF: define(409, () => 'Allocating stock in Uniware is switched off on this server (OPW_ALLOCATE_ENABLED)'),
   OPW_PICKLIST_NOT_ALLOWED: define(403, () => 'Only people with "Open PO Working: picklists in Uniware" (admin, developer, or a role it is switched on for) can create picklists'),
   OPW_PICKLIST_NOTHING: define(409, () => 'None of the ticked POs has a shipping package that can go into a picklist (see the preview)'),
   OPW_PICKLIST_NO_UNIWARE: define(503, () => 'Uniware is not set up on this server (UNIWARE_TENANT / UNIWARE_USERNAME / UNIWARE_PASSWORD): tell the developer'),
