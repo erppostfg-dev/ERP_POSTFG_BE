@@ -24,7 +24,10 @@ import type { OpwActor } from './opw-masters.service';
  *      Destination (2026-12-24): the press's own choice, else the warehouse's default, else the general default.
  *      One create per warehouse at a time. Every press = one opw_picklists row (who, POs, packages, Uniware's code or
  *      error). POST_FG never cancels or edits a picklist / package: undo stays with the warehouse in Uniware.
- * Our own table + app_state + these two Uniware writes only; never the PO tables.
+ *   3. ALLOCATE FIRST (2026-12-29, PM's 'Allocate inventory'; own switch OPW_ALLOCATE_ENABLED, asked per press): a PO with no
+ *      stock allocated and no package gets saleOrder/b2b/allocate/inventory for all its open items, then is READ AGAIN: what
+ *      Uniware holds decides, never its answer alone (also after a timeout). Only part allocated = left out + said so.
+ * Our own table + app_state + these three Uniware writes only; never the PO tables.
  */
 
 type Raw = Record<string, unknown>;
@@ -40,6 +43,8 @@ export interface PreviewRow {
   /** Allocated sale order items not in a package yet (a package is made for them first). */
   items: string[];
   units: number;
+  /** Not allocated at all: the items an 'allocate first' press asks Uniware for. */
+  toAllocate?: { items: string[]; units: number };
 }
 
 const txt = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'bigint' ? String(v) : '');
@@ -167,7 +172,7 @@ const cleanUids = (body: unknown, max: number): number[] => {
 };
 
 /** One PO's sale order -> what a picklist can do with it. */
-export const classifySaleOrder = (so: SoDetail | null): Pick<PreviewRow, 'state' | 'reason' | 'packages' | 'items' | 'units'> => {
+export const classifySaleOrder = (so: SoDetail | null): Pick<PreviewRow, 'state' | 'reason' | 'packages' | 'items' | 'units' | 'toAllocate'> => {
   if (!so) return { state: OPW_PICKLIST.STATE.NOT_IN_UNIWARE, reason: OPW_PICKLIST.REASON.not_in_uniware, packages: [], items: [], units: 0 };
   const picked = so.packages.filter((p) => OPW_PICKLIST.PACKAGE_PICKED.includes(p.status));
   if (picked.length) return { state: OPW_PICKLIST.STATE.PICKED, reason: OPW_PICKLIST.REASON.picked(picked.map((p) => p.code).join(', ')), packages: [], items: [], units: 0 };
@@ -189,7 +194,11 @@ export const classifySaleOrder = (so: SoDetail | null): Pick<PreviewRow, 'state'
   const units = [...loose, ...inPackages].reduce((a, i) => a + qtyOf(i), 0);
   if (loose.length) return { state: OPW_PICKLIST.STATE.NEEDS_PACKAGE, reason: null, packages, items: loose.map((i) => i.code), units };
   if (packages.length) return { state: OPW_PICKLIST.STATE.READY, reason: null, packages, items: [], units };
-  return { state: OPW_PICKLIST.STATE.NOT_ALLOCATED, reason: OPW_PICKLIST.REASON.not_allocated, packages: [], items: [], units: 0 };
+  const open = live.length ? [] : so.items.filter((i) => OPW_PICKLIST.ITEM_UNALLOCATED.includes(i.statusCode) && !i.packageCode && i.total > i.cancelled);
+  return {
+    state: OPW_PICKLIST.STATE.NOT_ALLOCATED, reason: OPW_PICKLIST.REASON.not_allocated, packages: [], items: [], units: 0,
+    ...(open.length ? { toAllocate: { items: open.map((i) => i.code), units: open.reduce((a, i) => a + qtyOf(i), 0) } } : {}),
+  };
 };
 
 const readRows = async (uids: number[], api: UniwarePoster): Promise<{ warehouse: string | null; rows: PreviewRow[] }> => {
@@ -227,13 +236,72 @@ export const previewPicklist = async (body: unknown, client?: UniwarePoster) => 
   return {
     enabled: env.opwPicklist.enabled, warehouse, destination: def.destination, destinationSource: def.source, destinations: DESTINATIONS,
     rows, canGo: go.length, units: go.reduce((a, r) => a + r.units, 0),
+    allocateEnabled: env.opwPicklist.allocateEnabled, canAllocate: rows.filter((r) => r.toAllocate).length, allocateUnits: rows.reduce((a, r) => a + (r.toAllocate?.units ?? 0), 0),
   };
 };
 
 // ---- create ----------------------------------------------------------------------------------------------------------
 
 /**
- * POST /po-working/picklists (switch + permission): { poUids, destination? } -> fresh read, packages for loose items,
+ * DEV ONLY (Uniware test mode, 2026-12-29; NEVER to prod): which call allocates stock? shippingPackage/create first, the B2B
+ * allocate call only when nothing is allocated after it. Every answer + what the sale order holds after it = `tried`.
+ */
+const allocateTrial = async (api: UniwarePoster, r: PreviewRow, warehouse: string) => {
+  const want = r.toAllocate!;
+  const tried: string[] = [];
+  const calls: [string, string, unknown, string | undefined][] = [
+    ['shippingPackage/create', OPW_PICKLIST.PATH.CREATE_PACKAGE, { saleOrderCode: r.saleOrderCode, saleOrderItemCodes: want.items }, warehouse],
+    ['b2b/allocate/inventory', OPW_PICKLIST.PATH.ALLOCATE_B2B, {
+      saleOrderCodes: [r.saleOrderCode], warehouseCode: warehouse,
+      inventoryAllocations: [{ soiCodes: want.items, packageCode: `${r.saleOrderCode}${OPW_PICKLIST.NEW_PACKAGE_SUFFIX}` }],
+    }, undefined],
+  ];
+  for (const [name, path, payload, facility] of calls) {
+    let answer: string;
+    try {
+      answer = `OK ${JSON.stringify(await api.post(path, payload, facility)).slice(0, 500)}`;
+    } catch (err) {
+      answer = `NOT OK ${uniwareProblem(err, 'allocate').slice(0, 500)}`;
+    }
+    const so = await readSaleOrder(api, r.saleOrderCode!, warehouse).catch(() => null);
+    const holds = so ? `items ${so.items.map((i) => `${i.code}=${i.statusCode}`).join(',')}; packages ${so.packages.map((p) => `${p.code}=${p.status}`).join(',') || 'none'}` : 'could not be read';
+    tried.push(`${name}: ${answer} -> ${holds}`);
+    if (!so) return { tried, error: OPW_PICKLIST.PROBLEM.allocateUnread };
+    const allocated = want.items.every((c) => so.items.some((i) => i.code === c && i.statusCode === OPW_PICKLIST.ITEM_ALLOCATED));
+    if (allocated) return { ...classifySaleOrder(so), toAllocate: undefined, made: so.packages.map((p) => p.code).join(', ') || undefined, tried };
+  }
+  return { tried, error: `Test: neither call allocated the stock. ${tried.join(' || ')}`.slice(0, 2000) };
+};
+
+/** Allocate one PO's stock in Uniware, then read the sale order again: that reading, not the answer, says what happened. */
+const allocateFirst = async (api: UniwarePoster, r: PreviewRow, warehouse: string): Promise<Partial<PreviewRow> & { made?: string; error?: string }> => {
+  const want = r.toAllocate!;
+  if (env.uniwareTest.on) return allocateTrial(api, r, warehouse);
+  let failure = '';
+  try {
+    await api.post(OPW_PICKLIST.PATH.ALLOCATE_B2B, {
+      saleOrderCodes: [r.saleOrderCode], warehouseCode: warehouse,
+      inventoryAllocations: [{ soiCodes: want.items, packageCode: `${r.saleOrderCode}${OPW_PICKLIST.NEW_PACKAGE_SUFFIX}` }],
+    });
+  } catch (err) {
+    failure = uniwareProblem(err, 'allocate');
+  }
+  let now: ReturnType<typeof classifySaleOrder>;
+  try {
+    now = classifySaleOrder(await readSaleOrder(api, r.saleOrderCode!, warehouse));
+  } catch {
+    return { error: [failure, OPW_PICKLIST.PROBLEM.allocateUnread].filter(Boolean).join(' ') };
+  }
+  const got = now.state === OPW_PICKLIST.STATE.READY || now.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE ? now.units : 0;
+  const made = now.packages.join(', ') || undefined;
+  if (got >= want.units) return { ...now, toAllocate: undefined, made };
+  if (got > 0) return { made, error: OPW_PICKLIST.PROBLEM.allocatePart(got, want.units) };
+  return { error: failure || OPW_PICKLIST.PROBLEM.allocateNothing };
+};
+
+/**
+ * POST /po-working/picklists (switch + permission): { poUids, destination?, allocate? } -> fresh read, (allocate: true =
+ * stock allocated first for the POs that have none; own switch), packages for loose items,
  * ONE picklist. No destination = the warehouse's default (else the general one).
  */
 export const createPicklist = async (body: unknown, by: OpwActor, client?: UniwarePoster) => {
@@ -242,9 +310,11 @@ export const createPicklist = async (body: unknown, by: OpwActor, client?: Uniwa
   const uids = cleanUids(body, settings.maxPos);
   const asked = txt((body as Raw | null)?.destination).trim();
   if (asked && !DESTINATIONS.includes(asked)) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails([destinationProblem('destination')]);
+  const allocate = (body as Raw | null)?.allocate === true;
+  if (allocate && !env.opwPicklist.allocateEnabled) throw appError(ERROR_CODES.OPW_ALLOCATE_OFF);
   const api = uniware(client);
   const { warehouse, rows } = await readRows(uids, api);
-  if (!warehouse || !rows.some((r) => r.state === OPW_PICKLIST.STATE.READY || r.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE)) throw appError(ERROR_CODES.OPW_PICKLIST_NOTHING);
+  if (!warehouse || !rows.some((r) => r.state === OPW_PICKLIST.STATE.READY || r.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE || (allocate && r.toAllocate))) throw appError(ERROR_CODES.OPW_PICKLIST_NOTHING);
   // Uniware test mode (dev only): only the test facility may get a picklist
   if (env.uniwareTest.on && warehouse !== env.uniwareTest.facility) throw appError(ERROR_CODES.OPW_PICKLIST_TEST_ONLY, warehouse, env.uniwareTest.facility);
   if (busy.has(warehouse)) throw appError(ERROR_CODES.OPW_PICKLIST_BUSY, warehouse);
@@ -255,8 +325,10 @@ export const createPicklist = async (body: unknown, by: OpwActor, client?: Uniwa
   const lines: (PreviewRow & { made?: string; error?: string })[] = [];
   try {
     const codes: string[] = [];
-    for (const r of rows) {
-      const line: PreviewRow & { made?: string; error?: string } = { ...r };
+    for (const row of rows) {
+      const line: PreviewRow & { made?: string; error?: string } = { ...row };
+      if (allocate && row.toAllocate) Object.assign(line, await allocateFirst(api, row, warehouse));
+      const r: PreviewRow = { ...line };
       if (r.state === OPW_PICKLIST.STATE.NEEDS_PACKAGE) {
         try {
           const res = await api.post<{ shippingPackageCode?: string }>(OPW_PICKLIST.PATH.CREATE_PACKAGE, { saleOrderCode: r.saleOrderCode, saleOrderItemCodes: r.items }, warehouse);

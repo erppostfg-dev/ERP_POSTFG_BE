@@ -519,6 +519,8 @@ export const OPW_PLANNING = {
 export const OPW_PICKLIST = {
   PATH: {
     CREATE_PACKAGE: '/services/rest/v1/oms/shippingPackage/create',
+    /** Tenant level (no Facility header). Docs: internal-docs.unicommerce.com/docs/saleorder-b2b-allocate-inventory.html */
+    ALLOCATE_B2B: '/services/rest/v1/oms/saleOrder/b2b/allocate/inventory',
     PICKLIST: '/services/rest/v1/oms/picker/picklist/manual/create',
     PICKLIST_STAGING: '/services/rest/v1/oms/picker/picklist/staging/manual/create',
   },
@@ -546,6 +548,10 @@ export const OPW_PICKLIST = {
   PACKAGE_PICKED: ['PICKING', 'PICKED', 'PACKED', 'READY_TO_SHIP', 'MANIFESTED', 'DISPATCHED', 'SHIPPED', 'DELIVERED'] as readonly string[],
   /** Sale order item status of allocated stock not yet in a shipping package. */
   ITEM_ALLOCATED: 'FULFILLABLE',
+  /** Sale order item statuses with no stock reserved yet. */
+  ITEM_UNALLOCATED: ['CREATED', 'UNFULFILLABLE'] as readonly string[],
+  /** The docs want a package code per allocation; who picks it is asked at Uniware (2026-12-29): ours = the sale order code + this. */
+  NEW_PACKAGE_SUFFIX: '-P1',
   STATUS: { RUNNING: 'running', CREATED: 'created', FAILED: 'failed' },
   /** What the preview says per PO. */
   STATE: {
@@ -561,7 +567,7 @@ export const OPW_PICKLIST = {
   },
   LIST_MAX: 100,
   /** Plain words for a Uniware failure (user 2026-12-17: "proper error handling in the FE"): what we tried + why + what to do. */
-  STEP: { read: 'read the sale order', package: 'create the shipping package', picklist: 'create the picklist' },
+  STEP: { read: 'read the sale order', allocate: 'allocate the stock', package: 'create the shipping package', picklist: 'create the picklist' },
   PROBLEM: {
     forbidden: (step: string, status: number) => `Uniware did not let our login ${step} (HTTP ${status}). Ask the Uniware admin to give our Uniware user this permission for this warehouse.`,
     notFound: (step: string) => `Uniware does not know this call (${step}, HTTP 404). Tell the developer: the Uniware API path may have changed.`,
@@ -574,7 +580,10 @@ export const OPW_PICKLIST = {
     noReason: (step: string, answer: string) => `Uniware refused to ${step} but gave no reason. Try making it by hand in Uniware to see why, and tell the developer. Uniware's answer: ${answer}`,
     packagesMade: (codes: string) => `Shipping package(s) ${codes} were made in Uniware, the picklist was not. Press again: they are picked up as ready.`,
     noCode: 'Uniware answered OK but sent no picklist code: check Fulfillment > Picklists in Uniware.',
-    someLeftOut: (n: number) => `${n} PO(s) were left out because their shipping package could not be made (see the list).`,
+    someLeftOut: (n: number) => `${n} PO(s) were left out (see the list for why).`,
+    allocatePart: (got: number, want: number) => `Uniware allocated only ${got} of ${want} units: left out of the picklist so the PO is not split by mistake. Decide in Uniware.`,
+    allocateNothing: 'Uniware answered OK but no stock is allocated on the sale order: check it in Uniware.',
+    allocateUnread: 'The sale order could not be read again after allocating: check it in Uniware before pressing again.',
   },
 } as const;
 
