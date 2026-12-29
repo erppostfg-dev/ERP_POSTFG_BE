@@ -94,6 +94,22 @@ describe('group actions', () => {
     expect(await rows('SELECT po_uid, action FROM opw_final_actions')).toEqual([{ po_uid: 1, action: 'cancel_short' }]);
   });
 
+  it('hold: each PO for its own days; a PO that waiting does not help is left out; the same again changes nothing', async () => {
+    await insert('opw_engine_pos', {
+      run_id: runId, po_uid: 4, po_number: 'PO-4', facility_code: 'MUM_WAREHOUSE2', tag: 'hold', recommended: 'hold', dispatch_day: null, mode: null,
+      remaining_units: 0, remaining_value: 0, send_units: 0, send_value: 0, loss_value: 0,
+      detail: JSON.stringify({ lastDispatch: at(5), lines: [{ ...line('SKU-A', 5, 0), remaining: 20, coming: [{ day: at(3), qty: 15, what: 'purchase', ref: null }] }],
+        options: [{ option: 'hold', feasible: true, days: 3, units: 20, loss: 40 }] }),
+    });
+    const plan = (await act({ action: 'hold', uids: [1, 4], preview: true }).expect(200)).body.data;
+    expect(plan).toMatchObject({ pos: 1, units: 15, loss: 40, holdTo: at(3) });
+    expect(plan.skipped).toEqual([{ uid: 1, poNumber: 'PO-1', why: 'waiting does not help it in time' }]);
+    expect(await count('opw_final_actions')).toBe(0);
+    await act({ action: 'hold', uids: [1, 4] }).expect(200);
+    expect(await rows("SELECT po_uid, action, DATE_FORMAT(hold_until, '%Y-%m-%d') d, is_override FROM opw_final_actions")).toEqual([{ po_uid: 4, action: 'hold', d: at(3), is_override: 0 }]);
+    expect((await act({ action: 'hold', uids: [4] }).expect(200)).body.data.pos).toBe(0);
+  });
+
   it('transfer: POs with no suggested transfer are left out and no draft is made', async () => {
     expect((await act({ action: 'transfer', uids: [1, 2] }).expect(200)).body.data).toMatchObject({ rows: 0, pos: 0, results: [] });
     expect(await count('opw_transfer_requests')).toBe(0);

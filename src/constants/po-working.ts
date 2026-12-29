@@ -749,12 +749,12 @@ export type OpwBlocker = (typeof OPW_BLOCKER)[keyof typeof OPW_BLOCKER];
 
 /** One action for a group of partial POs (PM 2026-12-28, POSTFG-64 item 7; modules/po-working/opw-group-actions.ts). */
 export const OPW_GROUP = {
-  ACTION: { PLANNING: 'planning', TRANSFER: 'transfer', COPT: 'copt', PARTIAL: 'partial' },
+  ACTION: { PLANNING: 'planning', TRANSFER: 'transfer', COPT: 'copt', PARTIAL: 'partial', HOLD: 'hold' },
   /** Override reason of the final actions a group action writes (accuracy shows it). */
   REASON: 'Group action',
   LINK: '/operations/po-working?tab=pos',
   SKIP: {
-    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so',
+    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so', NO_HOLD: 'waiting does not help it in time',
   },
   TEXT: {
     COPT: (pos: string[], date: string) => {
