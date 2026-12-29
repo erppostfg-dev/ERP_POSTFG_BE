@@ -193,6 +193,7 @@ export const OPW_ROUTES = {
   ENGINE_PO: '/engine/pos/:uid',
   SKU_SHORT: '/sku-short',
   SKU_SHORT_POS: '/sku-short/pos',
+  PARTIAL_LINES: '/partial-lines',
   /** Rollout item 8 (read only for now): every transfer the engine suggests, per lane x SKU. */
   TRANSFERS: '/transfers',
   TRANSFER_DRAFTS: '/transfers/drafts',
