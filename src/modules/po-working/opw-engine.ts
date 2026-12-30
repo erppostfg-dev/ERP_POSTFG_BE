@@ -51,6 +51,8 @@ export interface EnginePoIn {
   poDate?: string | null;
   /** 2026-12-30: the channel runs out of one of its SKUs soon = Critical. */
   channelOut?: ChannelOut | null;
+  /** 2026-12-30: the channel's own delivery days from the PO date (Channel rules, Drop-in); null = the setting. */
+  targetDays?: number | null;
 }
 /** Free usable stock of one warehouse x SKU now. */
 export interface Pool { fresh: number; aged: number }
@@ -391,6 +393,8 @@ export const runEngine = (input: EngineIn): EngineOut => {
       ({ days: null, from: [], ...o, whyNot: o.feasible ? null : blocked });
     // Allocate = the shelf covers everything still to send; Cancel short qty = send what is on the shelf, cancel the rest
     const covered = nowUnits >= remainingUnits;
+    // PM 2026-12-30: a waiting PO is packed in parts (one package each) but dispatched together
+    const together = nowUnits > 0 ? `. Pack the ${nowUnits} on the shelf now, dispatch all together` : '';
     options.push(opt({
       option: O.ALLOCATE, feasible: !late && covered, dispatchDay: sendNowDay, mode: modeFor(po, sendNowDay), units: covered ? nowUnits : 0, value: r2(covered ? nowValue : 0),
       loss: covered ? r2(lossOf(po, nowUnits, nowValue)) : null, basis: covered ? basisOf(po, nowUnits, nowValue) : '-',
@@ -409,7 +413,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       const n = daysBetween(today, holdDay);
       options.push(opt({
         option: O.HOLD, feasible: fits(d), dispatchDay: d, mode: modeFor(po, d), units: cu, value: r2(cv), loss: r2(lossOf(po, cu, cv)), basis: basisOf(po, cu, cv), days: n,
-        note: `Wait ${n} day(s) for stock coming in: ${cu} of ${remainingUnits} units by ${holdDay}`,
+        note: `Wait ${n} day(s) for stock coming in: ${cu} of ${remainingUnits} units by ${holdDay}${together}`,
       }, misses(d)));
     }
     if (moved) {
@@ -419,7 +423,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       options.push(opt({
         option: O.TRANSFER, feasible: fits(d), dispatchDay: d, mode: modeFor(po, d), units: cu + moved, value: r2(cv + movedValue),
         loss: r2(lossOf(po, cu + moved, cv + movedValue, moved * recallCost)), basis: basisOf(po, cu + moved, cv + movedValue, moved, recallCost), from: froms,
-        note: `${moved} units from ${froms.join(', ')} (${moveDays} day transfer, ${rs(recallCost)} a unit)`,
+        note: `${moved} units from ${froms.join(', ')} (${moveDays} day transfer, ${rs(recallCost)} a unit)${together}`,
       }, misses(d)));
     }
     // appointment change: only a booked appointment can move; stock coming AFTER the last pack day that nobody took
@@ -457,7 +461,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const holdMin = Math.max(po.orderedValue * (input.settings.holdMinSavePct ?? 0) / 100, input.settings.holdMinSaveValue ?? 0);
     const tooSmall = (o: OptionOut) => o.option === O.HOLD && !!o.days && !!shipNow && o.loss !== null && shipNow.loss! - o.loss < holdMin;
     // the delivery target: waiting is refused only when it is the wait that misses it (a PO already past its target follows the money)
-    const target = po.poDate && input.settings.deliveryTargetDays ? addDays(po.poDate, input.settings.deliveryTargetDays) : null;
+    const target = po.poDate && input.settings.deliveryTargetDays ? addDays(po.poDate, po.targetDays ?? input.settings.deliveryTargetDays) : null;
     const lands = (d: string) => addDays(d, modeReaching(po.lanes, d, po.deadline)?.days ?? 0);
     const pastTarget = (o: OptionOut) => o.option === O.HOLD && !!o.days && !!target && !!shipNow && !!o.dispatchDay && lands(shipNow.dispatchDay!) <= target && lands(o.dispatchDay) > target;
     const candidates = risk ? [] : options.filter((o) => o.feasible && o.loss !== null && o.units > 0 && !tooSmall(o) && !pastTarget(o))
@@ -470,7 +474,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       else if (o.loss === null) o.whyNot = 'Its loss depends on the channel (DRR, backlog C15): shown, never picked by itself';
       else if (o.units <= 0) o.whyNot = 'Sends nothing';
       else if (tooSmall(o)) { o.whyNot = `Waiting saves only ${rs(shipNow!.loss! - o.loss)}, below the ${rs(holdMin)} needed to wait (Settings)`; o.worth = false; }
-      else if (pastTarget(o)) { o.whyNot = `Waiting lands on ${lands(o.dispatchDay!)}, after the delivery target ${target} (Settings)`; o.worth = false; }
+      else if (pastTarget(o)) { o.whyNot = `Waiting lands on ${lands(o.dispatchDay!)}, after the delivery target ${target}`; o.worth = false; }
       else if (pick && o.loss > pick.loss! + 0.005) o.whyNot = `Loses ${rs(o.loss - pick.loss!)} more than ${labelOf(pick)}`;
       else if (pick) o.whyNot = `Same loss as ${labelOf(pick)}; the ${tieName} order in Masters & settings puts ${labelOf(pick)} first`;
     }

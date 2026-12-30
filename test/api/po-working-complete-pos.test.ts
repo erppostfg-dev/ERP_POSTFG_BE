@@ -5,6 +5,7 @@ import { seedMasters, type Masters } from '../helpers/fixtures';
 import { covers } from '../helpers/routes';
 import { istToday } from '../../src/modules/intransit/input-store';
 import { addDays } from '../../src/modules/po-working/opw-open-pos';
+import { isComplete } from '../../src/modules/po-working/opw-packages';
 
 /*
  * Complete Orders (PM 2026-12-28, POSTFG-64): GET /po-working/complete-pos + the open list without them. Complete = every
@@ -56,6 +57,12 @@ describe('GET /po-working/complete-pos', () => {
     expect(open).toMatchObject({ complete: 1, warehouses: [{ count: 3 }] });
     expect(names(done)).toEqual(['ALL-RTS']);
     expect(done.rows[0]).toMatchObject({ status: 'rts', closedBy: 'uniware', qty: 10, value: 100, gmv: 200, shipments: [{ code: 'SP/1', status: 'rts' }, { code: 'SP/2', status: 'dispatched' }] });
+  });
+
+  it('first package at RTS, units still with no stock: stays open (they are dispatched together)', () => {
+    const daily = { allocated: 0, unallocated: 0, inProcess: 0, complete: 6 };
+    const check = (unfulfillable: number, final: string | null = null) => isComplete({ status: 'rts', shipments: [], leftUnits: 0 }, undefined, { ...daily, unfulfillable }, final);
+    expect([check(4), check(0), check(4, 'cancel_short')]).toEqual([false, true, true]);
   });
 
   it('dispatched and cancelled, by Uniware or by the team', async () => {

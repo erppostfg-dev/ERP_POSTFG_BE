@@ -13,7 +13,7 @@ import type { OpwActor } from './opw-masters.service';
 import { addDays } from './opw-open-pos';
 import { afterPlanningRequest, readPlanningSettings } from './opw-planning';
 import { enginePos } from './opw-sku-short';
-import { listTransfersWithState, requestTransferDrafts } from './opw-transfer-requests';
+import { listTransfersWithState, requestTransferDrafts, type TransferActor, transfersDirect } from './opw-transfer-requests';
 
 /*
  * One action for a whole group of partial POs (2026-12-28, PM POSTFG-64 item 7). POST /po-working/group-actions
@@ -49,6 +49,8 @@ export interface GroupAnswer {
   already: number;
   /** transfer: the free suggestions, one per route x SKU. */
   transfers: { from: string; to: string; sameCity: boolean; sku: string; productName: string | null; qty: number; pos: number; saves: number }[];
+  /** transfer: drafts at once (Planning / an approver) or a request on Approvals. */
+  direct: boolean;
   /** hold: the latest day a PO is held to. */
   holdTo: string | null;
   /** partial: units cancelled and their value; hold: loss = what is lost even after waiting. */
@@ -95,7 +97,7 @@ const tellCopt = async (poNumbers: string[], date: string, by: OpwActor) => {
   if (people.length) await sendSystemNotices(people, OPW_GROUP.TEXT.COPT(poNumbers, date), OPW_GROUP.LINK);
 };
 
-export const groupAction = async (body: unknown, by: OpwActor): Promise<GroupAnswer> => {
+export const groupAction = async (body: unknown, by: TransferActor): Promise<GroupAnswer> => {
   const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Raw;
   const action = txt(b.action), preview = b.preview === true, date = txt(b.date).trim(), remark = txt(b.remark).trim() || null;
   const raw = Array.isArray(b.uids) ? b.uids.map(txt) : [];
@@ -114,7 +116,7 @@ export const groupAction = async (body: unknown, by: OpwActor): Promise<GroupAns
 
   const run = await checkRun(b.runId, `${uids.length} POs`);
   const engine = await engineRows(run.id, uids);
-  const out: GroupAnswer = { action, preview, pos: 0, units: 0, skipped: [], rows: 0, already: 0, cancelUnits: 0, loss: 0, transfers: [], holdTo: null, lanes: [], results: [], emails: false };
+  const out: GroupAnswer = { action, preview, pos: 0, units: 0, skipped: [], rows: 0, already: 0, cancelUnits: 0, loss: 0, transfers: [], direct: transfersDirect(by.roles), holdTo: null, lanes: [], results: [], emails: false };
   const live: number[] = [];
   for (const uid of uids) {
     const e = engine.get(uid);

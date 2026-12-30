@@ -1,9 +1,9 @@
 import { cancelMfgRequest, createMfgRequest, listMfgRequests } from '../modules/po-working/opw-mfg-requests';
-import { listTransfersWithState, requestTransferDrafts } from '../modules/po-working/opw-transfer-requests';
+import { listTransfersWithState, requestTransferDrafts, transfersDirect } from '../modules/po-working/opw-transfer-requests';
 import { createPicklist, picklistOverview, previewPicklist, savePicklistSettings } from '../modules/po-working/opw-picklist';
 import { planningSettings, replyMfgRequest, savePlanningSettings, sendPlanningNow } from '../modules/po-working/opw-planning';
 import { NextFunction, Request, Response, Router } from 'express';
-import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, PAGE } from '../constants';
+import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, OPW_TRANSFERS, PAGE } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
 import { accessFrom, allows, hasCapability, loadAccess } from '../modules/auth/access.service';
 import { requireAuth, requireAnyPage, requirePage } from '../modules/auth/auth.middleware';
@@ -109,6 +109,10 @@ const requirePicklist = (req: Request, _res: Response, next: NextFunction) => {
 const picklist = [requireAuth, requirePicklist];
 const masterEdit = [requireAuth, requireMasterEdit];
 const actor = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email });
+const transferActor = (req: Request) => ({ ...actor(req), roles: req.auth!.roles });
+/** The warehouse team asks for transfers with only View on the page (PM 2026-12-30). */
+const asksTransfers = (req: Request) => req.auth!.roles.some((r) => OPW_TRANSFERS.REQUESTER_ROLES.includes(r));
+const transferAsker = [...viewer, (req: Request, res: Response, next: NextFunction) => (asksTransfers(req) ? next() : requireEditor(req, res, next))];
 const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: Request, res: Response, next: NextFunction) => {
   fn(req).then((data) => res.status(status).json({ data })).catch(next);
 };
@@ -132,8 +136,8 @@ router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ 
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.PARTIAL_LINES, ...viewer, answer(() => listPartialLines()));
-router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(() => listTransfersWithState()));
-router.post(OPW_ROUTES.TRANSFER_DRAFTS, ...editor, answer((req) => requestTransferDrafts(req.body, actor(req)), 201));
+router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(async (req) => ({ ...(await listTransfersWithState()), mayAsk: asksTransfers(req), direct: transfersDirect(req.auth!.roles) })));
+router.post(OPW_ROUTES.TRANSFER_DRAFTS, ...transferAsker, answer((req) => requestTransferDrafts(req.body, transferActor(req)), 201));
 router.get(OPW_ROUTES.MFG_REQUESTS, ...viewer, answer((req) => listMfgRequests(req.query as Record<string, unknown>)));
 router.post(OPW_ROUTES.MFG_REQUESTS, ...editor, answer((req) => createMfgRequest(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.MFG_REQUEST_CANCEL, ...editor, answer((req) => cancelMfgRequest(String(req.params.id), actor(req))));
@@ -149,7 +153,7 @@ router.put(OPW_ROUTES.PICKLIST_SETTINGS, ...userAdmin, answer((req) => savePickl
 // step 7: final actions (a decision record only: never Uniware / PO tables)
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));
-router.post(OPW_ROUTES.GROUP_ACTIONS, ...editor, answer((req) => groupAction(req.body, actor(req))));
+router.post(OPW_ROUTES.GROUP_ACTIONS, ...editor, answer((req) => groupAction(req.body, transferActor(req))));
 // 2026-12-30: decide per SKU (one dispatch per PO, never a split; a record only)
 router.get(OPW_ROUTES.SKU_DECISION_PO, ...viewer, answer((req) => skuDecisionOf(req.params.uid)));
 router.post(OPW_ROUTES.SKU_DECISIONS, ...editor, answer((req) => decideSkus(req.body, actor(req)), 201));

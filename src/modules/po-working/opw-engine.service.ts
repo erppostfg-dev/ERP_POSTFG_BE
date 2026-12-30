@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { ERROR_CODES, OPW_ENGINE, OPW_MFG, OPW_OPEN, OPW_PLANNING, OPW_STOCK, TABLES } from '../../constants';
+import { ERROR_CODES, OPW_DELIVERY, OPW_ENGINE, OPW_MFG, OPW_OPEN, OPW_PLANNING, OPW_STOCK, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
@@ -195,7 +195,7 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
       minFillPct: r.minFillPct, partialAllowed: r.partialAllowed, deadline: r.deadline, deadlineSource: r.deadlineSource, lanes: r.lanes,
       orderedValue: r.orderedValue, partialPick: OPW_ENGINE.PARTIAL_PICK_RE.test(r.pickListNo ?? '') || done, closedInUniware: isClosed, lines,
       finalAction: finals.get(r.uid)?.action ?? null, uniwareSent: sent, escalated: escalations.has(r.uid),
-      poDate: r.poDate,
+      poDate: r.poDate, targetDays: r.delivery === OPW_DELIVERY.PICKUP ? null : r.assumeDays,
       dateEdits: { working: editInForce(dateEdits.get(r.uid)?.working, r.deadline), dispatch: editInForce(dateEdits.get(r.uid)?.dispatch, r.deadline) },
     };
   });
