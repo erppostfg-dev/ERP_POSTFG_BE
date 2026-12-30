@@ -1,5 +1,5 @@
 import { AppDataSource } from '../../config/data-source';
-import { OPW_OPEN, TABLES } from '../../constants';
+import { OPW_OPEN, OPW_SKU_DECISION, TABLES } from '../../constants';
 
 /*
  * Open PO Working step 7 (2026-12-07): reads of the CURRENT final action per PO (opw_final_actions, is_current = 1).
@@ -49,6 +49,27 @@ export const currentFinals = async (uids?: number[]): Promise<Map<number, OpwFin
     add(await AppDataSource.query<Raw[]>(`${base} AND f.po_uid IN (${placeholders(ids.length)})`, ids));
   }
   return map;
+};
+
+/** 2026-12-30: SKUs the planner cancelled under these POs' current final action (Decide per SKU). */
+export const cancelledSkus = async (uids: number[]): Promise<Map<number, Set<string>>> => {
+  const map = new Map<number, Set<string>>();
+  if (!uids.length || !(await opwTableExists(TABLES.OPW_FINAL_ACTION_SKUS))) return map;
+  for (let i = 0; i < uids.length; i += OPW_OPEN.IN_CHUNK) {
+    const ids = uids.slice(i, i + OPW_OPEN.IN_CHUNK);
+    for (const r of await AppDataSource.query<Raw[]>(
+      `SELECT f.po_uid u, s.sku_code k FROM ${TABLES.OPW_FINAL_ACTIONS} f JOIN ${TABLES.OPW_FINAL_ACTION_SKUS} s ON s.final_id = f.id
+        WHERE f.is_current = 1 AND s.choice = ? AND f.po_uid IN (${placeholders(ids.length)})`, [OPW_SKU_DECISION.CHOICE.CANCEL, ...ids])) {
+      map.set(num(r.u), (map.get(num(r.u)) ?? new Set<string>()).add(txt(r.k)));
+    }
+  }
+  return map;
+};
+/** Whether any of these final actions (current or replaced) cancelled an SKU. */
+export const anySkuCancelled = async (finalIds: number[]): Promise<boolean> => {
+  if (!finalIds.length || !(await opwTableExists(TABLES.OPW_FINAL_ACTION_SKUS))) return false;
+  return (await AppDataSource.query<Raw[]>(
+    `SELECT id FROM ${TABLES.OPW_FINAL_ACTION_SKUS} WHERE choice = ? AND final_id IN (${placeholders(finalIds.length)}) LIMIT 1`, [OPW_SKU_DECISION.CHOICE.CANCEL, ...finalIds])).length > 0;
 };
 
 /** Board 2026-12-15: a PO's current escalation (opw_po_escalations, is_current = 1 and escalated = 1). */

@@ -73,6 +73,14 @@ describe('decide per SKU', () => {
     expect(d.skus.find((s: { sku: string }) => s.sku === 'SKU-A').saved).toBe('hold');
   });
 
+  it('an SKU cancelled earlier (no stock kept for it) still shows Cancel and can be undone', async () => {
+    await enginePo(4, 'short', 'cancel_short', [{ ...line('SKU-A', 40, 0), cancelChosen: true }, line('SKU-B', 5, 5)]);
+    const d = (await api().get(`${V}/sku-decisions/pos/4`).set('Cookie', viewer.cookie).expect(200)).body.data;
+    expect(d.skus.find((s: { sku: string }) => s.sku === 'SKU-A').options.map((o: { choice: string }) => o.choice)).toEqual(['ship', 'cancel']);
+    const f = (await one({ uid: 4 }).expect(201)).body.data.final;
+    expect(f.action).toBe('cancel_short');
+  });
+
   it('a PO that would send nothing is refused', async () => {
     await one({ skus: [{ sku: 'SKU-A', choice: 'cancel' }, { sku: 'SKU-B', choice: 'cancel' }], ...WHY }).expect(400);
     expect(await count('opw_final_actions')).toBe(0);

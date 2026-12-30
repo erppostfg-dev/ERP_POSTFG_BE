@@ -69,6 +69,18 @@ describe('engine (pure)', () => {
     expect(hold(run({}, {}))?.note).toContain('Pack the 500 on the shelf now, dispatch all together');
   });
 
+  it('an SKU the planner cancelled takes no stock (now, coming, transfer): the next PO gets it', () => {
+    const extra: Partial<EngineIn> = { incoming: new Map([['GGN\u0001A', [{ day: at(3), qty: 50, what: 'purchase' as const, ref: null }]]]), pools: new Map([['GGN\u0001A', { fresh: 100, aged: 0 }], ['GGN\u0001B', { fresh: 20, aged: 0 }], ['MUM\u0001A', { fresh: 60, aged: 0 }]]) };
+    const first = po(1, [['A', 300, 100], ['B', 20, 100]], { deadline: at(8) }), second = po(2, [['A', 90, 100]], { deadline: at(12) });
+    expect(byUid(runEngine(input([first, second], extra)))[2].sendUnits).toBe(0);
+    const cancelled = { ...first, lines: first.lines.map((l) => (l.sku === 'A' ? { ...l, cancelChosen: true } : l)) };
+    const r = byUid(runEngine(input([cancelled, second], extra)));
+    expect(r[1].lines[0]).toMatchObject({ now: 0, coming: [], transfers: [], short: 0, cancelChosen: true });
+    expect(r[1]).toMatchObject({ recommended: 'cancel_short', sendUnits: 20, lossValue: 30000 }); // the cancelled units are still a loss
+    expect(r[1].reasons.join(' ')).toContain('Cancelled by the planner: A');
+    expect(r[2]).toMatchObject({ recommended: 'allocate', sendUnits: 90, lossValue: 0 });
+  });
+
   it('a channel about to run out = Critical and gets the stock before an earlier PO', () => {
     const early = po(1, [['A', 400, 100]], { deadline: at(8) }), later = (channelOut: EnginePoIn['channelOut']) => po(2, [['A', 300, 100]], { deadline: at(12), channelOut });
     expect(byUid(runEngine(input([early, later(null)])))[2].lines[0].now).toBe(100);
@@ -245,6 +257,24 @@ describe('engine API', () => {
     expect(Array.isArray(one.options) && Array.isArray(one.timeline)).toBe(true);
     await api().get(`${V}/engine/pos/${a + b + 999}`).set('Cookie', viewer.cookie).expect(404);
     await api().get(`${V}/engine/pos/abc`).set('Cookie', viewer.cookie).expect(404);
+  });
+
+  it('an SKU cancelled under the current final action frees its stock; a new final action takes it back', async () => {
+    await seedStock(60);
+    const a = await seedPo('ENG-X', 50, 5000);
+    await seedPo('ENG-Y', 40, 4000);
+    const send = async () => {
+      await api().post(`${V}/engine/run`).set('Cookie', admin.cookie).expect(200);
+      return Object.fromEntries((await rows('SELECT po_number p, send_units u FROM opw_engine_pos WHERE run_id = (SELECT MAX(id) FROM opw_engine_runs)')).map((r) => [r.p, Number(r.u)]));
+    };
+    expect(await send()).toEqual({ 'ENG-X': 50, 'ENG-Y': 10 });
+    const final = (current: number) => insert('opw_final_actions', { po_uid: a, po_number: 'ENG-X', action: 'hold', action_text: 'Hold', source: 'single', is_current: current });
+    const id = await final(1);
+    await insert('opw_final_action_skus', { final_id: id, sku_code: 'SKU1', choice: 'cancel', send_qty: 0, cancel_qty: 50, loss_value: 5000 });
+    expect(await send()).toEqual({ 'ENG-X': 0, 'ENG-Y': 40 });
+    await rows('UPDATE opw_final_actions SET is_current = 0 WHERE id = ?', [id]);
+    await final(1);
+    expect(await send()).toEqual({ 'ENG-X': 50, 'ENG-Y': 10 });
   });
 
   it('a newer stock load marks the run stale; the channel rules from the masters are used', async () => {
