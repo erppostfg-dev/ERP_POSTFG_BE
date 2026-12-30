@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { dateOf, isUnclearDate } from '../../src/modules/manual-po/manual-po.rules';
 import { todayIst } from '../../src/modules/po-validation/validate-po';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
 import { closeDb, count, insert, resetDb, rows } from '../helpers/db';
@@ -45,7 +46,7 @@ describe('who may use it', () => {
     const viewer = await loginAs('viewer');
     const f = (await api().get(`${V}/format`).set('Cookie', viewer.cookie).expect(200)).body.data;
     expect(f).toMatchObject({ enabled: true, facilities: [m.facilityCode] });
-    expect(f.columns.map((c: { label: string }) => c.label)).toEqual(['Platform', 'Location', 'PO Date', 'PO Number', 'Sr/ No', 'Product Name', 'SKU Code', 'Label Code', 'Quantity', 'Total GMV', 'PO Value']);
+    expect(f.columns.map((c: { label: string }) => c.label)).toEqual(['Channel', 'Location', 'PO Date', 'PO Number', 'Sr/ No', 'SKU Name', 'SKU Code', 'Channel SKU Code', 'Qty', 'GMV', 'PO Value']);
     await api().post(`${V}/check`).set('Cookie', viewer.cookie).send(body([row()])).expect(403);
     await apply(body([row()]), viewer).expect(403);
     await api().put(`${V}/settings`).set('Cookie', viewer.cookie).send({ enabled: false }).expect(403);
@@ -78,18 +79,24 @@ describe('check', () => {
   it('dates: Excel serial, day first and ISO are the same day; an impossible or far date is refused', async () => {
     const [y, mo, d] = today.split('-');
     const serial = String(Date.parse(today) / 86_400_000 + 25_569);
-    for (const poDate of [serial, `${d}-${mo}-${y}`, `${d}/${mo}/${y}`, `${y}/${mo}/${d}`]) expect((await check([row({ poDate })])).pos[0]).toMatchObject({ poDate: today, errors: [] });
+    for (const poDate of [serial, `${d}-${mo}-${y}`, `${y}/${mo}/${d}`]) expect((await check([row({ poDate })])).pos[0]).toMatchObject({ poDate: today, errors: [] });
     expect((await check([row({ poDate: `31-02-${y}` })])).pos[0].errors.join()).toMatch(/is not a date/);
     expect((await check([row({ poDate: '2020-01-01' })])).pos[0].errors.join()).toMatch(/more than a year/);
+  });
+
+  it('slash dates: read when only one order is possible, refused when day and month could be swapped', async () => {
+    expect([dateOf('1/15/2026'), dateOf('15/1/2026'), dateOf('5/5/2026')]).toEqual(['2026-01-15', '2026-01-15', '2026-05-05']);
+    expect([isUnclearDate('5/12/2026'), dateOf('5/12/2026'), dateOf('05-12-2026')]).toEqual([true, '', '2026-12-05']);
+    expect((await check([row({ poDate: '5/12/2026' })])).pos[0].errors.join()).toMatch(/can be read two ways/);
   });
 
   it('errors by row: empty cells, bad numbers, wrong totals, rows of one PO that disagree', async () => {
     const c = await check([row({ skuCode: '' }), row({ srNo: '2', qty: '1.5', location: 'Pune' }), total({ qty: '99' })]);
     const e = c.pos[0].errors.join('\n');
     expect(e).toMatch(/Row 2: SKU Code is empty/);
-    expect(e).toMatch(/Row 3: Quantity "1.5" must be a whole number/);
+    expect(e).toMatch(/Row 3: Qty "1.5" must be a whole number/);
     expect(e).toMatch(/Row 3: Location "Pune" differs/);
-    expect(e).toMatch(/Row 4: Total Quantity is 99 but the lines add up to/);
+    expect(e).toMatch(/Row 4: Total Qty is 99 but the lines add up to/);
   });
 
   it('our own channels are refused in any spelling, and "Others" is not a name', async () => {
@@ -100,7 +107,7 @@ describe('check', () => {
   it('a SKU not in our master and an empty label code are warnings only', async () => {
     const p = (await check([row({ skuCode: 'RMRAW_NEW', labelCode: '' })])).pos[0];
     expect(p.errors).toEqual([]);
-    expect(p.warnings.join('\n')).toMatch(/Label Code is empty[\s\S]*RMRAW_NEW is not in our SKU master/);
+    expect(p.warnings.join('\n')).toMatch(/Channel SKU Code is empty[\s\S]*RMRAW_NEW is not in our SKU master/);
   });
 
   it('empty file and too many rows', async () => {
@@ -139,6 +146,13 @@ describe('save', () => {
     expect(await count('master_purchase_orders')).toBe(1);
   });
 
+  it('a PO number already in POST FG under another channel is refused too', async () => {
+    await insert('master_purchase_orders', { channel: 'BigBasket', poNumber: PO, poGroup: 'Channel', createdAt: new Date(), updatedAt: new Date() });
+    expect((await check([row()])).pos[0].errors.join()).toMatch(/already in POST FG \(BigBasket, UID/);
+    await apply(body([row()])).expect(422);
+    expect(await count('master_purchase_orders')).toBe(1);
+  });
+
   it('two saves at the same moment: one PO only', async () => {
     const both = await Promise.all([apply(body([row()])), apply(body([row()]))]);
     expect(both.filter((r) => r.status === 201)).toHaveLength(1);
@@ -157,7 +171,7 @@ describe('save', () => {
     expect(await count('master_purchase_orders')).toBe(2);
   });
 
-  it('two names with one PO number in a file: refused (a PO number is saved once per group)', async () => {
+  it('two names with one PO number in a file: refused (a PO number is saved once)', async () => {
     const c = await check([row(), row({ platform: 'Omkar Joshi' })]);
     expect(c.pos[1].errors.join()).toMatch(/also used by "Chinmay Thakur" in this file/);
   });

@@ -98,20 +98,20 @@ const prepare = async (body: Record<string, unknown>): Promise<Prepared> => {
     // PEPIMS's grouping; a name that is one of our channels (any spelling) is refused
     const choice = d.platform ? channelChoice(d.platform, { channels: names.display, facilities: new Map(), statuses: new Map(), partners: new Map(), locations: new Map() }) : null;
     const ours = names.aliases.get(key(d.platform)) ?? (choice && !choice.partyName ? choice.channel : null);
-    if (d.platform && !choice) d.errors.unshift(`Platform "${d.platform}" is a test name: not saved`);
-    else if (ours === OTHERS_CHANNEL.NAME) d.errors.unshift('Platform: write the vendor or buyer\'s name, not "Others"');
+    if (d.platform && !choice) d.errors.unshift(`Channel "${d.platform}" is a test name: not saved`);
+    else if (ours === OTHERS_CHANNEL.NAME) d.errors.unshift('Channel: write the vendor or buyer\'s name, not "Others"');
     else if (ours) d.errors.unshift(`"${d.platform}" is our channel ${ours}: its POs come in by email, the robots or Manual Upload, not by this format`);
     else if (choice && d.poNumber) {
       choices.set(d.key, choice);
-      const poKey = `${key(choice.channel)}|${key(d.poNumber)}`;
+      const poKey = key(d.poNumber);
       const twin = inFile.get(poKey);
       if (twin) d.errors.push(`PO Number ${d.poNumber} is also used by "${twin}" in this file: a PO number can be saved once`);
       else inFile.set(poKey, d.platform);
     }
     for (const e of existing.filter((x) => key(x.poNumber) === key(d.poNumber))) {
       const who = `${e.partyName ?? e.channel ?? 'no channel'}, UID ${e.uid}`;
-      if (choice && key(e.channel ?? '') === key(choice.channel)) d.errors.push(`PO Number ${d.poNumber} is already in POST FG (${who})`);
-      else d.warnings.push(`PO Number ${d.poNumber} is also in POST FG for another channel (${who}): check it is not the same PO`);
+      // under any channel (user, 2026-12-30): INST-2026-0003 was once in twice, as Institutional and as Others
+      d.errors.push(`PO Number ${d.poNumber} is already in POST FG (${who})`);
     }
     for (const l of d.lines) if (l.skuCode && !skus.has(key(l.skuCode))) d.warnings.push(`Row ${l.row}: ${l.skuCode} is not in our SKU master`);
     const wanted = picked[d.key];
