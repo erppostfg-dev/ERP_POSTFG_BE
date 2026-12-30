@@ -46,7 +46,7 @@ describe('who may use it', () => {
     const viewer = await loginAs('viewer');
     const f = (await api().get(`${V}/format`).set('Cookie', viewer.cookie).expect(200)).body.data;
     expect(f).toMatchObject({ enabled: true, facilities: [m.facilityCode] });
-    expect(f.columns.map((c: { label: string }) => c.label)).toEqual(['Channel', 'Location', 'PO Date', 'PO Number', 'Sr/ No', 'SKU Name', 'SKU Code', 'Channel SKU Code', 'Qty', 'GMV', 'PO Value']);
+    expect(f.columns.map((c: { label: string }) => c.label)).toEqual(['Channel', 'Location', 'PO Date (YYYY-MM-DD)', 'PO Number', 'Sr/ No', 'SKU Name', 'SKU Code', 'Channel SKU Code', 'Qty', 'GMV', 'PO Value']);
     await api().post(`${V}/check`).set('Cookie', viewer.cookie).send(body([row()])).expect(403);
     await apply(body([row()]), viewer).expect(403);
     await api().put(`${V}/settings`).set('Cookie', viewer.cookie).send({ enabled: false }).expect(403);

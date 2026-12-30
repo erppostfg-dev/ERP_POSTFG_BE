@@ -30,7 +30,7 @@ export type ManualPoField = 'platform' | 'location' | 'poDate' | 'poNumber' | 's
 export const MANUAL_PO_COLUMNS: readonly { key: ManualPoField; label: string; also: readonly string[]; help: string; example: string }[] = [
   { key: 'platform', label: 'Channel', also: ['Platform'], help: 'Who the PO is for (vendor, buyer, person). Not one of our sales channels.', example: 'Archeesh Health Care' },
   { key: 'location', label: 'Location', also: [], help: 'Where it goes.', example: 'Mumbai HO' },
-  { key: 'poDate', label: 'PO Date', also: [], help: 'Write it as 2026-12-29 (year-month-day). The same on every row of the PO.', example: '2026-12-29' },
+  { key: 'poDate', label: 'PO Date (YYYY-MM-DD)', also: ['PO Date'], help: 'Write it as 2026-12-29 (year-month-day). The same on every row of the PO.', example: '2026-12-29' },
   { key: 'poNumber', label: 'PO Number', also: [], help: 'The same on every row of the PO. A PO number already in POST FG is refused.', example: 'AHPL/PO/2026-27/1064' },
   { key: 'srNo', label: 'Sr/ No', also: ['Sr No', 'Sr. No'], help: '1, 2, 3 ... "Total" on the last row of a PO (optional: checked against the lines).', example: '1' },
   { key: 'productName', label: 'SKU Name', also: ['Product Name'], help: 'Name of the product or material.', example: 'AOS L46 235KGS' },
