@@ -65,6 +65,8 @@ export const PO_SYSTEM_COLUMNS: readonly ColumnDef[] = [
   // PEPIMS -> prod migration (2026-11-16): the kind of order and, for bucket channels, the buyer's own name
   c('poGroup', 'Group'),
   c('partyName', 'Party Name'),
+  // pepims / manual (added by hand, 2026-12-30); empty = made by POST FG
+  c('importedFrom', 'Added From'),
   c('entryDate', 'Entry Date', K.DATE),
   c('poDate', 'PO Date', K.DATE),
   c('brandName', 'Brand'),
