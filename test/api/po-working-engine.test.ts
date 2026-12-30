@@ -48,6 +48,31 @@ describe('engine (pure)', () => {
     expect(r[1].options.find((o) => o.option === 'cancel_short')).toMatchObject({ units: 500, loss: 10000, whyNot: 'Loses Rs 10,000 more than Hold 3 days' });
   });
 
+  it('PM design: a hold must save enough and land within the delivery target; otherwise send now', () => {
+    const run = (extra: Partial<EnginePoIn>, settings: Partial<EngineIn['settings']>) => byUid(runEngine(input([po(1, [['A', 600, 100]], extra)], {
+      incoming: new Map([['GGN\u0001A', [{ day: at(3), qty: 150, what: 'purchase' as const, ref: null }]]]), settings: { transferDays: 2, recallCostPerUnit: 6, ...settings },
+    })))[1];
+    const hold = (r: ReturnType<typeof run>) => r.options.find((o) => o.option === 'hold');
+    // waiting saves Rs 10,000: over 5% of Rs 60,000, under Rs 20,000 (the larger counts)
+    expect(run({}, { holdMinSavePct: 5 }).recommended).toBe('hold');
+    const small = run({}, { holdMinSavePct: 5, holdMinSaveValue: 20_000 });
+    expect([small.recommended, hold(small)?.worth]).toEqual(['cancel_short', false]);
+    // PTL 3 days: sent today = day 3, after the hold = day 6
+    const late = run({ poDate: at(-5) }, { deliveryTargetDays: 10 });
+    expect([late.recommended, hold(late)?.worth, hold(late)?.whyNot]).toEqual(['cancel_short', false, `Waiting lands on ${at(6)}, after the delivery target ${at(5)} (Settings)`]);
+    expect(run({ poDate: at(-4) }, { deliveryTargetDays: 10 }).recommended).toBe('hold'); // lands on the target day
+    expect(run({ poDate: at(-20) }, { deliveryTargetDays: 10 }).recommended).toBe('hold'); // past its target either way
+    expect(run({ poDate: at(-5) }, { deliveryTargetDays: 0 }).recommended).toBe('hold'); // no target
+  });
+
+  it('a channel about to run out = Critical and gets the stock before an earlier PO', () => {
+    const early = po(1, [['A', 400, 100]], { deadline: at(8) }), later = (channelOut: EnginePoIn['channelOut']) => po(2, [['A', 300, 100]], { deadline: at(12), channelOut });
+    expect(byUid(runEngine(input([early, later(null)])))[2].lines[0].now).toBe(100);
+    const r = byUid(runEngine(input([early, later({ sku: 'A', days: 5, more: 1 })])));
+    expect(r[2]).toMatchObject({ poClass: 'critical', classReason: 'Channel runs out of A in 5 d (+1 SKUs)', dates: { critical: ['channel_out'] } });
+    expect([r[2].lines[0].now, r[1].lines[0].now]).toEqual([300, 200]);
+  });
+
   it('a PO that cannot go in part (partial not allowed) gives its stock away; rescued only when the total loss drops (transfer)', () => {
     // GGN 500 now + 150 coming; PO1 400 (first), PO2 300 must go in full, PO3 200 later. MUM 100 can come in 2 + 1 days.
     const out = runEngine(input([

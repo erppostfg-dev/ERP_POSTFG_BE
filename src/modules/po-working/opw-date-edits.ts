@@ -3,7 +3,7 @@ import { ERROR_CODES, errorMessage, OPW_DATES, OPW_ENGINE, TABLES } from '../../
 import { appError } from '../../utils/AppError';
 import { istToday } from '../intransit/input-store';
 import { planDates } from './opw-dates';
-import { requestEngineRunSoon } from './opw-engine.service';
+import { lastChannelOut, requestEngineRunSoon } from './opw-engine.service';
 import { currentDateEdits, currentEscalations, editInForce } from './opw-final-read';
 import type { OpwActor } from './opw-masters.service';
 import { listOpenPos } from './opw-open-pos';
@@ -50,7 +50,8 @@ export const saveDateEdit = async (body: unknown, by: OpwActor) => {
   const plan = async () => {
     const e = (await currentDateEdits([uid])).get(uid) ?? {};
     return planDates({ deadline: po.deadline, lanes: po.lanes, escalated: (await currentEscalations([uid])).has(uid),
-      workingEdit: editInForce(e.working, po.deadline), dispatchEdit: editInForce(e.dispatch, po.deadline) }, today);
+      workingEdit: editInForce(e.working, po.deadline), dispatchEdit: editInForce(e.dispatch, po.deadline),
+      channelOut: await lastChannelOut(uid) }, today);
   };
   if (now === date) return { uid, poNumber: po.poNumber, field, date, changed: false, plan: await plan() };
 

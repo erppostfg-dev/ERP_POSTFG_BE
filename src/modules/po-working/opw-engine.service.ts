@@ -5,7 +5,8 @@ import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
 import { istToday } from '../intransit/input-store';
 import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEngine, WhRules } from './opw-engine';
-import { modeChangeOf, planDates } from './opw-dates';
+import { channelOutOf } from './opw-channel-cover';
+import { modeChangeOf, planDates, type ChannelOut } from './opw-dates';
 import type { PoOutcome } from './opw-outcome';
 import { currentDateEdits, currentEscalations, currentFinals, editInForce, type OpwFinalBrief } from './opw-final-read';
 import { isComplete, packBriefOf, picklistedPackages, poStatusOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
@@ -194,11 +195,17 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
       minFillPct: r.minFillPct, partialAllowed: r.partialAllowed, deadline: r.deadline, deadlineSource: r.deadlineSource, lanes: r.lanes,
       orderedValue: r.orderedValue, partialPick: OPW_ENGINE.PARTIAL_PICK_RE.test(r.pickListNo ?? '') || done, closedInUniware: isClosed, lines,
       finalAction: finals.get(r.uid)?.action ?? null, uniwareSent: sent, escalated: escalations.has(r.uid),
+      poDate: r.poDate,
       dateEdits: { working: editInForce(dateEdits.get(r.uid)?.working, r.deadline), dispatch: editInForce(dateEdits.get(r.uid)?.dispatch, r.deadline) },
     };
   });
+  // 2026-12-30: channel about to run out of an SKU still to send = Critical (no stock report = nobody)
+  for (const [i, p] of pos.entries()) {
+    const skus = p.isMother ? p.lines.filter((l) => l.remaining > 0).map((l) => l.sku) : [];
+    if (skus.length) p.channelOut = await channelOutOf(open[i].channel, skus);
+  }
   return { input: { today, pos, pools, incoming, warehouses, mothers, transferPairs, settings: {
-    transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit, holdMinSavePct: settings.holdMinSavePct, holdMinSaveValue: settings.holdMinSaveValue,
+    transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit, holdMinSavePct: settings.holdMinSavePct, holdMinSaveValue: settings.holdMinSaveValue, deliveryTargetDays: settings.deliveryTargetDays,
     tieB2b: tieOrderOf(settings.tieOrderB2b) ?? undefined, tieB2c: tieOrderOf(settings.tieOrderB2c) ?? undefined,
   } }, open, overdue };
 };
@@ -355,6 +362,8 @@ export interface EngineBrief { tag: string; recommended: string | null; dispatch
   lossValue: number; remainingUnits: number; remainingValue: number; fillPct: number | null; missing: number;
   /** Board 2026-12-15: Critical / Priority / Normal (null = not worked, or a run before the class existed). */
   poClass: string | null; classReason: string | null;
+  /** 2026-12-30: the SKU the channel runs out of (null = none). */
+  channelOut: ChannelOut | null;
   /** Rollout step A: the mode / dispatch / deadline / warehouse of that run (for 'mode was X: why'). */
   plan: { mode: string | null; dispatchDate: string | null; deadline: string | null; warehouse: string | null };
   /** Rollout step C: the ten outcome numbers of that run (null = not worked, or a run before step C). */
@@ -373,7 +382,8 @@ export const engineBriefs = async (): Promise<{ runId: number | null; map: Map<n
             JSON_EXTRACT(detail, '$.fillPct') fill, JSON_LENGTH(JSON_EXTRACT(detail, '$.missing')) missing,
             JSON_UNQUOTE(JSON_EXTRACT(detail, '$.poClass')) poClass, JSON_UNQUOTE(JSON_EXTRACT(detail, '$.classReason')) classReason,
             JSON_UNQUOTE(JSON_EXTRACT(detail, '$.dates.mode')) planMode, JSON_UNQUOTE(JSON_EXTRACT(detail, '$.dates.dispatchDate')) planDispatch,
-            JSON_UNQUOTE(JSON_EXTRACT(detail, '$.deadline')) planDeadline, facility_code, JSON_EXTRACT(detail, '$.outcome') outcome
+            JSON_UNQUOTE(JSON_EXTRACT(detail, '$.deadline')) planDeadline, facility_code, JSON_EXTRACT(detail, '$.outcome') outcome,
+            JSON_EXTRACT(detail, '$.dates.channelOut') channelOut
        FROM ${TABLES.OPW_ENGINE_POS} WHERE run_id = ?`, [run.id]);
   for (const r of rows) {
     map.set(num(r.po_uid), {
@@ -382,6 +392,7 @@ export const engineBriefs = async (): Promise<{ runId: number | null; map: Map<n
       fillPct: r.fill === null || r.fill === undefined ? null : num(r.fill), missing: num(r.missing),
       poClass: !r.poClass || txt(r.poClass) === 'null' ? null : txt(r.poClass), classReason: !r.classReason || txt(r.classReason) === 'null' ? null : txt(r.classReason),
       outcome: jsonOf<PoOutcome | null>(r.outcome, null),
+      channelOut: jsonOf<ChannelOut | null>(r.channelOut, null),
       plan: { mode: jtxt(r.planMode), dispatchDate: jtxt(r.planDispatch), deadline: jtxt(r.planDeadline), warehouse: r.facility_code === null ? null : txt(r.facility_code) },
     });
   }
@@ -417,12 +428,20 @@ export const listOpenPosWithEngine = async () => {
     // the mode the last engine run had = 'was X: why' under the mode when it changed
     const e = edits.get(r.uid);
     const dates = planDates({ deadline: r.deadline, lanes: r.lanes, escalated: escalations.has(r.uid),
-      workingEdit: editInForce(e?.working, r.deadline), dispatchEdit: editInForce(e?.dispatch, r.deadline) }, today);
+      workingEdit: editInForce(e?.working, r.deadline), dispatchEdit: editInForce(e?.dispatch, r.deadline), channelOut: engine?.channelOut }, today);
     const modeChange = modeChangeOf(engine?.plan ?? null, { mode: dates.mode, dispatchDate: dates.dispatchDate, deadline: r.deadline, warehouse: r.warehouse });
     // step 9: packages + stage from Uniware (read only)
     return { ...r, engine, dates, modeChange, final: finalOnRow(f, engine, today), pack: packBriefOf(states.get(r.uid), r.uniware, f?.action ?? null),
       poStatus: poStatuses.get(r.uid)!, escalation: escalations.get(r.uid) ?? null };
   }) };
+};
+
+/** The SKU the channel runs out of, as the latest good run saw it (a changed date keeps it until the next run). */
+export const lastChannelOut = async (uid: number): Promise<ChannelOut | null> => {
+  const run = await latestDoneRun();
+  if (!run) return null;
+  const [r] = await AppDataSource.query<Raw[]>(`SELECT JSON_EXTRACT(detail, '$.dates.channelOut') c FROM ${TABLES.OPW_ENGINE_POS} WHERE run_id = ? AND po_uid = ?`, [run.id, uid]);
+  return jsonOf<ChannelOut | null>(r?.c, null);
 };
 
 /** GET /po-working/engine/pos/:uid: one PO's full answer from the latest good run. */
