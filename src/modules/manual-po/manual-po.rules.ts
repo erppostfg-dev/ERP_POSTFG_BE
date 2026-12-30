@@ -27,11 +27,20 @@ const real = (y: number, m: number, d: number): string => {
   const t = new Date(Date.UTC(y, m - 1, d));
   return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d ? t.toISOString().slice(0, 10) : '';
 };
-/** An Excel date (its serial number), 2026-12-29, or day first 29-12-2026 -> YYYY-MM-DD; '' = not a date. */
+/** With slashes Excel writes the computer's own order (1/15/2026 or 15/1/2026): both numbers up to 12 = no way to tell. */
+const SLASHED = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
+export const isUnclearDate = (v: string): boolean => {
+  const m = SLASHED.exec(v);
+  return !!m && Number(m[1]) <= 12 && Number(m[2]) <= 12 && Number(m[1]) !== Number(m[2]);
+};
+/** An Excel date (its serial number), 2026-12-29, day first 29-12-2026, or 12/29/2026 -> YYYY-MM-DD; '' = not a date / unclear. */
 export const dateOf = (v: string): string => {
   if (/^\d{5}(\.\d+)?$/.test(v)) return new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(v)) * DAY_MS).toISOString().slice(0, 10);
   const iso = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T ].*)?$/.exec(v);
   if (iso) return real(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  if (isUnclearDate(v)) return '';
+  const slashed = SLASHED.exec(v);
+  if (slashed && Number(slashed[2]) > 12) return real(Number(slashed[3]), Number(slashed[1]), Number(slashed[2]));
   const dmy = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(v);
   return dmy ? real(Number(dmy[3]), Number(dmy[2]), Number(dmy[1])) : '';
 };
@@ -66,18 +75,19 @@ export const readManualPos = (input: Record<string, unknown>[], today: string): 
     }
     for (const c of MANUAL_PO_COLUMNS) if (cells[c.key].length > MANUAL_PO.TEXT_MAX) bad(`${c.label} is longer than ${MANUAL_PO.TEXT_MAX} characters`);
     const date = dateOf(cells.poDate);
-    if (cells.poDate && !date) bad(`PO Date "${cells.poDate}" is not a date (use 2026-12-29 or 29-12-2026)`);
+    if (isUnclearDate(cells.poDate)) bad(`PO Date "${cells.poDate}" can be read two ways (day or month first): write it as 2026-12-29`);
+    else if (cells.poDate && !date) bad(`PO Date "${cells.poDate}" is not a date (use 2026-12-29 or 29-12-2026)`);
     else if (date && Math.abs(Date.parse(date) - Date.parse(today)) > MANUAL_PO.DATE_DAYS * DAY_MS) bad(`PO Date ${date} is more than a year from today`);
     // one PO = one location and one date
     if (cells.location && cells.location.toLowerCase() !== po.location.toLowerCase()) bad(`Location "${cells.location}" differs from "${po.location}" on the PO's first row`);
     if (date && date !== po.poDate) bad(`PO Date ${date} differs from ${po.poDate || 'the PO\'s first row'}`);
 
     const qty = num(cells.qty), gmv = num(cells.gmv), poValue = num(cells.poValue);
-    if (cells.qty && !(Number.isInteger(qty) && qty > 0 && qty <= MANUAL_PO.QTY_MAX)) bad(`Quantity "${cells.qty}" must be a whole number above 0`);
-    if (cells.gmv && !(gmv > 0 && gmv <= MANUAL_PO.MONEY_MAX)) bad(`Total GMV "${cells.gmv}" must be a number above 0`);
+    if (cells.qty && !(Number.isInteger(qty) && qty > 0 && qty <= MANUAL_PO.QTY_MAX)) bad(`Qty "${cells.qty}" must be a whole number above 0`);
+    if (cells.gmv && !(gmv > 0 && gmv <= MANUAL_PO.MONEY_MAX)) bad(`GMV "${cells.gmv}" must be a number above 0`);
     if (cells.poValue && !(poValue > 0 && poValue <= MANUAL_PO.MONEY_MAX)) bad(`PO Value "${cells.poValue}" must be a number above 0`);
-    if (!cells.labelCode) po.warnings.push(`Row ${row}: Label Code is empty`);
-    if (poValue > gmv) po.warnings.push(`Row ${row}: PO Value is more than Total GMV`);
+    if (!cells.labelCode) po.warnings.push(`Row ${row}: Channel SKU Code is empty`);
+    if (poValue > gmv) po.warnings.push(`Row ${row}: PO Value is more than GMV`);
     if (cells.skuCode && po.lines.some((l) => l.skuCode.toLowerCase() === cells.skuCode.toLowerCase())) po.warnings.push(`Row ${row}: ${cells.skuCode} is on this PO more than once`);
     po.lines.push({
       row, srNo: cells.srNo || String(po.lines.length + 1), productName: cells.productName, skuCode: cells.skuCode, labelCode: cells.labelCode,
@@ -89,7 +99,7 @@ export const readManualPos = (input: Record<string, unknown>[], today: string): 
     for (const l of po.lines) { po.totals.qty += l.qty; po.totals.gmv += l.gmv; po.totals.poValue += l.poValue; }
     po.totals.gmv = round2(po.totals.gmv);
     po.totals.poValue = round2(po.totals.poValue);
-    if (!po.lines.length) po.errors.push(`Row ${total?.row ?? ''}: a Total row with no product rows (Platform and PO Number must be the same as on them)`);
+    if (!po.lines.length) po.errors.push(`Row ${total?.row ?? ''}: a Total row with no product rows (Channel and PO Number must be the same as on them)`);
     else if (total) {
       for (const [k, within] of [['qty', 0], ['gmv', MANUAL_PO.TOTAL_TOLERANCE], ['poValue', MANUAL_PO.TOTAL_TOLERANCE]] as const) {
         const said = total.cells[k];
