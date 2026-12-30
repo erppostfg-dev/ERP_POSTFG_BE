@@ -184,6 +184,7 @@ export const groupAction = async (body: unknown, by: OpwActor): Promise<GroupAns
       if (action === G.PARTIAL && now <= 0) { skip(uid, OPW_GROUP.SKIP.NOTHING_ON_SHELF); continue; }
       const hold = action === G.HOLD ? e.options.find((o) => o.option === O.HOLD && o.feasible && typeof o.days === 'number') : undefined;
       if (action === G.HOLD && !hold) { skip(uid, OPW_GROUP.SKIP.NO_HOLD); continue; }
+      if (hold?.worth === false) { skip(uid, OPW_GROUP.SKIP.HOLD_SMALL); continue; }
       const days = hold?.days ?? 0, holdUntil = hold ? addDays(today, days) : null;
       if (cur?.action === option && (action === G.PARTIAL || (action === G.HOLD ? cur.holdUntil === holdUntil : cur.appointmentDate === date))) { skip(uid, OPW_GROUP.SKIP.SAME); continue; }
       const isOverride = e.recommended !== option;

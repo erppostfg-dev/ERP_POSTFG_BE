@@ -19,6 +19,7 @@ import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } fro
 import { groupAction } from '../modules/po-working/opw-group-actions';
 import { saveDateEdit } from '../modules/po-working/opw-date-edits';
 import { escalatePo } from '../modules/po-working/opw-escalations';
+import { decideOneSku, decideSkus, skuDecisionOf } from '../modules/po-working/opw-sku-decision';
 import { listPartialLines } from '../modules/po-working/opw-partial-lines';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
@@ -149,6 +150,10 @@ router.put(OPW_ROUTES.PICKLIST_SETTINGS, ...userAdmin, answer((req) => savePickl
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));
 router.post(OPW_ROUTES.GROUP_ACTIONS, ...editor, answer((req) => groupAction(req.body, actor(req))));
+// 2026-12-30: decide per SKU (one dispatch per PO, never a split; a record only)
+router.get(OPW_ROUTES.SKU_DECISION_PO, ...viewer, answer((req) => skuDecisionOf(req.params.uid)));
+router.post(OPW_ROUTES.SKU_DECISIONS, ...editor, answer((req) => decideSkus(req.body, actor(req)), 201));
+router.post(OPW_ROUTES.SKU_DECISION_SKU, ...editor, answer((req) => decideOneSku(req.body, actor(req))));
 router.get(OPW_ROUTES.FINAL_PO, ...viewer, answer((req) => finalActionLog(req.params.uid)));
 // board 2026-12-15: escalate a PO (= Priority) / take it back (editors of the page)
 router.post(OPW_ROUTES.ESCALATIONS, ...editor, answer((req) => escalatePo(req.body, actor(req))));

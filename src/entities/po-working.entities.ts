@@ -1014,3 +1014,37 @@ export class OpwPicklist {
   @Column({ name: 'finished_at', type: 'datetime', precision: 6, nullable: true })
   finishedAt: Date | null;
 }
+
+/** Decide per SKU (2026-12-30): what was chosen for each SKU of a final action. One PO = one dispatch, never a split. */
+@Entity({ name: TABLES.OPW_FINAL_ACTION_SKUS })
+@Index('idx_opw_final_action_skus_final', ['finalId'])
+export class OpwFinalActionSku {
+  @PrimaryGeneratedColumn({ name: 'id', type: 'int' })
+  id: number;
+
+  /** opw_final_actions.id (no foreign key, as the other opw tables). */
+  @Column({ name: 'final_id', type: 'int' })
+  finalId: number;
+
+  @Column({ name: 'sku_code', type: 'varchar', length: 100 })
+  skuCode: string;
+
+  /** OPW_SKU_DECISION.CHOICE. */
+  @Column({ name: 'choice', type: 'varchar', length: 20 })
+  choice: string;
+
+  @Column({ name: 'send_qty', type: 'int' })
+  sendQty: number;
+
+  @Column({ name: 'cancel_qty', type: 'int' })
+  cancelQty: number;
+
+  @Column({ name: 'until_day', type: 'date', nullable: true })
+  untilDay: string | null;
+
+  @Column({ name: 'from_code', type: 'varchar', length: 100, nullable: true })
+  fromCode: string | null;
+
+  @Column({ name: 'loss_value', type: 'decimal', precision: 14, scale: 2 })
+  lossValue: string;
+}

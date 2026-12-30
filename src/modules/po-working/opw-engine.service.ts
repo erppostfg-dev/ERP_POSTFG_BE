@@ -198,7 +198,7 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
     };
   });
   return { input: { today, pos, pools, incoming, warehouses, mothers, transferPairs, settings: {
-    transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit,
+    transferDays: settings.transferDays, recallCostPerUnit: settings.recallCostPerUnit, holdMinSavePct: settings.holdMinSavePct, holdMinSaveValue: settings.holdMinSaveValue,
     tieB2b: tieOrderOf(settings.tieOrderB2b) ?? undefined, tieB2c: tieOrderOf(settings.tieOrderB2c) ?? undefined,
   } }, open, overdue };
 };

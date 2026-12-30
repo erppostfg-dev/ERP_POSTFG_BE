@@ -31,7 +31,7 @@ const O = OPW_ENGINE.OPTION;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UID_RE = /^[1-9]\d{0,9}$/;
 
-interface Option { option: string; feasible: boolean; units: number; loss: number | null; days?: number | null; from?: string[] | null }
+interface Option { option: string; feasible: boolean; units: number; loss: number | null; days?: number | null; from?: string[] | null; worth?: boolean }
 interface EngineRow { uid: number; poNumber: string; warehouse: string | null; tag: string; recommended: string | null; options: Option[] }
 interface Problem { field: string; code: string; message: string }
 
