@@ -135,6 +135,10 @@ export const OPW_DEFAULT_SETTINGS = {
   replenishDaysMarketplace: 45,
   /** Cost of recalling one unit (Rs), used in the loss of a "Recall" option. */
   recallCostPerUnit: 6,
+  /** PM design 29 Dec: waiting for inward must save at least this % of the PO value ... */
+  holdMinSavePct: 5,
+  /** ... or this many Rs, whichever is more (waiting only for today's putaway is always fine). */
+  holdMinSaveValue: 20_000,
   /** Days to move stock between our warehouses. */
   transferDays: 2,
   /** A load below this weight (kg) cannot go FTL. */
@@ -165,6 +169,8 @@ export const OPW_SETTING_RANGE: Record<Exclude<keyof OpwSettings, (typeof OPW_TE
   replenishDaysMwhToCwh: { min: 0, max: 120, int: true },
   replenishDaysMarketplace: { min: 0, max: 120, int: true },
   recallCostPerUnit: { min: 0, max: 10_000 },
+  holdMinSavePct: { min: 0, max: 100 },
+  holdMinSaveValue: { min: 0, max: 10_000_000 },
   transferDays: { min: 0, max: 30, int: true },
   ftlMinKg: { min: 0, max: 100_000 },
 };
@@ -211,6 +217,10 @@ export const OPW_ROUTES = {
   PICKLIST_SETTINGS: '/picklists/settings',
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
+  /** 2026-12-30: decide per SKU (one PO; one SKU on many POs). */
+  SKU_DECISION_PO: '/sku-decisions/pos/:uid',
+  SKU_DECISIONS: '/sku-decisions',
+  SKU_DECISION_SKU: '/sku-decisions/sku',
   FINAL_PO: '/final-actions/pos/:uid',
   /** POSTFG-64: one action for a whole group of partial POs. */
   GROUP_ACTIONS: '/group-actions',
@@ -748,13 +758,37 @@ export const OPW_BLOCKER = {
 export type OpwBlocker = (typeof OPW_BLOCKER)[keyof typeof OPW_BLOCKER];
 
 /** One action for a group of partial POs (PM 2026-12-28, POSTFG-64 item 7; modules/po-working/opw-group-actions.ts). */
+/**
+ * Decide per SKU (2026-12-30, PM design P2). No split (user 2026-12-30): a PO goes to the channel once, with what we can send,
+ * and is closed; several picklists are the warehouse's own matter.
+ */
+export const OPW_SKU_DECISION = {
+  CHOICE: { SHIP: 'ship', HOLD: 'hold', TRANSFER: 'transfer', CANCEL: 'cancel' },
+  CHOICES: ['ship', 'hold', 'transfer', 'cancel'],
+  NOTHING_LEFT: 'nothing is left to send', SENDS_NOTHING: 'nothing of the PO would be sent',
+  NO_SKU: 'the SKU is not open on it any more', NOT_POSSIBLE: 'not possible for its stock',
+  NO_TABLE: 'the database update for SKU decisions (migration OpwFinalSkus) has not run yet',
+} as const;
+
+/** Days a channel's own stock lasts per SKU (label only): in-transit reports (Sheet35(2)) / DRR. Channel names as the reports write them. */
+export const OPW_COVER = {
+  DAYS: 7, MIN_DRR: 1, TTL_MS: 60 * 60_000,
+  SHEET: 'Sheet35(2)', ON_HAND: 'SOH', ON_WAY: ['Intransit', 'Dispatched', 'RTS'] as readonly string[],
+  /** The channels whose stock the reports carry. */
+  CHANNELS: ['Amazon', 'Flipkart', 'Myntra', 'Blinkit', 'Zepto', 'Nykaa', 'Instamart'] as readonly string[],
+  /** Our PO channel -> the reports' name (others the same). */
+  PO_CHANNEL: { 'Scootsy Logistics': 'Instamart', 'AMAZON RK WORLD': 'Amazon', 'Flipkart Qcom': 'Flipkart' } as Record<string, string>,
+  /** The sales table's name -> the reports' name (after opw-drr's merges). */
+  SALES_CHANNEL: { 'Swiggy Instamart': 'Instamart' } as Record<string, string>,
+} as const;
+
 export const OPW_GROUP = {
   ACTION: { PLANNING: 'planning', TRANSFER: 'transfer', COPT: 'copt', PARTIAL: 'partial', HOLD: 'hold' },
   /** Override reason of the final actions a group action writes (accuracy shows it). */
   REASON: 'Group action',
   LINK: '/operations/po-working?tab=pos',
   SKIP: {
-    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so', NO_HOLD: 'waiting does not help it in time',
+    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so', NO_HOLD: 'waiting does not help it in time', HOLD_SMALL: 'waiting saves too little (the limit is in Settings)',
   },
   TEXT: {
     COPT: (pos: string[], date: string) => {

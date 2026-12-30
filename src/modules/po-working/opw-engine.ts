@@ -62,7 +62,7 @@ export interface EngineIn {
   warehouses: Map<string, WhRules>;
   mothers: string[];
   /** tieB2b / tieB2c: option order on the same loss (settings tieOrderB2b / tieOrderB2c; Allocate always first). */
-  settings: { transferDays: number; recallCostPerUnit: number; tieB2b?: string[]; tieB2c?: string[] };
+  settings: { transferDays: number; recallCostPerUnit: number; holdMinSavePct?: number; holdMinSaveValue?: number; tieB2b?: string[]; tieB2c?: string[] };
   /** 2026-12-08: transfer days per pair, key `fromto` (warehouse codes); a pair not set = settings.transferDays. */
   transferPairs?: Map<string, number>;
 }
@@ -76,6 +76,8 @@ export interface TimelinePoint { day: string; units: number; value: number; loss
 export interface OptionOut {
   option: OpwOption; feasible: boolean; dispatchDay: string | null; mode: string | null; units: number; value: number; loss: number | null; note: string;
   days: number | null; from: string[]; basis: string; whyNot: string | null;
+  /** false = possible, but waiting saves less than the settings ask for. */
+  worth?: boolean;
 }
 interface Coming { day: string; qty: number; what: string; ref: string | null }
 interface Transfer { from: string; qty: number }
@@ -447,7 +449,11 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const tie: string[] = [O.ALLOCATE, ...((b2b ? input.settings.tieB2b : input.settings.tieB2c) ?? (b2b ? DEFAULT_TIE_B2B : DEFAULT_TIE_B2C))];
     const tieName = b2b ? 'B2B' : 'B2C / D2C';
     const rank = (o: OptionOut) => { const i = tie.indexOf(o.option); return i < 0 ? 99 : i; };
-    const candidates = risk ? [] : options.filter((o) => o.feasible && o.loss !== null && o.units > 0)
+    // PM design 29 Dec: waiting days for inward must save enough against sending what is there now (settings; today's putaway is free)
+    const shipNow = options.find((o) => o.option === O.CANCEL_SHORT && o.feasible && o.units > 0);
+    const holdMin = Math.max(po.orderedValue * (input.settings.holdMinSavePct ?? 0) / 100, input.settings.holdMinSaveValue ?? 0);
+    const tooSmall = (o: OptionOut) => o.option === O.HOLD && !!o.days && !!shipNow && o.loss !== null && shipNow.loss! - o.loss < holdMin;
+    const candidates = risk ? [] : options.filter((o) => o.feasible && o.loss !== null && o.units > 0 && !tooSmall(o))
       .sort((x, y) => (x.loss! - y.loss!) || rank(x) - rank(y));
     const pick = candidates[0] ?? null;
     // why each other option lost (infeasible ones already say why)
@@ -456,6 +462,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       if (risk) o.whyNot = 'The PO is at risk: its stock went to POs it can save';
       else if (o.loss === null) o.whyNot = 'Its loss depends on the channel (DRR, backlog C15): shown, never picked by itself';
       else if (o.units <= 0) o.whyNot = 'Sends nothing';
+      else if (tooSmall(o)) { o.whyNot = `Waiting saves only ${rs(shipNow!.loss! - o.loss)}, below the ${rs(holdMin)} needed to wait (Settings)`; o.worth = false; }
       else if (pick && o.loss > pick.loss! + 0.005) o.whyNot = `Loses ${rs(o.loss - pick.loss!)} more than ${labelOf(pick)}`;
       else if (pick) o.whyNot = `Same loss as ${labelOf(pick)}; the ${tieName} order in Masters & settings puts ${labelOf(pick)} first`;
     }
