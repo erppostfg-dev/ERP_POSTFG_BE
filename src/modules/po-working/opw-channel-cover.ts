@@ -60,6 +60,11 @@ const channelStock = async (): Promise<Map<string, ChannelStock>> => {
   loading ??= load().finally(() => { loading = null; });
   return loading;
 };
+/** The label never holds up the panel: a first read slower than this = no days left this time (the read goes on for the next one). */
+const stockInTime = (): Promise<Map<string, ChannelStock> | null> => new Promise((resolve) => {
+  const t = setTimeout(() => resolve(null), OPW_COVER.WAIT_MS);
+  channelStock().then(resolve, () => resolve(null)).finally(() => clearTimeout(t));
+});
 /** Tests: the stock to use (null = read again). */
 export const setChannelStock = (stock: Map<string, ChannelStock> | null): void => { cache = stock ? { at: Date.now(), stock } : null; };
 
@@ -69,7 +74,8 @@ export const coverOf = async (poChannel: string | null, skus: string[]): Promise
   const channel = OPW_COVER.PO_CHANNEL[poChannel ?? ''] ?? poChannel;
   if (!channel || !OPW_COVER.CHANNELS.includes(channel)) return out;
   try {
-    const [stock, drr] = await Promise.all([channelStock(), drrToday()]);
+    const [stock, drr] = await Promise.all([stockInTime(), drrToday()]);
+    if (!stock) return out;
     for (const sku of skus) {
       const s = stock.get(key(channel, sku));
       const rate = (drr.skus.get(sku.trim().toLowerCase())?.byChannel ?? [])

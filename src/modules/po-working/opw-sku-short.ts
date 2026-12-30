@@ -51,13 +51,14 @@ export const latestRun = async () => (await AppDataSource.query<Raw[]>(
   `SELECT id, load_id, DATE_FORMAT(run_day, '%Y-%m-%d') run_day, DATE_FORMAT(data_day, '%Y-%m-%d') data_day FROM ${TABLES.OPW_ENGINE_RUNS} WHERE status = ? ORDER BY id DESC LIMIT 1`,
   [OPW_ENGINE.STATUS.DONE]))[0];
 
-/** Every PO of the run that still needs the warehouse (not done / not a mother warehouse), in the engine's order. */
-export const enginePos = async (runId: number, only?: { warehouse: string; sku: string }): Promise<EnginePo[]> => {
+/** Every PO of the run that still needs the warehouse (not done / not a mother warehouse), in the engine's order; `uids` = only these. */
+export const enginePos = async (runId: number, only?: { warehouse: string; sku: string }, uids?: number[]): Promise<EnginePo[]> => {
+  if (uids && !uids.length) return [];
   const rows = await AppDataSource.query<Raw[]>(
     `SELECT e.id, e.po_uid, e.po_number, e.facility_code, e.tag, p.channel, JSON_UNQUOTE(JSON_EXTRACT(e.detail, '$.lastDispatch')) ld, JSON_EXTRACT(e.detail, '$.lines') ln
        FROM ${TABLES.OPW_ENGINE_POS} e LEFT JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = e.po_uid
-      WHERE e.run_id = ? AND e.tag NOT IN (${OPW_SKU_SHORT.SKIP_TAGS.map(() => '?').join(',')})${only ? ' AND BINARY e.facility_code = ?' : ''}
-      ORDER BY e.id`, [runId, ...OPW_SKU_SHORT.SKIP_TAGS, ...(only ? [only.warehouse] : [])]);
+      WHERE e.run_id = ? AND e.tag NOT IN (${OPW_SKU_SHORT.SKIP_TAGS.map(() => '?').join(',')})${only ? ' AND BINARY e.facility_code = ?' : ''}${uids ? ` AND e.po_uid IN (${uids.map(() => '?').join(',')})` : ''}
+      ORDER BY e.id`, [runId, ...OPW_SKU_SHORT.SKIP_TAGS, ...(only ? [only.warehouse] : []), ...(uids ?? [])]);
   return rows.map((r) => ({
     id: num(r.id), uid: num(r.po_uid), poNumber: txt(r.po_number), channel: r.channel === null ? null : txt(r.channel), warehouse: txt(r.facility_code), tag: txt(r.tag),
     lastDispatch: r.ld === null || r.ld === 'null' ? null : day(r.ld), lines: jsonOf<Line[]>(r.ln, []).filter((l) => !only || l.sku === only.sku),
