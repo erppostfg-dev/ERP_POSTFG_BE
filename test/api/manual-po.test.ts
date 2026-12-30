@@ -40,7 +40,7 @@ const check = async (list: Record<string, string>[], facilities?: Record<string,
 const apply = (b: object, who = admin) => api().post(V).set('Cookie', who.cookie).send(b);
 
 describe('who may use it', () => {
-  it('format for viewers of PO Review; check + save need edit on PO Review and PO Overview; the switch is admin only', async () => {
+  it('format for viewers of PO Overview; check + save need edit on it; the switch is admin only', async () => {
     await api().get(`${V}/format`).expect(401);
     const viewer = await loginAs('viewer');
     const f = (await api().get(`${V}/format`).set('Cookie', viewer.cookie).expect(200)).body.data;
