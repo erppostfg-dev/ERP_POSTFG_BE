@@ -26,6 +26,7 @@ export * from './monitor';
 export * from './logging';
 export * from './mail-lists';
 export * from './manual-upload';
+export * from './manual-po';
 export * from './margin-approval';
 export * from './masters';
 export * from './po-issues';
