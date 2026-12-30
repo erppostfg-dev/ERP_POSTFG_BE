@@ -32,7 +32,7 @@ export interface OpenPoRow {
   /** Step 4: PO Overview's Pick List No (team), every mode the lane has (cheapest first), the channel's fill rules. */
   pickListNo: string | null; facilityId: number | null; lanes: { mode: string; days: number }[];
   minFillPct: number | null; partialAllowed: boolean | null;
-  uniware: { lines: number; total: number; allocated: number; unallocated: number; inProcess: number; complete: number; cancelled: number } | null;
+  uniware: { lines: number; total: number; allocated: number; unallocated: number; inProcess: number; complete: number; cancelled: number; unfulfillable: number } | null;
 }
 
 type Raw = Record<string, unknown>;
@@ -104,13 +104,13 @@ const soLinesByPo = async (poNumbers?: string[]): Promise<{ dataDay: string | nu
   if (!load) return { dataDay: null, loadId: null, map };
   const rows = await AppDataSource.query<Raw[]>(
     `SELECT po_number, facility_code, COUNT(*) n, SUM(total_qty) total, SUM(allocated_qty) allocated, SUM(unallocated_qty) unallocated,
-            SUM(in_process_qty) in_process, SUM(complete_qty) complete, SUM(cancelled_qty) cancelled
+            SUM(in_process_qty) in_process, SUM(complete_qty) complete, SUM(cancelled_qty) cancelled, SUM(unfulfillable_qty) unfulfillable
        FROM ${TABLES.OPW_SO_LINES} WHERE load_id = ?${poNumbers ? ` AND po_number IN (${placeholders(poNumbers.length)})` : ''}
       GROUP BY po_number, facility_code`, [load.id, ...(poNumbers ?? [])]);
   for (const r of rows) {
     map.set(`${txt(r.po_number)}\u0001${txt(r.facility_code)}`, {
       lines: num(r.n), total: num(r.total), allocated: num(r.allocated), unallocated: num(r.unallocated),
-      inProcess: num(r.in_process), complete: num(r.complete), cancelled: num(r.cancelled),
+      inProcess: num(r.in_process), complete: num(r.complete), cancelled: num(r.cancelled), unfulfillable: num(r.unfulfillable),
     });
   }
   return { dataDay: day(load.data_day), loadId: load.id, map };

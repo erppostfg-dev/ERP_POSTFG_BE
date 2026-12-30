@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
+import { forgetAccess } from '../../src/modules/auth/access.service';
 import { closeDb, insert, resetDb, rows as dbRows } from '../helpers/db';
 import { covers } from '../helpers/routes';
 import { istToday } from '../../src/modules/intransit/input-store';
@@ -72,19 +73,23 @@ describe('Transfers tab', () => {
 });
 
 /*
- * POSTFG-64 item 3 (2026-12-28): ticked transfers become D2C internal transfer drafts. MUM2 + HYP_MUM share a city (draft at
- * once), GGN is another city (Approvals first). The draft is made by the D2C module itself, so its rows are checked too.
+ * POSTFG-64 item 3 (2026-12-28): ticked transfers become D2C internal transfer drafts. PM 2026-12-30: Planning's / an approver's
+ * own transfers = a draft at once, same city or not; the warehouse team's (View is enough) wait for Planning on Approvals. The draft is made by the D2C module itself, so its rows are checked too.
  */
 describe('Transfers -> D2C drafts', () => {
   const A = '/api/v1/approvals/transfer-requests';
   const row = (sku: string, from = 'MUM_WAREHOUSE2') => ({ from, to: 'GGN_WAREHOUSE', sku });
-  let editor: TestLogin, manager: TestLogin, runId: number;
+  let editor: TestLogin, manager: TestLogin, warehouse: TestLogin, runId: number;
   const post = (items: unknown[], run = runId, who = editor) => api().post(`${V}/transfers/drafts`).set('Cookie', who.cookie).send({ runId: run, items });
   const drafts = () => dbRows<{ facility: string; channel: string; transferStage: string; transferCode: string; specialRemarksCOPT: string }>('SELECT * FROM master_purchase_orders WHERE transferCode IS NOT NULL');
 
   beforeEach(async () => {
     editor = await loginAs('operations-manager', { email: 'planner@mcaffeine.com' });
     manager = await loginAs('operations-manager', { email: 'manager@mcaffeine.com' });
+    warehouse = await loginAs('warehouse-manager', { email: 'wh@mcaffeine.com' });
+    // what an admin sets in Users & Roles at the release
+    await dbRows("INSERT INTO page_permissions (role, page_slug, access_level) VALUES ('warehouse-manager', '/operations/po-working', 'viewer'), ('demand-planner', '/approvals', 'viewer') ON DUPLICATE KEY UPDATE access_level = 'viewer'");
+    forgetAccess();
     const now = new Date();
     const wh = (code: string, city: string) => insert('master_facilities', { code, name: code, is_active: 1, source: 'manual', uniware_export: 0, intransit_type: 'MWH', pickup_location: city, allow_internal_transfer: 1 });
     const mum = await wh('MUM_WAREHOUSE2', 'Mumbai'), ggn = await wh('GGN_WAREHOUSE', 'Gurgaon'), hyp = await wh('HYP_B2B_GGN', 'gurgaon');
@@ -109,7 +114,7 @@ describe('Transfers -> D2C drafts', () => {
     expect(await drafts()).toHaveLength(0);
   });
 
-  it('same city: one draft per route with the suggested qty, and never a second one', async () => {
+  it('an approver: one draft per route with the suggested qty, and never a second one', async () => {
     const [r] = (await post([row('SKU-A', 'HYP_B2B_GGN'), row('SKU-B', 'HYP_B2B_GGN')]).expect(201)).body.data.results;
     expect(r).toMatchObject({ status: 'created', units: 10, error: null });
     const made = await drafts();
@@ -137,28 +142,40 @@ describe('Transfers -> D2C drafts', () => {
     expect(list.find((x) => x.sku === 'SKU-X')?.status).toBe('suggested');
   });
 
-  it('another city: waits on Approvals; not the asker, not a viewer; approve makes the draft once', async () => {
+  it('Planning side, another city: no approval, the draft is made at once', async () => {
     const [r] = (await post([row('SKU-A')]).expect(201)).body.data.results;
-    expect(r).toMatchObject({ status: 'pending', transferCode: null });
+    expect(r).toMatchObject({ status: 'created', units: 20, error: null });
+    expect(await drafts()).toHaveLength(1);
+    expect((await api().get(A).set('Cookie', manager.cookie).expect(200)).body.data).toMatchObject({ open: 0, items: [] });
+  });
+
+  it('the warehouse asks with View only, same city too: waits for Planning; approve makes the draft once', async () => {
+    const flags = async (who: TestLogin) => { const { mayAsk, direct } = (await api().get(`${V}/transfers`).set('Cookie', who.cookie).expect(200)).body.data as { mayAsk: boolean; direct: boolean }; return [mayAsk, direct]; };
+    expect([await flags(warehouse), await flags(editor), await flags(viewer)]).toEqual([[true, false], [false, true], [false, false]]);
+    const asked = (await post([row('SKU-A'), row('SKU-A', 'HYP_B2B_GGN')], runId, warehouse).expect(201)).body.data.results as { id: number; from: string; status: string }[];
+    expect(asked.map((x) => x.status)).toEqual(['pending', 'pending']);
     expect(await drafts()).toHaveLength(0);
-    expect((await post([row('SKU-A')]).expect(201)).body.data.results).toEqual([]);
-    const seen = (await api().get(A).set('Cookie', manager.cookie).expect(200)).body.data;
-    expect(seen).toMatchObject({ open: 1, items: [{ id: r.id, from: 'MUM_WAREHOUSE2', units: 20, canDecide: true }] });
-    await api().post(`${A}/${r.id}/approve`).set('Cookie', editor.cookie).send({}).expect(403);
-    await api().post(`${A}/${r.id}/approve`).set('Cookie', viewer.cookie).send({}).expect(403);
-    const ok = (await api().post(`${A}/${r.id}/approve`).set('Cookie', manager.cookie).send({}).expect(200)).body.data;
+    expect((await post([row('SKU-A')], runId, warehouse).expect(201)).body.data.results).toEqual([]);
+    const planner = await loginAs('demand-planner', { email: 'dp@mcaffeine.com' });
+    const id = asked.find((x) => x.from === 'MUM_WAREHOUSE2')!.id;
+    expect((await api().get(A).set('Cookie', planner.cookie).expect(200)).body.data).toMatchObject({ open: 2 });
+    await api().post(`${A}/${id}/approve`).set('Cookie', warehouse.cookie).send({}).expect(403);
+    await api().post(`${A}/${id}/approve`).set('Cookie', viewer.cookie).send({}).expect(403);
+    const ok = (await api().post(`${A}/${id}/approve`).set('Cookie', planner.cookie).send({}).expect(200)).body.data;
     expect(ok.status).toBe('created');
     expect((await drafts()).map((d) => d.transferCode)).toEqual([ok.transferCode]);
-    await api().post(`${A}/${r.id}/approve`).set('Cookie', manager.cookie).send({}).expect(409);
+    await api().post(`${A}/${id}/approve`).set('Cookie', manager.cookie).send({}).expect(409);
     expect(await drafts()).toHaveLength(1);
+    // the rest of the page stays view only for the warehouse
+    await api().post(`${V}/group-actions`).set('Cookie', warehouse.cookie).send({ action: 'transfer', runId, uids: [1] }).expect(403);
   });
 
   it('reject needs a reason, makes nothing, and the transfer can be asked again', async () => {
-    const [r] = (await post([row('SKU-A')]).expect(201)).body.data.results;
+    const [r] = (await post([row('SKU-A')], runId, warehouse).expect(201)).body.data.results;
     await api().post(`${A}/${r.id}/reject`).set('Cookie', manager.cookie).send({}).expect(400);
     expect((await api().post(`${A}/${r.id}/reject`).set('Cookie', manager.cookie).send({ remark: 'Too late' }).expect(200)).body.data).toMatchObject({ status: 'rejected', remark: 'Too late' });
     expect(await drafts()).toHaveLength(0);
-    expect((await post([row('SKU-A')]).expect(201)).body.data.results[0].status).toBe('pending');
+    expect((await post([row('SKU-A')], runId, warehouse).expect(201)).body.data.results[0].status).toBe('pending');
     await api().post(`${A}/999/approve`).set('Cookie', manager.cookie).send({}).expect(404);
   });
 });

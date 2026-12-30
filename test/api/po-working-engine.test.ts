@@ -59,10 +59,14 @@ describe('engine (pure)', () => {
     expect([small.recommended, hold(small)?.worth]).toEqual(['cancel_short', false]);
     // PTL 3 days: sent today = day 3, after the hold = day 6
     const late = run({ poDate: at(-5) }, { deliveryTargetDays: 10 });
-    expect([late.recommended, hold(late)?.worth, hold(late)?.whyNot]).toEqual(['cancel_short', false, `Waiting lands on ${at(6)}, after the delivery target ${at(5)} (Settings)`]);
+    expect([late.recommended, hold(late)?.worth, hold(late)?.whyNot]).toEqual(['cancel_short', false, `Waiting lands on ${at(6)}, after the delivery target ${at(5)}`]);
     expect(run({ poDate: at(-4) }, { deliveryTargetDays: 10 }).recommended).toBe('hold'); // lands on the target day
     expect(run({ poDate: at(-20) }, { deliveryTargetDays: 10 }).recommended).toBe('hold'); // past its target either way
     expect(run({ poDate: at(-5) }, { deliveryTargetDays: 0 }).recommended).toBe('hold'); // no target
+    // the channel's own days (Blinkit 9) win over the setting; the wait is packed in parts, dispatched together
+    expect(run({ poDate: at(-4), targetDays: 9 }, { deliveryTargetDays: 10 }).recommended).toBe('cancel_short');
+    expect(run({ poDate: at(-5), targetDays: 12 }, { deliveryTargetDays: 10 }).recommended).toBe('hold');
+    expect(hold(run({}, {}))?.note).toContain('Pack the 500 on the shelf now, dispatch all together');
   });
 
   it('a channel about to run out = Critical and gets the stock before an earlier PO', () => {

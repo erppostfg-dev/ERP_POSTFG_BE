@@ -607,9 +607,11 @@ export const OPW_TRANSFERS = {
   STATUS: { SUGGESTED: 'suggested', WAITING: 'waiting', IN_TRANSFER: 'in_transfer' },
   /** opw_transfer_requests.status (2026-12-28, POSTFG-64). */
   REQUEST: { PENDING: 'pending', CREATING: 'creating', CREATED: 'created', REJECTED: 'rejected', FAILED: 'failed' },
-  /** PM 2026-12-30: Planning approves transfers between cities. */
+  /** PM 2026-12-30: these people approve a transfer, so their own needs no approval; anyone else's waits for them (same city too). */
   APPROVER_ROLES: ['demand-planner', 'operations-manager', 'admin', 'developer'] as readonly string[],
-  WHY: { ROLE: 'transfers between cities are approved by Demand Planner, Operations Manager or Admin', ASKED: 'you asked for this transfer' },
+  /** May ask for a transfer with only View on the page (the warehouse team). */
+  REQUESTER_ROLES: ['warehouse-executive', 'warehouse-manager'] as readonly string[],
+  WHY: { ROLE: 'transfers are approved by Demand Planner, Operations Manager or Admin', ASKED: 'you asked for this transfer' },
   MAX_ITEMS: 500, LIST_MAX: 200, REMARK_MAX: 500,
   /** Open D2C transfers looked at (PO date), and when a claim left by a crash may be taken again. */
   OPEN_DAYS: 60, STUCK_MS: 5 * 60_000,
