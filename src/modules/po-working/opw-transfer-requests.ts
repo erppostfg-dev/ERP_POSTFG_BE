@@ -9,8 +9,8 @@ import { listTransfers } from './opw-transfers';
 
 /*
  * Open PO Working > Transfers -> D2C internal transfer DRAFTS (2026-12-28, PM POSTFG-64 item 3). The planner ticks suggested
- * transfers; one draft per route (from -> to). Same city (Masters > Warehouses) = made at once; another city = a request on
- * Approvals, made when approved. The draft itself is made by the D2C module's own createFromForm (its checks, routes,
+ * transfers; one draft per route (from -> to). Asked by Planning / an approver = made at once; by anyone
+ * else (the warehouse team) = a request on Approvals, made when approved (PM 2026-12-30; was: by same / another city). The draft itself is made by the D2C module's own createFromForm (its checks, routes,
  * references, logs): nothing is sent to Uniware here, that stays the D2C tab's 'Create sale order'.
  * Never twice: a row is claimed ('creating') before the draft is made, and the draft carries 'Open PO Working #<id>' in its
  * remarks, so a claim left by a crash finds its draft instead of making a second one.
@@ -25,6 +25,8 @@ const lane = (from: string, to: string) => `${from} -> ${to}`;
 const LOCK = 'opw-transfer-requests';
 const tagOf = (id: number) => `Open PO Working #${id}`;
 export interface TransferActor extends OpwActor { roles: string[] }
+/** Their own transfers need no approval. */
+export const transfersDirect = (roles: readonly string[]): boolean => roles.some((x) => OPW_TRANSFERS.APPROVER_ROLES.includes(x));
 export interface RequestSku { sku: string; productName: string | null; qty: number; pos: number }
 
 /** Why the draft was refused, in the D2C module's own words. */
@@ -86,8 +88,9 @@ export const listTransfersWithState = async () => {
   return { ...list, rows: list.rows.map((r) => { const s = stateOf(r.from, r.to, r.sku); return { ...r, status: s.status, coveredBy: s.code, sameCity: isSameCity(city.get(r.from), city.get(r.to)) }; }) };
 };
 
-/** POST /po-working/transfers/drafts { runId, items: [{ from, to, sku }] } (editor): one draft / request per route; quantities are the run's own. */
-export const requestTransferDrafts = async (body: unknown, by: OpwActor) => {
+/** POST /po-working/transfers/drafts { runId, items: [{ from, to, sku }] } (editor, or the warehouse team): one draft / request per route; quantities are the run's own. */
+export const requestTransferDrafts = async (body: unknown, by: TransferActor) => {
+  const direct = transfersDirect(by.roles);
   const b = (body && typeof body === 'object' ? body : {}) as { runId?: unknown; items?: unknown };
   const items = Array.isArray(b.items) ? b.items as Raw[] : [];
   if (!items.length || items.length > OPW_TRANSFERS.MAX_ITEMS) {
@@ -118,13 +121,13 @@ export const requestTransferDrafts = async (body: unknown, by: OpwActor) => {
       if (skus.some((s) => stateOf(from, to, s.sku).status !== OPW_TRANSFERS.STATUS.SUGGESTED)) throw appError(ERROR_CODES.OPW_TRANSFER_BUSY, lane(from, to));
       const res = await qr.query(
         `INSERT INTO ${TABLES.OPW_TRANSFER_REQUESTS} (from_code, to_code, same_city, run_id, skus, units, value_saved, status, requested_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [from, to, sameCity ? 1 : 0, list.run.id, JSON.stringify(skus), units, rows.reduce((x, r) => x + r.valueSaved, 0).toFixed(2), sameCity ? S.CREATING : S.PENDING, by.id]) as { insertId: number };
+        [from, to, sameCity ? 1 : 0, list.run.id, JSON.stringify(skus), units, rows.reduce((x, r) => x + r.valueSaved, 0).toFixed(2), direct ? S.CREATING : S.PENDING, by.id]) as { insertId: number };
       id = Number(res.insertId);
     } finally {
       await qr.query(`SELECT RELEASE_LOCK('${LOCK}')`).catch(() => undefined);
       await qr.release();
     }
-    const made = sameCity ? await makeDraft({ id, from, to, skus }, by, S.FAILED) : null;
+    const made = direct ? await makeDraft({ id, from, to, skus }, by, S.FAILED) : null;
     results.push({ from, to, id, units, status: !made ? S.PENDING : 'error' in made ? S.FAILED : S.CREATED,
       transferCode: made && 'code' in made ? made.code : null, reference: made && 'code' in made ? made.reference : null, error: made && 'error' in made ? made.error : null });
   }
@@ -136,7 +139,7 @@ export const requestTransferDrafts = async (body: unknown, by: OpwActor) => {
 const mayDecide = (r: { status: string; requestedBy: number | null; statusAt: Date }, a: TransferActor): string | null => {
   const stuck = r.status === S.CREATING && Date.now() - r.statusAt.getTime() > OPW_TRANSFERS.STUCK_MS;
   if (r.status !== S.PENDING && !stuck) return `it is ${r.status}`;
-  if (!a.roles.some((x) => OPW_TRANSFERS.APPROVER_ROLES.includes(x))) return OPW_TRANSFERS.WHY.ROLE;
+  if (!transfersDirect(a.roles)) return OPW_TRANSFERS.WHY.ROLE;
   return r.requestedBy === a.id ? OPW_TRANSFERS.WHY.ASKED : null;
 };
 

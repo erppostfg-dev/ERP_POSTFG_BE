@@ -14,10 +14,12 @@ import { addDays, daysBetween } from './opw-open-pos';
  *   Critical = ceiling hit: the PO must leave today / only Air still reaches / no mode reaches (appointment at risk).
  *   Priority = escalated, or no spare day (dispatch = working date), or working today with dispatch in 1-2 days.
  *   Normal   = the rest (no deadline included).
- * Channel OOS risk (section 10) is not here: it needs channel stock + DRR (backlog C15).
+ *   Channel runs out of an SKU of the PO within OPW_COVER.DAYS days (2026-12-30, opw-channel-cover.ts) = Critical too.
  */
 
 export interface DateEdit { date: string; by: string | null; at: string }
+/** The SKU the channel runs out of first (days left), `more` = other SKUs of the PO under the limit too. */
+export interface ChannelOut { sku: string; days: number; more: number }
 export interface DatePlanIn {
   deadline: string | null;
   /** Modes of the lane with their days (any order); a pickup PO has [{ mode: 'Pickup', days: 0 }]. */
@@ -25,6 +27,7 @@ export interface DatePlanIn {
   escalated: boolean;
   workingEdit?: DateEdit | null;
   dispatchEdit?: DateEdit | null;
+  channelOut?: ChannelOut | null;
 }
 export interface DatePlan {
   workingDate: string | null; dispatchDate: string | null;
@@ -41,6 +44,7 @@ export interface DatePlan {
   noLane: boolean;
   /** Why the PO is Critical (codes of OPW_DATES.CRITICAL), empty = not critical. */
   critical: string[];
+  channelOut: ChannelOut | null;
   poClass: OpwClass; classReason: string;
 }
 
@@ -94,12 +98,14 @@ export const planDates = (p: DatePlanIn, today: string): DatePlan => {
   if (p.deadline && leaves && leaves <= today) critical.push(C.DISPATCH_TODAY);
   if (mode === OPW_DATES.AIR) critical.push(C.AIR_ONLY);
   if (noMode) critical.push(C.APPOINTMENT_AT_RISK);
+  const channelOut = p.channelOut ?? null;
+  if (channelOut) critical.push(C.CHANNEL_OUT);
 
   let poClass: OpwClass;
   let classReason: string;
   if (critical.length) {
     poClass = OPW_CLASS.CRITICAL;
-    classReason = critical.map((c) => OPW_DATES.CRITICAL_TEXT[c]).join(' · ');
+    classReason = critical.map((c) => (c === C.CHANNEL_OUT && channelOut ? OPW_DATES.CHANNEL_OUT_TEXT(channelOut.sku, channelOut.days, channelOut.more) : OPW_DATES.CRITICAL_TEXT[c])).join(' · ');
   } else {
     const why: string[] = [];
     if (p.escalated) why.push('Escalated by a planner');
@@ -113,7 +119,7 @@ export const planDates = (p: DatePlanIn, today: string): DatePlan => {
   }
   return {
     workingDate, dispatchDate, calcWorking, calcDispatch, workingEdit, dispatchEdit, pickup,
-    mode, modeDays, needsApproval: mode === OPW_DATES.AIR, noMode, noLane, critical, poClass, classReason,
+    mode, modeDays, needsApproval: mode === OPW_DATES.AIR, noMode, noLane, critical, channelOut, poClass, classReason,
   };
 };
 

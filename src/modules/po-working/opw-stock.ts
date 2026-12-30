@@ -74,6 +74,9 @@ export const expiryOf = (v: string): { date: string | null; bad: boolean } => {
   return { date: null, bad: true };
 };
 
+/** Uniware's export puts a ` before a long all-digit PO number (Blinkit) so Excel keeps every digit: not part of the number. */
+const poNumberOf = (v: string): string => v.trim().replace(/^[`']+/, '').trim();
+
 /** Uniware order time (IST) as MySQL text, or null. */
 const orderAtOf = (v: string): string | null => {
   const s = v.trim();
@@ -159,14 +162,15 @@ export const parseStockFiles = (texts: { shelfwise: string; snapshot: string; sa
   const closedMap = new Map<string, ParsedStock['closedPos'][number]>();
   const soRows = eachRecord(texts.saleOrders, OPW_STOCK.FILES.SALE_ORDERS, O, (r) => {
     const status = r[O.STATUS].toUpperCase();
-    if (closed.has(status) && r[O.CODE] && r[O.PO]) {
-      const k = `${r[O.PO]}\u0001${r[O.FACILITY]}`;
-      if (!closedMap.has(k)) closedMap.set(k, { po: r[O.PO], facility: r[O.FACILITY] || null, code: r[O.CODE], status });
+    const po = poNumberOf(r[O.PO]);
+    if (closed.has(status) && r[O.CODE] && po) {
+      const k = `${po}\u0001${r[O.FACILITY]}`;
+      if (!closedMap.has(k)) closedMap.set(k, { po, facility: r[O.FACILITY] || null, code: r[O.CODE], status });
     }
     if (closed.has(status) || !r[O.CODE] || !r[O.SKU]) return;
-    pos.add(r[O.PO]);
+    pos.add(po);
     soLines.push({
-      code: r[O.CODE], po: r[O.PO], sku: r[O.SKU], channelProduct: r[O.CHANNEL_PRODUCT] || null, channel: r[O.CHANNEL] || null,
+      code: r[O.CODE], po, sku: r[O.SKU], channelProduct: r[O.CHANNEL_PRODUCT] || null, channel: r[O.CHANNEL] || null,
       facility: r[O.FACILITY] || null, status, orderAt: orderAtOf(r[O.ORDER_AT]), total: int(r[O.TOTAL]), unallocated: int(r[O.UNALLOCATED]),
       unfulfillable: int(r[O.UNFULFILLABLE]), allocated: int(r[O.ALLOCATED]), cancelled: int(r[O.CANCELLED]), inProcess: int(r[O.IN_PROCESS]),
       complete: int(r[O.COMPLETE]),

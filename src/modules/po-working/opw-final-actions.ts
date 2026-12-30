@@ -4,7 +4,7 @@ import { ERROR_CODES, errorMessage, OPW_ENGINE, OPW_FINAL, OPW_OPEN, OPW_STOCK, 
 import { appError } from '../../utils/AppError';
 import { istToday } from '../intransit/input-store';
 import { latestDoneRun, requestEngineRun } from './opw-engine.service';
-import { currentFinals, FINAL_COLUMNS, opwFinalBriefOf, opwTableExists, type OpwFinalBrief } from './opw-final-read';
+import { anySkuCancelled, currentFinals, FINAL_COLUMNS, opwFinalBriefOf, opwTableExists, type OpwFinalBrief } from './opw-final-read';
 import type { OpwActor } from './opw-masters.service';
 import { addDays } from './opw-open-pos';
 import { readOpwSettings, reasonsOf } from './opw-settings.service';
@@ -31,7 +31,7 @@ const O = OPW_ENGINE.OPTION;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const UID_RE = /^[1-9]\d{0,9}$/;
 
-interface Option { option: string; feasible: boolean; units: number; loss: number | null; days?: number | null; from?: string[] | null }
+interface Option { option: string; feasible: boolean; units: number; loss: number | null; days?: number | null; from?: string[] | null; worth?: boolean }
 interface EngineRow { uid: number; poNumber: string; warehouse: string | null; tag: string; recommended: string | null; options: Option[] }
 interface Problem { field: string; code: string; message: string }
 
@@ -97,9 +97,12 @@ export const writeRows = async (m: EntityManager, rows: FinalRow[], by: OpwActor
       ]));
   }
 };
-/** Cancel short qty came in or went out: the engine's split changes, so it runs again (in the background). */
-export const rerunIfSplitMoves = (rows: FinalRow[], before: Map<number, OpwFinalBrief>) => {
-  if (rows.some((r) => r.action === O.CANCEL_SHORT || before.get(r.e.uid)?.action === O.CANCEL_SHORT)) requestEngineRun(OPW_ENGINE.TRIGGER.FINAL_ACTION);
+/** Cancel short qty or a cancelled SKU came in or went out: the engine's split changes, so it runs again (in the background). */
+export const rerunIfSplitMoves = async (rows: FinalRow[], before: Map<number, OpwFinalBrief>) => {
+  if (!rows.length) return;
+  const moves = rows.some((r) => r.action === O.CANCEL_SHORT || before.get(r.e.uid)?.action === O.CANCEL_SHORT)
+    || await anySkuCancelled([...before.values(), ...(await currentFinals(rows.map((r) => r.e.uid))).values()].map((f) => f.id));
+  if (moves) requestEngineRun(OPW_ENGINE.TRIGGER.FINAL_ACTION);
 };
 
 /** The run the screen showed must still be the newest good one. */
@@ -173,7 +176,7 @@ export const takeFinalAction = async (body: unknown, by: OpwActor) => {
     isOverride, reason: isOverride ? reason : null, remark, source: OPW_FINAL.SOURCE.SINGLE,
   };
   await AppDataSource.transaction((m) => writeRows(m, [row], by));
-  rerunIfSplitMoves([row], before);
+  await rerunIfSplitMoves([row], before);
   return { final: (await currentFinals([e.uid])).get(e.uid) ?? null };
 };
 
@@ -212,7 +215,7 @@ export const acceptRecommended = async (body: unknown, by: OpwActor) => {
       isOverride: false, reason: null, remark: null, source: OPW_FINAL.SOURCE.BULK });
   }
   if (rows.length) await AppDataSource.transaction((m) => writeRows(m, rows, by));
-  rerunIfSplitMoves(rows, before);
+  await rerunIfSplitMoves(rows, before);
   return { saved: rows.length, skipped };
 };
 

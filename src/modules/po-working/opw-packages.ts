@@ -28,7 +28,9 @@ export interface OpwUniwareState {
   rtsSeenAt: Date | null; dispatchDate: string | null; deliveredDate: string | null; trackingLink: string | null; changedAt: Date | null;
 }
 /** The Uniware daily file's numbers of a PO (OpenPoRow.uniware). */
-export interface OpwDaily { allocated: number; unallocated: number; inProcess: number; complete: number }
+export interface OpwDaily { allocated: number; unallocated: number; inProcess: number; complete: number;
+  /** Ordered with no stock yet: Uniware does not count these as unallocated. */
+  unfulfillable?: number }
 
 /** "PROCESSING | SP/1 PACKED, SP/2 CREATED" -> sale order status + packages (code may hold '/', status = last word). */
 const packagesOf = (text: string | null): OpwPackage[] => {
@@ -131,13 +133,13 @@ export const poStatusOf = (s: OpwUniwareState | undefined, daily: OpwDaily | nul
 
 /**
  * Nothing left to do on the PO (PM 2026-12-28): cancelled, or every shipment at RTS or further AND no units left over (Uniware's
- * own count, else the daily file's unallocated qty); the left-over given up by the final action 'cancel short qty' counts as none.
+ * own count, else the daily file's units not allocated / with no stock yet: they get their own package later, PM 2026-12-30); the left-over given up by the final action 'cancel short qty' counts as none.
  */
 export const isComplete = (info: OpwPoStatusInfo, s: OpwUniwareState | undefined, daily: OpwDaily | null, finalAction: string | null): boolean => {
   if (!OPW_COMPLETE.STATUSES.includes(info.status)) return false;
   if (info.status === OPW_PO_STATUS.STATUS.CANCELLED || uniwareSent(s)) return true;
   if (s?.packagesCut) return false; // more packages than the stored text holds: the lowest is not known
-  return finalAction === OPW_ENGINE.OPTION.CANCEL_SHORT || (info.leftUnits === 0 && !(daily && daily.unallocated > 0));
+  return finalAction === OPW_ENGINE.OPTION.CANCEL_SHORT || (info.leftUnits === 0 && !(daily && daily.unallocated + (daily.unfulfillable ?? 0) > 0));
 };
 
 /** Package codes on the picklists POST_FG made in Uniware (one read for the whole list). */

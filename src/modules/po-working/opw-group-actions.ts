@@ -13,7 +13,7 @@ import type { OpwActor } from './opw-masters.service';
 import { addDays } from './opw-open-pos';
 import { afterPlanningRequest, readPlanningSettings } from './opw-planning';
 import { enginePos } from './opw-sku-short';
-import { listTransfersWithState, requestTransferDrafts } from './opw-transfer-requests';
+import { listTransfersWithState, requestTransferDrafts, type TransferActor, transfersDirect } from './opw-transfer-requests';
 
 /*
  * One action for a whole group of partial POs (2026-12-28, PM POSTFG-64 item 7). POST /po-working/group-actions
@@ -23,6 +23,7 @@ import { listTransfersWithState, requestTransferDrafts } from './opw-transfer-re
  *   transfer  the suggested transfers that serve these POs -> D2C drafts / approvals (opw-transfer-requests.ts, whole rows)
  *   copt      final action 'Appointment change to <date>' on each PO + a bell to the COPT team
  *   partial   final action 'Cancel short qty' on each PO: only what is on the shelf goes (none on the shelf = left out)
+ *   hold      final action 'Hold' on each PO for the days its own hold option says (2026-12-29); no feasible hold = left out
  * Final actions are a record only (never Uniware / PO tables), like the single ones.
  */
 
@@ -46,7 +47,13 @@ export interface GroupAnswer {
   rows: number;
   /** planning: units already asked for are left out. */
   already: number;
-  /** partial: units cancelled and their value. */
+  /** transfer: the free suggestions, one per route x SKU. */
+  transfers: { from: string; to: string; sameCity: boolean; sku: string; productName: string | null; qty: number; pos: number; saves: number }[];
+  /** transfer: drafts at once (Planning / an approver) or a request on Approvals. */
+  direct: boolean;
+  /** hold: the latest day a PO is held to. */
+  holdTo: string | null;
+  /** partial: units cancelled and their value; hold: loss = what is lost even after waiting. */
   cancelUnits: number; loss: number;
   lanes: { from: string; to: string; sameCity: boolean; units: number }[];
   results: Awaited<ReturnType<typeof requestTransferDrafts>>['results'];
@@ -90,7 +97,7 @@ const tellCopt = async (poNumbers: string[], date: string, by: OpwActor) => {
   if (people.length) await sendSystemNotices(people, OPW_GROUP.TEXT.COPT(poNumbers, date), OPW_GROUP.LINK);
 };
 
-export const groupAction = async (body: unknown, by: OpwActor): Promise<GroupAnswer> => {
+export const groupAction = async (body: unknown, by: TransferActor): Promise<GroupAnswer> => {
   const b = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Raw;
   const action = txt(b.action), preview = b.preview === true, date = txt(b.date).trim(), remark = txt(b.remark).trim() || null;
   const raw = Array.isArray(b.uids) ? b.uids.map(txt) : [];
@@ -109,7 +116,7 @@ export const groupAction = async (body: unknown, by: OpwActor): Promise<GroupAns
 
   const run = await checkRun(b.runId, `${uids.length} POs`);
   const engine = await engineRows(run.id, uids);
-  const out: GroupAnswer = { action, preview, pos: 0, units: 0, skipped: [], rows: 0, already: 0, cancelUnits: 0, loss: 0, lanes: [], results: [], emails: false };
+  const out: GroupAnswer = { action, preview, pos: 0, units: 0, skipped: [], rows: 0, already: 0, cancelUnits: 0, loss: 0, transfers: [], direct: transfersDirect(by.roles), holdTo: null, lanes: [], results: [], emails: false };
   const live: number[] = [];
   for (const uid of uids) {
     const e = engine.get(uid);
@@ -165,9 +172,10 @@ export const groupAction = async (body: unknown, by: OpwActor): Promise<GroupAns
       x.units += r.qty; lanes.set(k, x);
     }
     out.lanes = [...lanes.values()];
+    out.transfers = free.map((r) => ({ from: r.from, to: r.to, sameCity: r.sameCity, sku: r.sku, productName: r.productName, qty: r.qty, pos: r.poCount, saves: r.valueSaved }));
     if (!preview && free.length) out.results = (await requestTransferDrafts({ runId: run.id, items: free.map(({ from, to, sku }) => ({ from, to, sku })) }, by)).results;
   } else {
-    const option = action === G.COPT ? O.APPOINTMENT : O.CANCEL_SHORT;
+    const option = action === G.COPT ? O.APPOINTMENT : action === G.HOLD ? O.HOLD : O.CANCEL_SHORT;
     const before = await currentFinals(live);
     const lines = new Map((await enginePos(run.id)).map((p) => [p.uid, p.lines]));
     const rows: FinalRow[] = [];
@@ -176,20 +184,25 @@ export const groupAction = async (body: unknown, by: OpwActor): Promise<GroupAns
       const own = lines.get(uid) ?? [];
       const now = own.reduce((a, l) => a + l.now, 0), left = own.reduce((a, l) => a + Math.max(0, l.remaining - l.now), 0);
       if (action === G.PARTIAL && now <= 0) { skip(uid, OPW_GROUP.SKIP.NOTHING_ON_SHELF); continue; }
-      if (cur?.action === option && (action === G.PARTIAL || cur.appointmentDate === date)) { skip(uid, OPW_GROUP.SKIP.SAME); continue; }
+      const hold = action === G.HOLD ? e.options.find((o) => o.option === O.HOLD && o.feasible && typeof o.days === 'number') : undefined;
+      if (action === G.HOLD && !hold) { skip(uid, OPW_GROUP.SKIP.NO_HOLD); continue; }
+      if (hold?.worth === false) { skip(uid, OPW_GROUP.SKIP.HOLD_SMALL); continue; }
+      const days = hold?.days ?? 0, holdUntil = hold ? addDays(today, days) : null;
+      if (cur?.action === option && (action === G.PARTIAL || (action === G.HOLD ? cur.holdUntil === holdUntil : cur.appointmentDate === date))) { skip(uid, OPW_GROUP.SKIP.SAME); continue; }
       const isOverride = e.recommended !== option;
       const loss = e.options.find((o) => o.option === option)?.loss ?? null;
-      out.units += now;
+      out.units += action === G.HOLD ? own.reduce((a, l) => a + l.coming.reduce((s, c) => s + c.qty, 0), 0) : now;
+      if (holdUntil) { out.loss += loss ?? 0; if (!out.holdTo || holdUntil > out.holdTo) out.holdTo = holdUntil; }
       if (action === G.PARTIAL) { out.cancelUnits += left; out.loss += loss ?? own.reduce((a, l) => a + Math.max(0, l.remaining - l.now) * l.unitPrice, 0); }
       rows.push({
-        e, runId: run.id, action: option, actionText: action === G.COPT ? OPW_FINAL.TEXT.APPOINTMENT(date) : OPW_ENGINE.OPTION_LABEL[option] ?? option, loss, holdUntil: null, recallFrom: null,
+        e, runId: run.id, action: option, actionText: action === G.COPT ? OPW_FINAL.TEXT.APPOINTMENT(date) : holdUntil ? OPW_FINAL.TEXT.HOLD(days, holdUntil) : OPW_ENGINE.OPTION_LABEL[option] ?? option, loss, holdUntil, recallFrom: null,
         appointmentDate: action === G.COPT ? date : null, isOverride, reason: isOverride ? OPW_GROUP.REASON : null, remark, source: OPW_FINAL.SOURCE.BULK,
       });
     }
     out.pos = rows.length;
     if (!preview && rows.length) {
       await AppDataSource.transaction((m) => writeRows(m, rows, by));
-      rerunIfSplitMoves(rows, before);
+      await rerunIfSplitMoves(rows, before);
       // the decisions are saved: a bell that fails never undoes them
       if (action === G.COPT) await tellCopt(rows.map((r) => r.e.poNumber), date, by).catch((err) => logError(LOG_SOURCE.APP, '[po-working] COPT bell for a group action failed (the actions are saved)', err));
     }

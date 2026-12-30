@@ -29,7 +29,7 @@ const jsonOf = <T>(v: unknown, fallback: T): T => {
 const tableExists = async (name: string) => num((await AppDataSource.query<{ n: number }[]>(
   'SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [name]))[0]?.n) > 0;
 
-interface Line { sku: string; remaining: number; unitPrice: number; mrp?: number | null; now: number; coming: { day: string; qty: number; what: string; ref: string | null }[]; transfers: { from: string; qty: number }[]; short: number }
+interface Line { sku: string; remaining: number; cancelChosen?: boolean; unitPrice: number; mrp?: number | null; now: number; coming: { day: string; qty: number; what: string; ref: string | null }[]; transfers: { from: string; qty: number }[]; short: number }
 interface EnginePo { id: number; uid: number; poNumber: string; channel: string | null; warehouse: string; tag: string; lastDispatch: string | null; lines: Line[] }
 
 const W = OPW_SKU_SHORT.WINDOW;
@@ -51,17 +51,30 @@ export const latestRun = async () => (await AppDataSource.query<Raw[]>(
   `SELECT id, load_id, DATE_FORMAT(run_day, '%Y-%m-%d') run_day, DATE_FORMAT(data_day, '%Y-%m-%d') data_day FROM ${TABLES.OPW_ENGINE_RUNS} WHERE status = ? ORDER BY id DESC LIMIT 1`,
   [OPW_ENGINE.STATUS.DONE]))[0];
 
-/** Every PO of the run that still needs the warehouse (not done / not a mother warehouse), in the engine's order. */
-export const enginePos = async (runId: number, only?: { warehouse: string; sku: string }): Promise<EnginePo[]> => {
+/** Every PO of the run that still needs the warehouse (not done / not a mother warehouse), in the engine's order; `uids` = only these. */
+export const enginePos = async (runId: number, only?: { warehouse: string; sku: string }, uids?: number[]): Promise<EnginePo[]> => {
+  if (uids && !uids.length) return [];
   const rows = await AppDataSource.query<Raw[]>(
     `SELECT e.id, e.po_uid, e.po_number, e.facility_code, e.tag, p.channel, JSON_UNQUOTE(JSON_EXTRACT(e.detail, '$.lastDispatch')) ld, JSON_EXTRACT(e.detail, '$.lines') ln
        FROM ${TABLES.OPW_ENGINE_POS} e LEFT JOIN ${TABLES.MASTER_PURCHASE_ORDERS} p ON p.uid = e.po_uid
-      WHERE e.run_id = ? AND e.tag NOT IN (${OPW_SKU_SHORT.SKIP_TAGS.map(() => '?').join(',')})${only ? ' AND BINARY e.facility_code = ?' : ''}
-      ORDER BY e.id`, [runId, ...OPW_SKU_SHORT.SKIP_TAGS, ...(only ? [only.warehouse] : [])]);
+      WHERE e.run_id = ? AND e.tag NOT IN (${OPW_SKU_SHORT.SKIP_TAGS.map(() => '?').join(',')})${only ? ' AND BINARY e.facility_code = ?' : ''}${uids ? ` AND e.po_uid IN (${uids.map(() => '?').join(',')})` : ''}
+      ORDER BY e.id`, [runId, ...OPW_SKU_SHORT.SKIP_TAGS, ...(only ? [only.warehouse] : []), ...(uids ?? [])]);
   return rows.map((r) => ({
     id: num(r.id), uid: num(r.po_uid), poNumber: txt(r.po_number), channel: r.channel === null ? null : txt(r.channel), warehouse: txt(r.facility_code), tag: txt(r.tag),
     lastDispatch: r.ld === null || r.ld === 'null' ? null : day(r.ld), lines: jsonOf<Line[]>(r.ln, []).filter((l) => !only || l.sku === only.sku),
   })).filter((p) => p.warehouse && p.lines.length);
+};
+
+/** Product names: the stock load's own, else the PEP SKU master's. */
+export const skuNames = async (loadId: number, skus: string[]): Promise<Map<string, string>> => {
+  const names = new Map<string, string>();
+  if (!skus.length) return names;
+  const ph = skus.map(() => '?').join(',');
+  for (const r of await AppDataSource.query<Raw[]>(
+    `SELECT sku_code s, MAX(product_name) n FROM ${TABLES.OPW_STOCK_SKUS} WHERE load_id = ? AND sku_code IN (${ph}) GROUP BY sku_code`, [loadId, ...skus])) names.set(txt(r.s), txt(r.n));
+  for (const r of await AppDataSource.query<Raw[]>(
+    `SELECT pep_code s, MAX(product_name) n FROM ${TABLES.MASTER_SKUS} WHERE pep_code IN (${ph}) GROUP BY pep_code`, skus)) if (!names.get(txt(r.s))) names.set(txt(r.s), txt(r.n));
+  return names;
 };
 
 const sumQ = (xs: { qty: number }[], f: (x: { qty: number; what?: string }) => boolean = () => true) => xs.filter(f).reduce((s, x) => s + x.qty, 0);
@@ -117,10 +130,7 @@ export const listSkuShort = async (query: Record<string, unknown>) => {
       `SELECT facility_code w, sku_code s, SUM(GREATEST(qty - blocked_qty, 0)) q FROM ${TABLES.OPW_STOCK_BATCHES}
         WHERE load_id = ? AND kind = ? AND (expiry_date IS NULL OR expiry_date >= ?) AND sku_code IN (${ph}) GROUP BY facility_code, sku_code`,
       [loadId, OPW_STOCK.KIND.USABLE, dataDay, ...skus])) shelf.set(k2(txt(r.w), txt(r.s)), num(r.q));
-    for (const r of await AppDataSource.query<Raw[]>(
-      `SELECT sku_code s, MAX(product_name) n FROM ${TABLES.OPW_STOCK_SKUS} WHERE load_id = ? AND sku_code IN (${ph}) GROUP BY sku_code`, [loadId, ...skus])) names.set(txt(r.s), txt(r.n));
-    for (const r of await AppDataSource.query<Raw[]>(
-      `SELECT pep_code s, MAX(product_name) n FROM ${TABLES.MASTER_SKUS} WHERE pep_code IN (${ph}) GROUP BY pep_code`, skus)) if (!names.get(txt(r.s))) names.set(txt(r.s), txt(r.n));
+    for (const [sku, name] of await skuNames(loadId, skus)) names.set(sku, name);
     for (const r of await AppDataSource.query<Raw[]>(
       `SELECT facility_code w, sku_code s, SUM(pending_qty) q, GROUP_CONCAT(DISTINCT po_code ORDER BY po_code SEPARATOR ', ') c FROM ${TABLES.OPW_PURCHASE_LINES}
         WHERE load_id = ? AND (delivery_date IS NULL OR delivery_date < ?) AND sku_code IN (${ph}) GROUP BY facility_code, sku_code`, [loadId, dataDay, ...skus])) {

@@ -200,6 +200,13 @@ export const ERRORS = {
   MANUAL_ALREADY_IN: define(409, (what: string) => `${what} is already in POST_FG: open it, or choose Process again (the copy in review is then replaced)`),
   /** details.copies: Process again is not possible for at least one of them (sale order made, approval, running). */
   MANUAL_ALREADY_BLOCKED: define(409, (what: string, why: string) => `${what} cannot be processed again: ${why}`),
+  // PO upload in the PEPIMS format (2026-12-30, constants/manual-po.ts)
+  MANUAL_PO_OFF: define(409, () => 'The PO format upload is switched off (Users & Roles > Settings > PO intake)'),
+  MANUAL_PO_EMPTY: define(400, () => 'The file has no PO rows'),
+  MANUAL_PO_TOO_MANY: define(400, (rows: number, max: number) => `The file has ${rows} rows: at most ${max} per upload (split it)`),
+  MANUAL_PO_HAS_ERRORS: define(422, (n: number) => `${n} PO(s) have problems: nothing was saved. Fix the file and upload it again`),
+  MANUAL_PO_NO_WAREHOUSE: define(422, (n: number) => `Pick the warehouse of ${n} PO(s): nothing was saved`),
+  MANUAL_PO_JUST_ADDED: define(409, () => 'One of these POs was just added by someone else: nothing was saved. Upload the file again to see which one'),
   // Channel Pulls (2026-10-30)
   CHANNEL_PULL_NOT_CONFIGURED: define(409, (what: string) => `${what} is not set up on this server (its login is missing in the settings)`),
   CHANNEL_PULL_NOT_FOUND: define(404, (key: string) => `No channel pull ${key}`),
@@ -266,6 +273,7 @@ export const ERRORS = {
   OPW_TRANSFER_NOT_ALLOWED: define(403, (id: string, why: string) => `You can't decide transfer request ${id}: ${why}`),
   OPW_TRANSFER_REFUSED: define(422, (why: string) => `The D2C draft could not be made: ${why}`),
   OPW_PICKLIST_OFF: define(409, () => 'Creating picklists in Uniware is switched off on this server (OPW_PICKLIST_ENABLED)'),
+  OPW_ALLOCATE_OFF: define(409, () => 'Allocating stock in Uniware is switched off on this server (OPW_ALLOCATE_ENABLED)'),
   OPW_PICKLIST_NOT_ALLOWED: define(403, () => 'Only people with "Open PO Working: picklists in Uniware" (admin, developer, or a role it is switched on for) can create picklists'),
   OPW_PICKLIST_NOTHING: define(409, () => 'None of the ticked POs has a shipping package that can go into a picklist (see the preview)'),
   OPW_PICKLIST_NO_UNIWARE: define(503, () => 'Uniware is not set up on this server (UNIWARE_TENANT / UNIWARE_USERNAME / UNIWARE_PASSWORD): tell the developer'),

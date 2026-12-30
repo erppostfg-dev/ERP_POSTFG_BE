@@ -1,9 +1,9 @@
 import { cancelMfgRequest, createMfgRequest, listMfgRequests } from '../modules/po-working/opw-mfg-requests';
-import { listTransfersWithState, requestTransferDrafts } from '../modules/po-working/opw-transfer-requests';
+import { listTransfersWithState, requestTransferDrafts, transfersDirect } from '../modules/po-working/opw-transfer-requests';
 import { createPicklist, picklistOverview, previewPicklist, savePicklistSettings } from '../modules/po-working/opw-picklist';
 import { planningSettings, replyMfgRequest, savePlanningSettings, sendPlanningNow } from '../modules/po-working/opw-planning';
 import { NextFunction, Request, Response, Router } from 'express';
-import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, PAGE } from '../constants';
+import { ACCESS_LEVEL, CAPABILITY, ERROR_CODES, OPW_ENGINE, OPW_MASTER, OPW_NO_RERUN_SETTINGS, OPW_PLANNER_MASTERS, OPW_ROUTES, OPW_TRANSFERS, PAGE } from '../constants';
 import { USER_ADMIN_ROLES } from '../constants/users';
 import { accessFrom, allows, hasCapability, loadAccess } from '../modules/auth/access.service';
 import { requireAuth, requireAnyPage, requirePage } from '../modules/auth/auth.middleware';
@@ -19,6 +19,8 @@ import { acceptRecommended, finalAccuracy, finalActionLog, takeFinalAction } fro
 import { groupAction } from '../modules/po-working/opw-group-actions';
 import { saveDateEdit } from '../modules/po-working/opw-date-edits';
 import { escalatePo } from '../modules/po-working/opw-escalations';
+import { decideOneSku, decideSkus, skuDecisionOf } from '../modules/po-working/opw-sku-decision';
+import { listPartialLines } from '../modules/po-working/opw-partial-lines';
 import { listSkuShort, skuShortPos } from '../modules/po-working/opw-sku-short';
 import { listStock, refreshStock, stockStatus } from '../modules/po-working/opw-stock';
 import { appError } from '../utils/AppError';
@@ -45,6 +47,7 @@ import { appError } from '../utils/AppError';
  *   GET   /engine/pos/:uid                viewer -> one PO's answer: tag, recommended, lines, timeline, options, missing rules (404 OPW_ENGINE_PO_NOT_FOUND)
  *   GET   /sku-short                      viewer: ?window=all|week|next&warehouse= -> { counts, warehouses, rows per mother warehouse x SKU } (step 5, from the newest engine run)
  *   GET   /sku-short/pos                  viewer: ?warehouse=&sku=&window= -> the POs needing that SKU there, in the engine's order
+ *   GET   /partial-lines                  viewer -> the short lines of the newest engine run + inward not used yet + spare stock (Partial POs board, SKU view)
  *   GET   /capacity                       viewer: ?warehouse=all|<mother> -> units to pack per channel group per day vs packing capacity (step 8, newest engine run, read only)
  *   GET   /capacity/pos                   viewer: ?warehouse=&col=<day>|later|no_clarity|allocated&group= -> the POs behind a cell
  *   GET   /packages/pos/:uid              viewer -> { uid, syncAt, state } what the PO Uniware sync stored (sale order, packages, courier, AWB, invoice); step 9, read only
@@ -60,7 +63,7 @@ import { appError } from '../utils/AppError';
  *   POST  /picklists/preview              viewer: { poUids } -> per PO ready / needs a package / skipped + why (reads Uniware only)
  *   POST  /picklists                      'Open PO Working: picklists in Uniware' + switch OPW_PICKLIST_ENABLED: { poUids } -> { run }
  *   PUT   /picklists/settings             admin / developer: { destination?, maxPos? }
- *   POST  /group-actions                 editor: { action: planning | transfer | copt | partial, runId, uids, date?, remark?, preview? } (POSTFG-64)
+ *   POST  /group-actions                 editor: { action: planning | transfer | copt | partial | hold, runId, uids, date?, remark?, preview? } (POSTFG-64)
  * GET /options, /engine/status, /masters/:type and its history: also a viewer of Masters > PO Working Masters.
  * Editor = admin / developer always (user 2026-12-02), anyone else needs EDITOR on /operations/po-working.
  * Step 10 (2026-12-07): rules = the special permission "Open PO Working: rules & masters" (po-working:rules; admin /
@@ -106,6 +109,10 @@ const requirePicklist = (req: Request, _res: Response, next: NextFunction) => {
 const picklist = [requireAuth, requirePicklist];
 const masterEdit = [requireAuth, requireMasterEdit];
 const actor = (req: Request) => ({ id: req.auth!.user.id, email: req.auth!.user.email });
+const transferActor = (req: Request) => ({ ...actor(req), roles: req.auth!.roles });
+/** The warehouse team asks for transfers with only View on the page (PM 2026-12-30). */
+const asksTransfers = (req: Request) => req.auth!.roles.some((r) => OPW_TRANSFERS.REQUESTER_ROLES.includes(r));
+const transferAsker = [...viewer, (req: Request, res: Response, next: NextFunction) => (asksTransfers(req) ? next() : requireEditor(req, res, next))];
 const answer = (fn: (req: Request) => Promise<unknown>, status = 200) => (req: Request, res: Response, next: NextFunction) => {
   fn(req).then((data) => res.status(status).json({ data })).catch(next);
 };
@@ -128,8 +135,9 @@ router.get(OPW_ROUTES.ENGINE_PO, ...viewer, answer((req) => enginePo(req.params.
 router.post(OPW_ROUTES.STOCK_REFRESH, ...editor, answer((req) => refreshStock({ id: req.auth!.user.id })));
 router.get(OPW_ROUTES.SKU_SHORT, ...viewer, answer((req) => listSkuShort(req.query as Record<string, unknown>)));
 router.get(OPW_ROUTES.SKU_SHORT_POS, ...viewer, answer((req) => skuShortPos(req.query as Record<string, unknown>)));
-router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(() => listTransfersWithState()));
-router.post(OPW_ROUTES.TRANSFER_DRAFTS, ...editor, answer((req) => requestTransferDrafts(req.body, actor(req)), 201));
+router.get(OPW_ROUTES.PARTIAL_LINES, ...viewer, answer(() => listPartialLines()));
+router.get(OPW_ROUTES.TRANSFERS, ...viewer, answer(async (req) => ({ ...(await listTransfersWithState()), mayAsk: asksTransfers(req), direct: transfersDirect(req.auth!.roles) })));
+router.post(OPW_ROUTES.TRANSFER_DRAFTS, ...transferAsker, answer((req) => requestTransferDrafts(req.body, transferActor(req)), 201));
 router.get(OPW_ROUTES.MFG_REQUESTS, ...viewer, answer((req) => listMfgRequests(req.query as Record<string, unknown>)));
 router.post(OPW_ROUTES.MFG_REQUESTS, ...editor, answer((req) => createMfgRequest(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.MFG_REQUEST_CANCEL, ...editor, answer((req) => cancelMfgRequest(String(req.params.id), actor(req))));
@@ -145,7 +153,11 @@ router.put(OPW_ROUTES.PICKLIST_SETTINGS, ...userAdmin, answer((req) => savePickl
 // step 7: final actions (a decision record only: never Uniware / PO tables)
 router.post(OPW_ROUTES.FINAL_ACTIONS, ...editor, answer((req) => takeFinalAction(req.body, actor(req)), 201));
 router.post(OPW_ROUTES.FINAL_ACCEPT, ...editor, answer((req) => acceptRecommended(req.body, actor(req))));
-router.post(OPW_ROUTES.GROUP_ACTIONS, ...editor, answer((req) => groupAction(req.body, actor(req))));
+router.post(OPW_ROUTES.GROUP_ACTIONS, ...editor, answer((req) => groupAction(req.body, transferActor(req))));
+// 2026-12-30: decide per SKU (one dispatch per PO, never a split; a record only)
+router.get(OPW_ROUTES.SKU_DECISION_PO, ...viewer, answer((req) => skuDecisionOf(req.params.uid)));
+router.post(OPW_ROUTES.SKU_DECISIONS, ...editor, answer((req) => decideSkus(req.body, actor(req)), 201));
+router.post(OPW_ROUTES.SKU_DECISION_SKU, ...editor, answer((req) => decideOneSku(req.body, actor(req))));
 router.get(OPW_ROUTES.FINAL_PO, ...viewer, answer((req) => finalActionLog(req.params.uid)));
 // board 2026-12-15: escalate a PO (= Priority) / take it back (editors of the page)
 router.post(OPW_ROUTES.ESCALATIONS, ...editor, answer((req) => escalatePo(req.body, actor(req))));

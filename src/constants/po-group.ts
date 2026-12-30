@@ -25,7 +25,11 @@ export type PoGroup = (typeof PO_GROUP)[keyof typeof PO_GROUP];
 export const PO_GROUPS: readonly PoGroup[] = Object.values(PO_GROUP);
 
 /** master_purchase_orders.importedFrom: where an imported PO came from (null = made by POST_FG). */
-export const PO_IMPORTED_FROM = { PEPIMS: 'pepims' } as const;
+export const PO_IMPORTED_FROM = {
+  PEPIMS: 'pepims',
+  /** Typed in by hand through the PO format (2026-12-30, constants/manual-po.ts). */
+  MANUAL: 'manual',
+} as const;
 export type PoImportedFrom = (typeof PO_IMPORTED_FROM)[keyof typeof PO_IMPORTED_FROM];
 
 /** The channel of group Others (migration PepimsMigration, switched OFF, fixed id next to the bulk channels). */

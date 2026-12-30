@@ -57,10 +57,11 @@ export const OPW_DATES = {
   PICKUP_READY_DAYS: 1,
   PICKUP_WORKING_DAYS: 2,
   FIELD: { WORKING: 'working', DISPATCH: 'dispatch' },
-  CRITICAL: { DISPATCH_TODAY: 'dispatch_today', AIR_ONLY: 'air_only', APPOINTMENT_AT_RISK: 'appointment_at_risk' },
+  CRITICAL: { DISPATCH_TODAY: 'dispatch_today', AIR_ONLY: 'air_only', APPOINTMENT_AT_RISK: 'appointment_at_risk', CHANNEL_OUT: 'channel_out' },
   CRITICAL_TEXT: {
     dispatch_today: 'Dispatch today', air_only: 'Air only', appointment_at_risk: 'Appointment at risk',
   } as Record<string, string>,
+  CHANNEL_OUT_TEXT: (sku: string, days: number, more: number) => `Channel runs out of ${sku} ${days < 1 ? 'today' : `in ${days} d`}${more ? ` (+${more} SKUs)` : ''}`,
 } as const;
 export type OpwDateField = 'working' | 'dispatch';
 
@@ -135,6 +136,12 @@ export const OPW_DEFAULT_SETTINGS = {
   replenishDaysMarketplace: 45,
   /** Cost of recalling one unit (Rs), used in the loss of a "Recall" option. */
   recallCostPerUnit: 6,
+  /** PM design 29 Dec: waiting for inward must save at least this % of the PO value ... */
+  holdMinSavePct: 5,
+  /** ... or this many Rs, whichever is more (waiting only for today's putaway is always fine). */
+  holdMinSaveValue: 20_000,
+  /** PM design 29 Dec: a hold that lands later than PO date + this many days is not recommended when sending now lands in time (0 = off). */
+  deliveryTargetDays: 10,
   /** Days to move stock between our warehouses. */
   transferDays: 2,
   /** A load below this weight (kg) cannot go FTL. */
@@ -165,6 +172,9 @@ export const OPW_SETTING_RANGE: Record<Exclude<keyof OpwSettings, (typeof OPW_TE
   replenishDaysMwhToCwh: { min: 0, max: 120, int: true },
   replenishDaysMarketplace: { min: 0, max: 120, int: true },
   recallCostPerUnit: { min: 0, max: 10_000 },
+  holdMinSavePct: { min: 0, max: 100 },
+  holdMinSaveValue: { min: 0, max: 10_000_000 },
+  deliveryTargetDays: { min: 0, max: 120, int: true },
   transferDays: { min: 0, max: 30, int: true },
   ftlMinKg: { min: 0, max: 100_000 },
 };
@@ -193,6 +203,7 @@ export const OPW_ROUTES = {
   ENGINE_PO: '/engine/pos/:uid',
   SKU_SHORT: '/sku-short',
   SKU_SHORT_POS: '/sku-short/pos',
+  PARTIAL_LINES: '/partial-lines',
   /** Rollout item 8 (read only for now): every transfer the engine suggests, per lane x SKU. */
   TRANSFERS: '/transfers',
   TRANSFER_DRAFTS: '/transfers/drafts',
@@ -210,6 +221,10 @@ export const OPW_ROUTES = {
   PICKLIST_SETTINGS: '/picklists/settings',
   FINAL_ACTIONS: '/final-actions',
   FINAL_ACCEPT: '/final-actions/accept',
+  /** 2026-12-30: decide per SKU (one PO; one SKU on many POs). */
+  SKU_DECISION_PO: '/sku-decisions/pos/:uid',
+  SKU_DECISIONS: '/sku-decisions',
+  SKU_DECISION_SKU: '/sku-decisions/sku',
   FINAL_PO: '/final-actions/pos/:uid',
   /** POSTFG-64: one action for a whole group of partial POs. */
   GROUP_ACTIONS: '/group-actions',
@@ -519,6 +534,8 @@ export const OPW_PLANNING = {
 export const OPW_PICKLIST = {
   PATH: {
     CREATE_PACKAGE: '/services/rest/v1/oms/shippingPackage/create',
+    /** Tenant level (no Facility header). Docs: internal-docs.unicommerce.com/docs/saleorder-b2b-allocate-inventory.html */
+    ALLOCATE_B2B: '/services/rest/v1/oms/saleOrder/b2b/allocate/inventory',
     PICKLIST: '/services/rest/v1/oms/picker/picklist/manual/create',
     PICKLIST_STAGING: '/services/rest/v1/oms/picker/picklist/staging/manual/create',
   },
@@ -546,6 +563,10 @@ export const OPW_PICKLIST = {
   PACKAGE_PICKED: ['PICKING', 'PICKED', 'PACKED', 'READY_TO_SHIP', 'MANIFESTED', 'DISPATCHED', 'SHIPPED', 'DELIVERED'] as readonly string[],
   /** Sale order item status of allocated stock not yet in a shipping package. */
   ITEM_ALLOCATED: 'FULFILLABLE',
+  /** Sale order item statuses with no stock reserved yet. */
+  ITEM_UNALLOCATED: ['CREATED', 'UNFULFILLABLE'] as readonly string[],
+  /** The docs want a package code per allocation; who picks it is asked at Uniware (2026-12-29): ours = the sale order code + this. */
+  NEW_PACKAGE_SUFFIX: '-P1',
   STATUS: { RUNNING: 'running', CREATED: 'created', FAILED: 'failed' },
   /** What the preview says per PO. */
   STATE: {
@@ -561,7 +582,7 @@ export const OPW_PICKLIST = {
   },
   LIST_MAX: 100,
   /** Plain words for a Uniware failure (user 2026-12-17: "proper error handling in the FE"): what we tried + why + what to do. */
-  STEP: { read: 'read the sale order', package: 'create the shipping package', picklist: 'create the picklist' },
+  STEP: { read: 'read the sale order', allocate: 'allocate the stock', package: 'create the shipping package', picklist: 'create the picklist' },
   PROBLEM: {
     forbidden: (step: string, status: number) => `Uniware did not let our login ${step} (HTTP ${status}). Ask the Uniware admin to give our Uniware user this permission for this warehouse.`,
     notFound: (step: string) => `Uniware does not know this call (${step}, HTTP 404). Tell the developer: the Uniware API path may have changed.`,
@@ -574,7 +595,10 @@ export const OPW_PICKLIST = {
     noReason: (step: string, answer: string) => `Uniware refused to ${step} but gave no reason. Try making it by hand in Uniware to see why, and tell the developer. Uniware's answer: ${answer}`,
     packagesMade: (codes: string) => `Shipping package(s) ${codes} were made in Uniware, the picklist was not. Press again: they are picked up as ready.`,
     noCode: 'Uniware answered OK but sent no picklist code: check Fulfillment > Picklists in Uniware.',
-    someLeftOut: (n: number) => `${n} PO(s) were left out because their shipping package could not be made (see the list).`,
+    someLeftOut: (n: number) => `${n} PO(s) were left out (see the list for why).`,
+    allocatePart: (got: number, want: number) => `Uniware allocated only ${got} of ${want} units: left out of the picklist so the PO is not split by mistake. Decide in Uniware.`,
+    allocateNothing: 'Uniware answered OK but no stock is allocated on the sale order: check it in Uniware.',
+    allocateUnread: 'The sale order could not be read again after allocating: check it in Uniware before pressing again.',
   },
 } as const;
 
@@ -583,8 +607,11 @@ export const OPW_TRANSFERS = {
   STATUS: { SUGGESTED: 'suggested', WAITING: 'waiting', IN_TRANSFER: 'in_transfer' },
   /** opw_transfer_requests.status (2026-12-28, POSTFG-64). */
   REQUEST: { PENDING: 'pending', CREATING: 'creating', CREATED: 'created', REJECTED: 'rejected', FAILED: 'failed' },
-  APPROVER_ROLES: ['operations-manager', 'admin', 'developer'] as readonly string[],
-  WHY: { ROLE: 'transfers between cities are approved by Operations Manager or Admin', ASKED: 'you asked for this transfer' },
+  /** PM 2026-12-30: these people approve a transfer, so their own needs no approval; anyone else's waits for them (same city too). */
+  APPROVER_ROLES: ['demand-planner', 'operations-manager', 'admin', 'developer'] as readonly string[],
+  /** May ask for a transfer with only View on the page (the warehouse team). */
+  REQUESTER_ROLES: ['warehouse-executive', 'warehouse-manager'] as readonly string[],
+  WHY: { ROLE: 'transfers are approved by Demand Planner, Operations Manager or Admin', ASKED: 'you asked for this transfer' },
   MAX_ITEMS: 500, LIST_MAX: 200, REMARK_MAX: 500,
   /** Open D2C transfers looked at (PO date), and when a claim left by a crash may be taken again. */
   OPEN_DAYS: 60, STUCK_MS: 5 * 60_000,
@@ -645,6 +672,7 @@ export const OPW_FINAL = {
   /** The engine's note on a PO whose final action changed its plan. */
   ENGINE_NOTE: {
     CANCEL_SHORT: 'Final action Cancel short qty: only the stock on the shelf now is kept for it; coming / transfer stock goes to the other POs',
+    SKU_CANCELLED: (skus: string[]) => `Cancelled by the planner: ${skus.join(', ')}. Their stock goes to the other POs`,
   },
 } as const;
 
@@ -738,13 +766,37 @@ export const OPW_BLOCKER = {
 export type OpwBlocker = (typeof OPW_BLOCKER)[keyof typeof OPW_BLOCKER];
 
 /** One action for a group of partial POs (PM 2026-12-28, POSTFG-64 item 7; modules/po-working/opw-group-actions.ts). */
+/**
+ * Decide per SKU (2026-12-30, PM design P2). No split (user 2026-12-30): a PO goes to the channel once, with what we can send,
+ * and is closed; several picklists are the warehouse's own matter.
+ */
+export const OPW_SKU_DECISION = {
+  CHOICE: { SHIP: 'ship', HOLD: 'hold', TRANSFER: 'transfer', CANCEL: 'cancel' },
+  CHOICES: ['ship', 'hold', 'transfer', 'cancel'],
+  NOTHING_LEFT: 'nothing is left to send', SENDS_NOTHING: 'nothing of the PO would be sent',
+  NO_SKU: 'the SKU is not open on it any more', NOT_POSSIBLE: 'not possible for its stock',
+  NO_TABLE: 'the database update for SKU decisions (migration OpwFinalSkus) has not run yet',
+} as const;
+
+/** Days a channel's own stock lasts per SKU (label only): in-transit reports (Sheet35(2)) / DRR. Channel names as the reports write them. */
+export const OPW_COVER = {
+  DAYS: 7, MIN_DRR: 1, TTL_MS: 60 * 60_000, WAIT_MS: 2_500, ENGINE_WAIT_MS: 20_000,
+  SHEET: 'Sheet35(2)', ON_HAND: 'SOH', ON_WAY: ['Intransit', 'Dispatched', 'RTS'] as readonly string[],
+  /** The channels whose stock the reports carry. */
+  CHANNELS: ['Amazon', 'Flipkart', 'Myntra', 'Blinkit', 'Zepto', 'Nykaa', 'Instamart'] as readonly string[],
+  /** Our PO channel -> the reports' name (others the same). */
+  PO_CHANNEL: { 'Scootsy Logistics': 'Instamart', 'AMAZON RK WORLD': 'Amazon', 'Flipkart Qcom': 'Flipkart' } as Record<string, string>,
+  /** The sales table's name -> the reports' name (after opw-drr's merges). */
+  SALES_CHANNEL: { 'Swiggy Instamart': 'Instamart' } as Record<string, string>,
+} as const;
+
 export const OPW_GROUP = {
-  ACTION: { PLANNING: 'planning', TRANSFER: 'transfer', COPT: 'copt', PARTIAL: 'partial' },
+  ACTION: { PLANNING: 'planning', TRANSFER: 'transfer', COPT: 'copt', PARTIAL: 'partial', HOLD: 'hold' },
   /** Override reason of the final actions a group action writes (accuracy shows it). */
   REASON: 'Group action',
   LINK: '/operations/po-working?tab=pos',
   SKIP: {
-    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so',
+    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so', NO_HOLD: 'waiting does not help it in time', HOLD_SMALL: 'waiting saves too little or misses the delivery target (limits are in Settings)',
   },
   TEXT: {
     COPT: (pos: string[], date: string) => {
