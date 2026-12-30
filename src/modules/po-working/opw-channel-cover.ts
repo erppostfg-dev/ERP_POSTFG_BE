@@ -5,12 +5,13 @@ import { eachCsvRow } from '../intransit/io';
 import { istToday } from '../intransit/input-store';
 import { dashDay } from '../intransit/dashboard/service';
 import { getSnapshot, snapshotFile } from '../intransit/snapshot.service';
+import type { ChannelOut } from './opw-dates';
 import { drrChannel, drrToday } from './opw-drr';
 
 /*
  * Days a channel's own stock lasts per SKU (2026-12-30, PM design P2 'Nykaa OOS in 7 d'): the channel's stock on hand + what
- * is on its way there (the in-transit reports' Sheet35(2), read only) / its DRR (opw-drr.ts). A LABEL only: it changes no
- * recommendation, no class and no stock order. No report, no sales or a channel without a stock file = no label, never an error.
+ * is on its way there (the in-transit reports' Sheet35(2), read only) / its DRR (opw-drr.ts). Under OPW_COVER.DAYS = the PO
+ * is Critical and gets stock first (channelOutOf, used by the engine). No report, no sales or a channel without a stock file = no label, never an error.
  */
 
 export interface ChannelStock { onHand: number; onWay: number }
@@ -61,20 +62,20 @@ const channelStock = async (): Promise<Map<string, ChannelStock>> => {
   return loading;
 };
 /** The label never holds up the panel: a first read slower than this = no days left this time (the read goes on for the next one). */
-const stockInTime = (): Promise<Map<string, ChannelStock> | null> => new Promise((resolve) => {
-  const t = setTimeout(() => resolve(null), OPW_COVER.WAIT_MS);
+const stockInTime = (waitMs: number): Promise<Map<string, ChannelStock> | null> => new Promise((resolve) => {
+  const t = setTimeout(() => resolve(null), waitMs);
   channelStock().then(resolve, () => resolve(null)).finally(() => clearTimeout(t));
 });
 /** Tests: the stock to use (null = read again). */
 export const setChannelStock = (stock: Map<string, ChannelStock> | null): void => { cache = stock ? { at: Date.now(), stock } : null; };
 
 /** Days left of these SKUs at a PO's channel; an SKU we know nothing about is not in the map. */
-export const coverOf = async (poChannel: string | null, skus: string[]): Promise<Map<string, Cover>> => {
+export const coverOf = async (poChannel: string | null, skus: string[], waitMs: number = OPW_COVER.WAIT_MS): Promise<Map<string, Cover>> => {
   const out = new Map<string, Cover>();
   const channel = OPW_COVER.PO_CHANNEL[poChannel ?? ''] ?? poChannel;
   if (!channel || !OPW_COVER.CHANNELS.includes(channel)) return out;
   try {
-    const [stock, drr] = await Promise.all([stockInTime(), drrToday()]);
+    const [stock, drr] = await Promise.all([stockInTime(waitMs), drrToday()]);
     if (!stock) return out;
     for (const sku of skus) {
       const s = stock.get(key(channel, sku));
@@ -84,4 +85,11 @@ export const coverOf = async (poChannel: string | null, skus: string[]): Promise
     }
   } catch (e) { logError(LOG_SOURCE.APP, '[po-working] days left at the channel not worked out', e); }
   return out;
+};
+
+/** Which of these SKUs the channel runs out of within OPW_COVER.DAYS (the soonest one); null = none or not known. */
+export const channelOutOf = async (poChannel: string | null, skus: string[]): Promise<ChannelOut | null> => {
+  const low = [...await coverOf(poChannel, skus, OPW_COVER.ENGINE_WAIT_MS)].filter(([, c]) => c.days < OPW_COVER.DAYS)
+    .sort(([a, x], [b, y]) => x.days - y.days || a.localeCompare(b));
+  return low.length ? { sku: low[0][0], days: low[0][1].days, more: low.length - 1 } : null;
 };

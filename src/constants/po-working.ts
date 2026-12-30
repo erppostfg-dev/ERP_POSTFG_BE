@@ -57,10 +57,11 @@ export const OPW_DATES = {
   PICKUP_READY_DAYS: 1,
   PICKUP_WORKING_DAYS: 2,
   FIELD: { WORKING: 'working', DISPATCH: 'dispatch' },
-  CRITICAL: { DISPATCH_TODAY: 'dispatch_today', AIR_ONLY: 'air_only', APPOINTMENT_AT_RISK: 'appointment_at_risk' },
+  CRITICAL: { DISPATCH_TODAY: 'dispatch_today', AIR_ONLY: 'air_only', APPOINTMENT_AT_RISK: 'appointment_at_risk', CHANNEL_OUT: 'channel_out' },
   CRITICAL_TEXT: {
     dispatch_today: 'Dispatch today', air_only: 'Air only', appointment_at_risk: 'Appointment at risk',
   } as Record<string, string>,
+  CHANNEL_OUT_TEXT: (sku: string, days: number, more: number) => `Channel runs out of ${sku} ${days < 1 ? 'today' : `in ${days} d`}${more ? ` (+${more} SKUs)` : ''}`,
 } as const;
 export type OpwDateField = 'working' | 'dispatch';
 
@@ -139,6 +140,8 @@ export const OPW_DEFAULT_SETTINGS = {
   holdMinSavePct: 5,
   /** ... or this many Rs, whichever is more (waiting only for today's putaway is always fine). */
   holdMinSaveValue: 20_000,
+  /** PM design 29 Dec: a hold that lands later than PO date + this many days is not recommended when sending now lands in time (0 = off). */
+  deliveryTargetDays: 10,
   /** Days to move stock between our warehouses. */
   transferDays: 2,
   /** A load below this weight (kg) cannot go FTL. */
@@ -171,6 +174,7 @@ export const OPW_SETTING_RANGE: Record<Exclude<keyof OpwSettings, (typeof OPW_TE
   recallCostPerUnit: { min: 0, max: 10_000 },
   holdMinSavePct: { min: 0, max: 100 },
   holdMinSaveValue: { min: 0, max: 10_000_000 },
+  deliveryTargetDays: { min: 0, max: 120, int: true },
   transferDays: { min: 0, max: 30, int: true },
   ftlMinKg: { min: 0, max: 100_000 },
 };
@@ -603,8 +607,9 @@ export const OPW_TRANSFERS = {
   STATUS: { SUGGESTED: 'suggested', WAITING: 'waiting', IN_TRANSFER: 'in_transfer' },
   /** opw_transfer_requests.status (2026-12-28, POSTFG-64). */
   REQUEST: { PENDING: 'pending', CREATING: 'creating', CREATED: 'created', REJECTED: 'rejected', FAILED: 'failed' },
-  APPROVER_ROLES: ['operations-manager', 'admin', 'developer'] as readonly string[],
-  WHY: { ROLE: 'transfers between cities are approved by Operations Manager or Admin', ASKED: 'you asked for this transfer' },
+  /** PM 2026-12-30: Planning approves transfers between cities. */
+  APPROVER_ROLES: ['demand-planner', 'operations-manager', 'admin', 'developer'] as readonly string[],
+  WHY: { ROLE: 'transfers between cities are approved by Demand Planner, Operations Manager or Admin', ASKED: 'you asked for this transfer' },
   MAX_ITEMS: 500, LIST_MAX: 200, REMARK_MAX: 500,
   /** Open D2C transfers looked at (PO date), and when a claim left by a crash may be taken again. */
   OPEN_DAYS: 60, STUCK_MS: 5 * 60_000,
@@ -772,7 +777,7 @@ export const OPW_SKU_DECISION = {
 
 /** Days a channel's own stock lasts per SKU (label only): in-transit reports (Sheet35(2)) / DRR. Channel names as the reports write them. */
 export const OPW_COVER = {
-  DAYS: 7, MIN_DRR: 1, TTL_MS: 60 * 60_000, WAIT_MS: 2_500,
+  DAYS: 7, MIN_DRR: 1, TTL_MS: 60 * 60_000, WAIT_MS: 2_500, ENGINE_WAIT_MS: 20_000,
   SHEET: 'Sheet35(2)', ON_HAND: 'SOH', ON_WAY: ['Intransit', 'Dispatched', 'RTS'] as readonly string[],
   /** The channels whose stock the reports carry. */
   CHANNELS: ['Amazon', 'Flipkart', 'Myntra', 'Blinkit', 'Zepto', 'Nykaa', 'Instamart'] as readonly string[],
@@ -788,7 +793,7 @@ export const OPW_GROUP = {
   REASON: 'Group action',
   LINK: '/operations/po-working?tab=pos',
   SKIP: {
-    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so', NO_HOLD: 'waiting does not help it in time', HOLD_SMALL: 'waiting saves too little (the limit is in Settings)',
+    NOTHING_TO_ASK: 'nothing short that is not asked already', NO_TRANSFER: 'no free transfer suggested for it', NOTHING_ON_SHELF: 'nothing on the shelf to send', SAME: 'already decided so', NO_HOLD: 'waiting does not help it in time', HOLD_SMALL: 'waiting saves too little or misses the delivery target (limits are in Settings)',
   },
   TEXT: {
     COPT: (pos: string[], date: string) => {

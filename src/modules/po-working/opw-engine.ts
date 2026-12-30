@@ -1,5 +1,5 @@
 import { OPW_CLASS, OPW_ENGINE, OPW_FINAL, OPW_OPEN, OPW_PACKAGES, OPW_PICKUP_MODE, type OpwClass, type OpwDeadlineSource, type OpwOption, type OpwTag } from '../../constants';
-import { modeReaching, planDates, type DateEdit, type DatePlan } from './opw-dates';
+import { modeReaching, planDates, type DateEdit, type DatePlan, type ChannelOut } from './opw-dates';
 import { factsOf, blockerOf, outcomeOf, type PoOutcome } from './opw-outcome';
 import { addDays, daysBetween } from './opw-open-pos';
 
@@ -48,6 +48,9 @@ export interface EnginePoIn {
   uniwareSent?: boolean;
   /** Rollout step A: a planner's own working / dispatch date in force (opw_po_date_edits). */
   dateEdits?: { working?: DateEdit | null; dispatch?: DateEdit | null };
+  poDate?: string | null;
+  /** 2026-12-30: the channel runs out of one of its SKUs soon = Critical. */
+  channelOut?: ChannelOut | null;
 }
 /** Free usable stock of one warehouse x SKU now. */
 export interface Pool { fresh: number; aged: number }
@@ -62,7 +65,7 @@ export interface EngineIn {
   warehouses: Map<string, WhRules>;
   mothers: string[];
   /** tieB2b / tieB2c: option order on the same loss (settings tieOrderB2b / tieOrderB2c; Allocate always first). */
-  settings: { transferDays: number; recallCostPerUnit: number; holdMinSavePct?: number; holdMinSaveValue?: number; tieB2b?: string[]; tieB2c?: string[] };
+  settings: { transferDays: number; recallCostPerUnit: number; holdMinSavePct?: number; holdMinSaveValue?: number; deliveryTargetDays?: number; tieB2b?: string[]; tieB2c?: string[] };
   /** 2026-12-08: transfer days per pair, key `fromto` (warehouse codes); a pair not set = settings.transferDays. */
   transferPairs?: Map<string, number>;
 }
@@ -309,7 +312,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     // last day ANY mode still meets the deadline (deadline - fastest mode), so stock that arrives after the cheap-mode day
     // is still counted and its option names the faster mode (Air = needs approval). A planner's dispatch date, or a
     // Pickup PO (the channel collects: deadline - 1), IS the ceiling. Test: engine 'transfer days per pair'.
-    const dates = planDates({ deadline: po.deadline, lanes: po.lanes, escalated: !!po.escalated, workingEdit: po.dateEdits?.working, dispatchEdit: po.dateEdits?.dispatch }, today);
+    const dates = planDates({ deadline: po.deadline, lanes: po.lanes, escalated: !!po.escalated, workingEdit: po.dateEdits?.working, dispatchEdit: po.dateEdits?.dispatch, channelOut: po.channelOut }, today);
     const lastDispatch = dates.dispatchEdit || dates.pickup ? dates.dispatchDate : lastDispatchOf(po);
     const readyBy = lastDispatch ? addDays(lastDispatch, -buffer) : addDays(today, OPW_ENGINE.HORIZON_DAYS);
     works.push({ po, buffer, putaway: rules?.putawayDays ?? 0, lastDispatch, readyBy, missing, defaulted, poClass: dates.poClass, classReason: dates.classReason, dates });
@@ -453,7 +456,11 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const shipNow = options.find((o) => o.option === O.CANCEL_SHORT && o.feasible && o.units > 0);
     const holdMin = Math.max(po.orderedValue * (input.settings.holdMinSavePct ?? 0) / 100, input.settings.holdMinSaveValue ?? 0);
     const tooSmall = (o: OptionOut) => o.option === O.HOLD && !!o.days && !!shipNow && o.loss !== null && shipNow.loss! - o.loss < holdMin;
-    const candidates = risk ? [] : options.filter((o) => o.feasible && o.loss !== null && o.units > 0 && !tooSmall(o))
+    // the delivery target: waiting is refused only when it is the wait that misses it (a PO already past its target follows the money)
+    const target = po.poDate && input.settings.deliveryTargetDays ? addDays(po.poDate, input.settings.deliveryTargetDays) : null;
+    const lands = (d: string) => addDays(d, modeReaching(po.lanes, d, po.deadline)?.days ?? 0);
+    const pastTarget = (o: OptionOut) => o.option === O.HOLD && !!o.days && !!target && !!shipNow && !!o.dispatchDay && lands(shipNow.dispatchDay!) <= target && lands(o.dispatchDay) > target;
+    const candidates = risk ? [] : options.filter((o) => o.feasible && o.loss !== null && o.units > 0 && !tooSmall(o) && !pastTarget(o))
       .sort((x, y) => (x.loss! - y.loss!) || rank(x) - rank(y));
     const pick = candidates[0] ?? null;
     // why each other option lost (infeasible ones already say why)
@@ -463,6 +470,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
       else if (o.loss === null) o.whyNot = 'Its loss depends on the channel (DRR, backlog C15): shown, never picked by itself';
       else if (o.units <= 0) o.whyNot = 'Sends nothing';
       else if (tooSmall(o)) { o.whyNot = `Waiting saves only ${rs(shipNow!.loss! - o.loss)}, below the ${rs(holdMin)} needed to wait (Settings)`; o.worth = false; }
+      else if (pastTarget(o)) { o.whyNot = `Waiting lands on ${lands(o.dispatchDay!)}, after the delivery target ${target} (Settings)`; o.worth = false; }
       else if (pick && o.loss > pick.loss! + 0.005) o.whyNot = `Loses ${rs(o.loss - pick.loss!)} more than ${labelOf(pick)}`;
       else if (pick) o.whyNot = `Same loss as ${labelOf(pick)}; the ${tieName} order in Masters & settings puts ${labelOf(pick)} first`;
     }
