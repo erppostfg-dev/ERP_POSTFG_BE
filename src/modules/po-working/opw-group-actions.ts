@@ -202,7 +202,7 @@ export const groupAction = async (body: unknown, by: TransferActor): Promise<Gro
     out.pos = rows.length;
     if (!preview && rows.length) {
       await AppDataSource.transaction((m) => writeRows(m, rows, by));
-      rerunIfSplitMoves(rows, before);
+      await rerunIfSplitMoves(rows, before);
       // the decisions are saved: a bell that fails never undoes them
       if (action === G.COPT) await tellCopt(rows.map((r) => r.e.poNumber), date, by).catch((err) => logError(LOG_SOURCE.APP, '[po-working] COPT bell for a group action failed (the actions are saved)', err));
     }

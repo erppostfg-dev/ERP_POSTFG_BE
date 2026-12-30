@@ -672,6 +672,7 @@ export const OPW_FINAL = {
   /** The engine's note on a PO whose final action changed its plan. */
   ENGINE_NOTE: {
     CANCEL_SHORT: 'Final action Cancel short qty: only the stock on the shelf now is kept for it; coming / transfer stock goes to the other POs',
+    SKU_CANCELLED: (skus: string[]) => `Cancelled by the planner: ${skus.join(', ')}. Their stock goes to the other POs`,
   },
 } as const;
 

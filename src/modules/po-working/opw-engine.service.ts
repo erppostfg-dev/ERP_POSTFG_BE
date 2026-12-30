@@ -8,7 +8,7 @@ import { EngineIn, EngineLineIn, EnginePoIn, EnginePoOut, Incoming, Pool, runEng
 import { channelOutOf } from './opw-channel-cover';
 import { modeChangeOf, planDates, type ChannelOut } from './opw-dates';
 import type { PoOutcome } from './opw-outcome';
-import { currentDateEdits, currentEscalations, currentFinals, editInForce, type OpwFinalBrief } from './opw-final-read';
+import { cancelledSkus, currentDateEdits, currentEscalations, currentFinals, editInForce, type OpwFinalBrief } from './opw-final-read';
 import { isComplete, packBriefOf, picklistedPackages, poStatusOf, uniwareSent, uniwareStates, uniwareSyncAt } from './opw-packages';
 import { addDays, listOpenPos, warehousesOf, type OpenPoRow } from './opw-open-pos';
 import { readOpwSettings, tieOrderOf } from './opw-settings.service';
@@ -168,6 +168,7 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
   }
   // step 7: the planners' current final actions (the engine respects them)
   const finals = await currentFinals(uids);
+  const cancelled = await cancelledSkus(uids);
   // board 2026-12-15: the planners' escalations (= at least Priority)
   const escalations = await currentEscalations(uids);
   // rollout step A: the planners' own working / dispatch dates (only while the deadline is the one they were set on)
@@ -189,6 +190,8 @@ export const gatherEngineInput = async (load: { id: number; dataDay: string | nu
     }
     const sent = uniwareSent(states.get(r.uid));
     if (sent) lines = lines.map((l) => ({ ...l, done: l.done + l.remaining, remaining: 0 }));
+    const dropped = cancelled.get(r.uid);
+    if (dropped) lines = lines.map((l) => (dropped.has(l.sku) ? { ...l, cancelChosen: true } : l));
     const done = lines.some((l) => l.done > 0) && lines.some((l) => l.remaining > 0);
     return {
       uid: r.uid, poNumber: r.poNumber, warehouse: r.warehouse, isMother: r.isMother, poType: r.poType, priority: r.priority,

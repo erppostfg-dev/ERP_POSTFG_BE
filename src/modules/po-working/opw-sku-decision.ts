@@ -35,7 +35,7 @@ export interface SkuChoice { choice: Choice; send: number; cancel: number; loss:
 export interface SkuPlan { sku: string; required: number; now: number; unitPrice: number; options: SkuChoice[]; recommended: Choice }
 
 /** What can be done with one SKU of a PO and what each choice sends / loses (pure). `recommended` follows the PO's own action. */
-export const planSku = (l: Pick<Line, 'sku' | 'remaining' | 'now' | 'unitPrice' | 'coming' | 'transfers'>, poAction: string | null, recallCost: number): SkuPlan => {
+export const planSku = (l: Pick<Line, 'sku' | 'remaining' | 'now' | 'unitPrice' | 'coming' | 'transfers' | 'cancelChosen'>, poAction: string | null, recallCost: number): SkuPlan => {
   const now = Math.min(l.now, l.remaining), coming = sumQ(l.coming), moved = sumQ(l.transfers);
   const until = l.coming.map((c) => c.day).sort().at(-1) ?? null;
   const one = (choice: Choice, sendRaw: number, extra: Partial<SkuChoice> = {}): SkuChoice => {
@@ -48,7 +48,8 @@ export const planSku = (l: Pick<Line, 'sku' | 'remaining' | 'now' | 'unitPrice' 
     const t = one(C.TRANSFER, now + coming + moved, { until, from: l.transfers[0].from });
     options.push({ ...t, loss: r2(t.loss + moved * recallCost) });
   }
-  if (now > 0) options.push(one(C.CANCEL, 0));
+  // an SKU cancelled earlier gets no stock any more: the choice stays on the list, so it is shown (and can be undone)
+  if (now > 0 || l.cancelChosen) options.push(one(C.CANCEL, 0));
   const has = (c: Choice) => options.some((o) => o.choice === c);
   const recommended = poAction === O.TRANSFER && has(C.TRANSFER) ? C.TRANSFER : (poAction === O.TRANSFER || poAction === O.HOLD) && has(C.HOLD) ? C.HOLD : C.SHIP;
   return { sku: l.sku, required: l.remaining, now, unitPrice: l.unitPrice, options, recommended };
@@ -124,7 +125,7 @@ const save = async (list: Decided[], by: OpwActor) => {
         VALUES ${part.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`, part.flat());
     }
   });
-  rerunIfSplitMoves(list.map((d) => d.row), before);
+  await rerunIfSplitMoves(list.map((d) => d.row), before);
 };
 const needTable = async (po: string) => {
   if (!(await opwTableExists(TABLES.OPW_FINAL_ACTION_SKUS))) throw appError(ERROR_CODES.OPW_FINAL_NOT_ALLOWED, po, OPW_SKU_DECISION.NO_TABLE);

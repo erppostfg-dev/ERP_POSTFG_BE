@@ -29,7 +29,7 @@ const jsonOf = <T>(v: unknown, fallback: T): T => {
 const tableExists = async (name: string) => num((await AppDataSource.query<{ n: number }[]>(
   'SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', [name]))[0]?.n) > 0;
 
-interface Line { sku: string; remaining: number; unitPrice: number; mrp?: number | null; now: number; coming: { day: string; qty: number; what: string; ref: string | null }[]; transfers: { from: string; qty: number }[]; short: number }
+interface Line { sku: string; remaining: number; cancelChosen?: boolean; unitPrice: number; mrp?: number | null; now: number; coming: { day: string; qty: number; what: string; ref: string | null }[]; transfers: { from: string; qty: number }[]; short: number }
 interface EnginePo { id: number; uid: number; poNumber: string; channel: string | null; warehouse: string; tag: string; lastDispatch: string | null; lines: Line[] }
 
 const W = OPW_SKU_SHORT.WINDOW;

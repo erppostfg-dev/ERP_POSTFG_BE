@@ -31,7 +31,9 @@ import { addDays, daysBetween } from './opw-open-pos';
 
 export interface EngineLineIn { sku: string; ordered: number; done: number; cancelled: number; remaining: number; unitPrice: number;
   /** Rollout step C: MRP per unit (PO line GMV / qty, else the PEP SKU master); null / missing = unknown. */
-  mrp?: number | null }
+  mrp?: number | null;
+  /** 2026-12-30: the planner cancelled this SKU on the PO (Decide per SKU) = it takes no stock and asks for none. */
+  cancelChosen?: boolean }
 export interface EnginePoIn {
   uid: number; poNumber: string; warehouse: string | null; isMother: boolean;
   poType: string | null; priority: number | null; minFillPct: number | null; partialAllowed: boolean | null;
@@ -201,7 +203,7 @@ const allocate = (input: EngineIn, works: Work[], skip: Set<number>): Pass => {
   // 1 stock now (a later PO never takes today's stock from an earlier one)
   for (const w of live) {
     const b2b = isB2bStock(w.po.poType);
-    out.set(w.po.uid, { now: w.po.lines.map((l) => take(pools.get(key(w.po.warehouse!, l.sku)), l.remaining, b2b)), coming: w.po.lines.map(() => []), transfers: w.po.lines.map(() => []) });
+    out.set(w.po.uid, { now: w.po.lines.map((l) => (l.cancelChosen ? 0 : take(pools.get(key(w.po.warehouse!, l.sku)), l.remaining, b2b))), coming: w.po.lines.map(() => []), transfers: w.po.lines.map(() => []) });
   }
   // 2 stock coming in time (a PO whose final action is Cancel short qty takes only its shelf stock: step 7)
   const keepsShelfOnly = (w: Work) => w.po.finalAction === OPW_ENGINE.OPTION.CANCEL_SHORT;
@@ -209,6 +211,7 @@ const allocate = (input: EngineIn, works: Work[], skip: Set<number>): Pass => {
     if (keepsShelfOnly(w)) continue;
     const a = out.get(w.po.uid)!;
     w.po.lines.forEach((l, i) => {
+      if (l.cancelChosen) return;
       let short = l.remaining - a.now[i];
       for (const inc of incoming.get(key(w.po.warehouse!, l.sku)) ?? []) {
         if (short <= 0) break;
@@ -228,7 +231,7 @@ const allocate = (input: EngineIn, works: Work[], skip: Set<number>): Pass => {
     const a = out.get(w.po.uid)!;
     const b2b = isB2bStock(w.po.poType);
     w.po.lines.forEach((l, i) => {
-      if (l.unitPrice <= input.settings.recallCostPerUnit) return;
+      if (l.cancelChosen || l.unitPrice <= input.settings.recallCostPerUnit) return;
       let short = l.remaining - a.now[i] - a.coming[i].reduce((s, c) => s + c.qty, 0);
       const froms = [...inTime]
         .sort((x, y) => usable(pools.get(key(y, l.sku)), b2b) - usable(pools.get(key(x, l.sku)), b2b));
@@ -353,7 +356,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     const price = (i: number) => po.lines[i].unitPrice;
     const lines: LineOut[] = po.lines.map((l, i) => ({
       ...l, now: a.now[i], coming: a.coming[i], transfers: a.transfers[i],
-      short: l.remaining - a.now[i] - a.coming[i].reduce((x, c) => x + c.qty, 0) - a.transfers[i].reduce((x, t) => x + t.qty, 0),
+      short: l.cancelChosen ? 0 : l.remaining - a.now[i] - a.coming[i].reduce((x, c) => x + c.qty, 0) - a.transfers[i].reduce((x, t) => x + t.qty, 0),
     }));
     const remainingUnits = po.lines.reduce((s, l) => s + l.remaining, 0);
     const nowUnits = lines.reduce((s, l) => s + l.now, 0);
@@ -431,7 +434,7 @@ export const runEngine = (input: EngineIn): EngineOut => {
     if ((po.deadlineSource === OPW_OPEN.DEADLINE.APPOINTMENT || po.deadlineSource === OPW_OPEN.DEADLINE.FIRST_APPOINTMENT) && (late || shortLines.length || risk)) {
       const later = { units: 0, last: '' };
       for (const l of risk ? lines : shortLines) {
-        let s = risk ? l.remaining : l.short;
+        let s = risk && !l.cancelChosen ? l.remaining : l.short;
         for (const inc of pass.incoming.get(key(po.warehouse!, l.sku)) ?? []) {
           if (s <= 0) break;
           if (inc.left <= 0) continue;
@@ -491,6 +494,8 @@ export const runEngine = (input: EngineIn): EngineOut => {
     else tag = lines.every((l) => l.now >= l.remaining) ? T.READY : T.SHORT;
     if (!po.deadline && tag !== T.READY) { tag = T.NO_DEADLINE; reasons.push('No deadline: no appointment, expiry or closing TAT'); }
     if (po.finalAction === O.CANCEL_SHORT) reasons.push(OPW_FINAL.ENGINE_NOTE.CANCEL_SHORT);
+    const dropped = po.lines.filter((l) => l.cancelChosen && l.remaining > 0).map((l) => l.sku);
+    if (dropped.length) reasons.push(OPW_FINAL.ENGINE_NOTE.SKU_CANCELLED(dropped));
     if (rescued.has(po.uid)) reasons.push('Saved by taking stock from POs with a later date: the total loss is lower this way');
     if (moved && pick?.option !== O.TRANSFER) {
       // transfer stock was set aside for this PO but another option is better: say so (it stays reserved this run)
