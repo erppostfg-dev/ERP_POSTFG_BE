@@ -70,10 +70,8 @@ interface PoPlan { uid: number; channel: string | null; warehouse: string; skus:
 const plansOf = async (runId: number, uids: number[]) => {
   const engine = await engineRows(runId, uids);
   const recallCost = (await readOpwSettings()).recallCostPerUnit;
-  const want = new Set(uids);
   const plans = new Map<number, PoPlan>();
-  for (const p of await enginePos(runId)) {
-    if (!want.has(p.uid)) continue;
+  for (const p of await enginePos(runId, undefined, uids)) {
     const action = engine.get(p.uid)?.recommended ?? null;
     plans.set(p.uid, { uid: p.uid, channel: p.channel, warehouse: p.warehouse, skus: p.lines.filter((l) => l.remaining > 0).map((l) => planSku(l, action, recallCost)) });
   }

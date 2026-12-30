@@ -772,7 +772,7 @@ export const OPW_SKU_DECISION = {
 
 /** Days a channel's own stock lasts per SKU (label only): in-transit reports (Sheet35(2)) / DRR. Channel names as the reports write them. */
 export const OPW_COVER = {
-  DAYS: 7, MIN_DRR: 1, TTL_MS: 60 * 60_000,
+  DAYS: 7, MIN_DRR: 1, TTL_MS: 60 * 60_000, WAIT_MS: 2_500,
   SHEET: 'Sheet35(2)', ON_HAND: 'SOH', ON_WAY: ['Intransit', 'Dispatched', 'RTS'] as readonly string[],
   /** The channels whose stock the reports carry. */
   CHANNELS: ['Amazon', 'Flipkart', 'Myntra', 'Blinkit', 'Zepto', 'Nykaa', 'Instamart'] as readonly string[],

@@ -62,7 +62,7 @@ describe('decide per SKU', () => {
   it('as recommended = no reason; the choices are kept per SKU', async () => {
     const f = (await one({}).expect(201)).body.data.final;
     expect(f).toMatchObject({ action: 'cancel_short', isOverride: false, lossValue: 300 });
-    expect((await rows('opw_final_action_skus')).map((r) => [r.sku_code, r.choice, r.send_qty, r.cancel_qty])).toEqual([['SKU-A', 'ship', 10, 30], ['SKU-B', 'ship', 5, 0]]);
+    expect((await rows('SELECT * FROM opw_final_action_skus ORDER BY id')).map((r) => [r.sku_code, r.choice, r.send_qty, r.cancel_qty])).toEqual([['SKU-A', 'ship', 10, 30], ['SKU-B', 'ship', 5, 0]]);
   });
 
   it('one SKU that waits holds the whole PO, with a reason', async () => {
@@ -85,10 +85,11 @@ describe('decide per SKU', () => {
     expect(plan.skipped).toEqual([expect.objectContaining({ uid: 3 })]);
     expect(await count('opw_final_actions')).toBe(1);
     await sku({ uids: [1, 2] }).expect(200);
-    const now = (await rows('opw_final_actions')).filter((r) => Number(r.is_current) === 1);
+    const now = await rows('SELECT * FROM opw_final_actions WHERE is_current = 1 ORDER BY po_uid');
     expect(now.map((r) => [r.po_uid, r.action, r.recall_from]).sort()).toEqual([[1, 'cancel_short', null], [2, 'cancel_short', null]]);
-    const kept = (await api().get(`${V}/sku-decisions/pos/1`).set('Cookie', editor.cookie).expect(200)).body.data;
-    expect(kept.skus.find((s: { sku: string }) => s.sku === 'SKU-B').saved).toBe('cancel');
+    // read from the table: a cancel runs the engine again in the background, and these POs are only in the first run
+    const kept = await rows('SELECT s.choice FROM opw_final_action_skus s JOIN opw_final_actions f ON f.id = s.final_id WHERE f.is_current = 1 AND f.po_uid = 1 AND s.sku_code = ?', ['SKU-B']);
+    expect(kept.map((r) => r.choice)).toEqual(['cancel']);
   });
 
   it('channel stock: on hand and on the way are added per channel, our warehouses are left out', () => {
