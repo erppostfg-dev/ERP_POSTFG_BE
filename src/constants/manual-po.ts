@@ -1,6 +1,6 @@
 /*
  * PO upload in the PEPIMS format (2026-12-30, the team: raw material POs and POs made by hand were typed into PEPIMS only).
- * Manual Upload > "PO format": one Excel / CSV with a row per product, several POs per file, checked first (nothing saved),
+ * PO Overview > Upload PO: one Excel / CSV with a row per product, several POs per file, checked first (nothing saved),
  * then saved ALL OR NOTHING straight into PO Overview: no sale order code, no Uniware, no price check. Our own sales
  * channels are refused (they have their own way in, with the price check). May be removed later: everything is in
  * constants / modules / routes "manual-po" + the switch below.
