@@ -614,7 +614,7 @@ describe('bulk orders step 3b: Institutional requester details + our team create
       { code: 'HYP_AHMD', name: 'D2C', group: 'child', parentCode: null },
       { code: WH, name: 'Bhiwandi', group: 'mother', parentCode: null },
       { code: 'MUM_Warehouse2', name: 'Bhiwandi child', group: 'child', parentCode: WH },
-    ], customers: [], typeChannel: null, receivers: [] });
+    ], customers: [], typeChannel: null, channels: ['Marketing', 'HYP_Marketing', 'DND_MARKETING', 'OTHER_B2B', 'HYP_Marketing_B2B', 'DND_MARKETING_B2B'], receivers: [] });
     expect(fields(await processIt(opsExec, i.id, { ...SALE, facilityCode: 'DS_NCR_TEST' }).expect(400))).toEqual(['facilityCode']);
     expect(await count('master_purchase_orders')).toBe(0);
   });

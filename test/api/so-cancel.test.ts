@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { PO_UNIWARE_SYNC, SO_CANCEL, SO_SETTINGS } from '../../src/constants';
 import { forgetSessions } from '../../src/modules/auth/session.service';
-import { csvWithCode } from '../../src/modules/po-review/po-review-repunch.service';
+import { csvWithChannel, csvWithCode } from '../../src/modules/po-review/po-review-repunch.service';
 import { canDecideSoAction, runCancelCheckRound, runCancelRound } from '../../src/modules/so-actions/so-cancel.service';
 import type { UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
@@ -317,6 +317,14 @@ describe('workers (fake Uniware)', () => {
     fake.setState('CANCELLED');
     expect((await runCancelCheckRound(fake.api, new Date(Date.now() + 60 * 60_000))).confirmed).toBe(1);
     expect((await cancels(u))[0]).toMatchObject({ status: 'cancelled', how: 'seen_in_uniware' });
+  });
+});
+
+describe('bulk CSV channel swap', () => {
+  it('changes only the Channel column, on every line', () => {
+    const csv = 'Sale Order Code,Channel,Item\nerp_1,Mcaff_Marketing,"Scrub, 100g"\nerp_1,Mcaff_Marketing,Mcaff_Marketing\n';
+    expect(csvWithChannel(csv, 'Marketing')).toBe('Sale Order Code,Channel,Item\nerp_1,Marketing,"Scrub, 100g"\nerp_1,Marketing,Mcaff_Marketing\n');
+    expect(() => csvWithChannel('A,B\n1,2\n', 'Marketing')).toThrow('no Channel column');
   });
 });
 
