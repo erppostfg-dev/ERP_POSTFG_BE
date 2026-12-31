@@ -60,7 +60,7 @@ const dayOf = (v: unknown): string | null => {
 };
 
 /** A value in the column's own shape (dates YYYY-MM-DD, numbers, trimmed text), or undefined when it is not valid. */
-const shapeFor = (field: string, v: unknown): string | number | null | undefined => {
+export const shapeFor = (field: string, v: unknown): string | number | null | undefined => {
   const col = meta().findColumnWithPropertyName(field);
   if (!col) return undefined;
   if (v === null || v === undefined || (typeof v === 'string' && !v.trim())) return null;
@@ -82,14 +82,56 @@ const shapeFor = (field: string, v: unknown): string | number | null | undefined
 };
 
 /** What is stored, in the same shape as shapeFor's result (so the two compare). */
-const storedShape = (field: string, v: unknown): string | number | null => {
+export const storedShape = (field: string, v: unknown): string | number | null => {
   const col = meta().findColumnWithPropertyName(field);
   if (v === null || v === undefined || v === '') return null;
   if (col && String(col.type) === 'date') return dayOf(v);
   if (col && (String(col.type) === 'int' || String(col.type) === 'decimal')) return Number(v);
   return String(v);
 };
-const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null) || String(a ?? '') === String(b ?? '');
+export const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null) || String(a ?? '') === String(b ?? '');
+
+/** The masters the values are checked against. */
+export const editMasters = async () => {
+  const [statuses, partners, remarks] = await Promise.all([
+    AppDataSource.getRepository(MasterShipmentStatus).findBy({ isActive: true }),
+    AppDataSource.getRepository(MasterCourierPartner).findBy({ isActive: true }),
+    AppDataSource.getRepository(MasterAppointmentRemark).findBy({ list: REMARK_LIST.APPOINTMENT_CHANGE, isActive: true }),
+  ]);
+  return { statuses, partners: codeIndex(partners), remarks };
+};
+
+/** Every new value in its column's shape, statuses / transporters as their master spells them; the wrong ones listed. */
+export const checkValues = (changes: Record<string, unknown>, remark: string | undefined, masters: Awaited<ReturnType<typeof editMasters>>) => {
+  const fields = Object.keys(changes);
+  const problems: { field: string; code: string; message: string }[] = [];
+  const next: Record<string, string | number | null> = {};
+  for (const f of fields) {
+    const v = shapeFor(f, changes[f]);
+    if (v === undefined) problems.push({ field: f, code: ERROR_CODES.VALIDATION_FAILED, message: `${f}: not a valid value` });
+    else next[f] = v;
+  }
+  for (const f of fields.filter((x) => STATUS_FIELD_STAGE[x] && next[x] !== null && next[x] !== undefined)) {
+    const ok = masters.statuses.find((s) => s.stage === STATUS_FIELD_STAGE[f] && matchKey(s.value) === matchKey(String(next[f])));
+    if (!ok) problems.push({ field: f, code: ERROR_CODES.VALIDATION_FAILED, message: `${f}: "${next[f]}" is not a ${STATUS_FIELD_STAGE[f]} status` });
+    else next[f] = ok.value;
+  }
+  const links: Record<string, number | null> = {};
+  for (const f of fields.filter((x) => TRANSPORTER_FIELD_LINK[x])) {
+    if (next[f] === null) { links[TRANSPORTER_FIELD_LINK[f]] = null; continue; }
+    const p = masters.partners.find(String(next[f]));
+    if (!p) problems.push({ field: f, code: ERROR_CODES.VALIDATION_FAILED, message: `${f}: "${next[f]}" is not in the courier partner master` });
+    else { next[f] = p.code; links[TRANSPORTER_FIELD_LINK[f]] = p.id; }
+  }
+  const needsRemark = fields.includes(APPOINTMENT_FIELD) && next[APPOINTMENT_FIELD] !== null;
+  const appointmentRemark = needsRemark ? masters.remarks.find((r) => matchKey(r.remark) === matchKey(remark))?.remark : undefined;
+  return { next, links, problems, appointmentRemark, remarkMissing: needsRemark && !appointmentRemark };
+};
+
+/** As PEPIMS: every appointment date and its remark are kept in order; the current one is the last. */
+export const appointmentLists = (po: Pick<MasterPurchaseOrder, 'allAppointmentDate' | 'appointmentRemarks'>, date: string, remark: string | undefined) => ({
+  allAppointmentDate: [...(po.allAppointmentDate ?? []), date], appointmentRemarks: [...(po.appointmentRemarks ?? []), remark ?? ''],
+});
 
 export const saveShipment = async (
   uid: string,
@@ -106,36 +148,9 @@ export const saveShipment = async (
   const refused = fields.filter((f) => !allowed.has(f) || !meta().findColumnWithPropertyName(f));
   if (refused.length) throw appError(ERROR_CODES.FIELDS_NOT_EDITABLE, refused.join(', ')).withDetails({ fields: refused });
 
-  // 3a. values valid for their columns (before the transaction: no lock held while answering bad input)
-  const problems: { field: string; code: string; message: string }[] = [];
-  const next: Record<string, string | number | null> = {};
-  for (const f of fields) {
-    const v = shapeFor(f, changes[f].to);
-    if (v === undefined) problems.push({ field: f, code: ERROR_CODES.VALIDATION_FAILED, message: `${f}: not a valid value` });
-    else next[f] = v;
-  }
-  // 3b. statuses, transporters, appointment remark from their masters
-  const statuses = await AppDataSource.getRepository(MasterShipmentStatus).findBy({ isActive: true });
-  for (const f of fields.filter((x) => STATUS_FIELD_STAGE[x] && next[x] !== null && next[x] !== undefined)) {
-    const ok = statuses.find((s) => s.stage === STATUS_FIELD_STAGE[f] && matchKey(s.value) === matchKey(String(next[f])));
-    if (!ok) problems.push({ field: f, code: ERROR_CODES.VALIDATION_FAILED, message: `${f}: "${next[f]}" is not a ${STATUS_FIELD_STAGE[f]} status` });
-    else next[f] = ok.value;
-  }
-  const partners = codeIndex(await AppDataSource.getRepository(MasterCourierPartner).findBy({ isActive: true }));
-  const links: Record<string, number | null> = {};
-  for (const f of fields.filter((x) => TRANSPORTER_FIELD_LINK[x])) {
-    if (next[f] === null) { links[TRANSPORTER_FIELD_LINK[f]] = null; continue; }
-    const p = partners.find(String(next[f]));
-    if (!p) problems.push({ field: f, code: ERROR_CODES.VALIDATION_FAILED, message: `${f}: "${next[f]}" is not in the courier partner master` });
-    else { next[f] = p.code; links[TRANSPORTER_FIELD_LINK[f]] = p.id; }
-  }
-  let appointmentRemark: string | undefined;
-  if (fields.includes(APPOINTMENT_FIELD) && next[APPOINTMENT_FIELD] !== null) {
-    const remarks = await AppDataSource.getRepository(MasterAppointmentRemark).findBy({ list: REMARK_LIST.APPOINTMENT_CHANGE, isActive: true });
-    const found = remarks.find((r) => matchKey(r.remark) === matchKey(remark));
-    if (!found) throw appError(ERROR_CODES.APPOINTMENT_REMARK_REQUIRED);
-    appointmentRemark = found.remark;
-  }
+  // 3. values valid for their columns and masters (before the transaction: no lock held while answering bad input)
+  const { next, links, problems, appointmentRemark, remarkMissing } = checkValues(Object.fromEntries(fields.map((f) => [f, changes[f].to])), remark, await editMasters());
+  if (remarkMissing) throw appError(ERROR_CODES.APPOINTMENT_REMARK_REQUIRED);
   if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
 
   const logIds: string[] = [];
@@ -170,9 +185,7 @@ export const saveShipment = async (
     for (const f of changed) set[f] = next[f];
     for (const [link, id] of Object.entries(links)) set[link] = id;
     if (changed.includes(APPOINTMENT_FIELD) && next[APPOINTMENT_FIELD] !== null) {
-      // As PEPIMS: every appointment date and its remark are kept in order; the current one is the last.
-      set.allAppointmentDate = [...(po.allAppointmentDate ?? []), String(next[APPOINTMENT_FIELD])];
-      set.appointmentRemarks = [...(po.appointmentRemarks ?? []), appointmentRemark ?? ''];
+      Object.assign(set, appointmentLists(po, String(next[APPOINTMENT_FIELD]), appointmentRemark));
     }
     await repo.update(uid, set as never);
 

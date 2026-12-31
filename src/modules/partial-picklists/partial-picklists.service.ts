@@ -16,7 +16,8 @@ import { cellText, PicklistRow, planRows, poKey } from './partial-picklists.rule
  */
 export interface PicklistCheck { fileName: string; counts: { rows: number; change: number; same: number; errors: number; unmarked: number }; rows: PicklistRow[] }
 
-const readPos = async (numbers: string[], a: PoOverviewAccess) => {
+/** The saved POs of these numbers, with whether this person may edit each (one query). */
+export const readPos = async (numbers: string[], a: PoOverviewAccess) => {
   if (!numbers.length) return [];
   const rows = await AppDataSource.query<{ uid: string | number; poNumber: string; channel: string | null; facility: string | null; facilityId: number | null; pickListNo: string | null; statusActive: string | null; pepimsUid: number | null }[]>(
     `SELECT m.uid, m.poNumber, m.channel, m.facility, m.facilityId, m.pickListNo, m.statusActive, l.pepims_uid pepimsUid

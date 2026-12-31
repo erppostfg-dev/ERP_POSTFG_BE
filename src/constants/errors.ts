@@ -211,6 +211,9 @@ export const ERRORS = {
   // partial picklists upload (2026-12-31, constants/partial-picklists.ts)
   PARTIAL_PICKLISTS_EMPTY: define(400, () => 'The file has no rows'),
   PARTIAL_PICKLISTS_TOO_MANY: define(400, (rows: number, max: number) => `The file has ${rows} rows: at most ${max} per upload. Keep only the partial picklists in it`),
+  // PO Overview bulk update (2026-12-31, constants/po-bulk-update.ts)
+  PO_BULK_EMPTY: define(400, () => 'The file has no rows with a PO Number'),
+  PO_BULK_TOO_MANY: define(400, (rows: number, max: number) => `The file has ${rows} rows: at most ${max} per upload (split it)`),
   // Channel Pulls (2026-10-30)
   CHANNEL_PULL_NOT_CONFIGURED: define(409, (what: string) => `${what} is not set up on this server (its login is missing in the settings)`),
   CHANNEL_PULL_NOT_FOUND: define(404, (key: string) => `No channel pull ${key}`),
