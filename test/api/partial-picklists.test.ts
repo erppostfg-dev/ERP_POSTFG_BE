@@ -83,6 +83,7 @@ describe('check', () => {
   });
 
   it('a PO number saved twice needs its UID, ours or the PEPIMS one', async () => {
+    await insert('master_channels', { id: 77, display_name: 'Nykaa' });
     await po({ uid: 504, poNumber: 'NKN22345', channel: 'Nykaa' });
     await insert('pepims_sync_links', { po_uid: 504, pepims_uid: 36662 });
     const c = await check([{ poNumber: 'NKN22345', pickListNo: 'P1' }, { poNumber: 'NKN22345', uid: '999', pickListNo: 'P1' }, { poNumber: 'NKN22345', uid: '501', pickListNo: 'P1' }, { poNumber: 'NKN22345', uid: 36662, pickListNo: 'P2' }]);
