@@ -46,10 +46,9 @@ describe('who may use it', () => {
     expect(await one(601)).toMatchObject({ first: '2027-01-05', boxes: null });
   });
 
-  it('no rows / too many rows = 400; the sale order code is never read from a file', async () => {
+  it('no rows / too many rows = 400', async () => {
     expect((await send('/check', [{}]).expect(400)).body.error.code).toBe('PO_BULK_EMPTY');
     expect((await send('/check', Array.from({ length: 501 }, (_, i) => ({ poNumber: `P${i}` }))).expect(400)).body.error.code).toBe('PO_BULK_TOO_MANY');
-    expect((await check([{ poNumber: 'NKN1', orderNo1: 'erp_x' }])).rows[0]).toMatchObject({ status: 'same', changes: [] });
   });
 });
 
@@ -72,6 +71,16 @@ describe('check', () => {
     expect(c.rows[1].error).toContain('Status (Warehouse)');
     expect(c.rows[1].error).toContain('No of Boxes');
     expect(c.rows[3].error).toContain('also on row 4');
+  });
+
+  it('a sale order code: filled when empty or from outside; one made by POST FG or used by another PO is refused', async () => {
+    await po({ uid: 603, poNumber: 'NKN3', orderNo1: 'erp_b2b_20261230001' });
+    await po({ uid: 604, poNumber: 'NKN4', orderNo1: 'sf_100' });
+    const c = await check([{ poNumber: 'NKN1', orderNo1: 'SO-1' }, { poNumber: 'NKN2', orderNo1: 'so-1' }, { poNumber: 'NKN3', orderNo1: 'SO-3' }, { poNumber: 'NKN4', orderNo1: 'SO-4' }]);
+    expect(c.rows.map((r: { status: string }) => r.status)).toEqual(['change', 'error', 'error', 'change']);
+    expect(c.rows[1].error).toContain('also on row 2');
+    expect(c.rows[2].error).toContain('made by POST FG');
+    expect((await check([{ poNumber: 'NKN1', orderNo1: 'SF_100' }])).rows[0].error).toContain('already on PO NKN4');
   });
 
   it('a new Current Appointment Date needs a remark from the list', async () => {

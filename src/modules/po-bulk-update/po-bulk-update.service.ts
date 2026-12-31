@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
-import { APPOINTMENT_FIELD, ColumnDef, ERROR_CODES, PO_BULK_STATUS as S, PO_BULK_UPDATE as P, COLUMN_KIND, PO_TEAM_COLUMNS, PO_TEAM_ORDER, PoBulkStatus, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE } from '../../constants';
+import { APPOINTMENT_FIELD, ColumnDef, ERROR_CODES, PO_BULK_STATUS as S, PO_BULK_UPDATE as P, COLUMN_KIND, PO_TEAM_COLUMNS, PO_TEAM_ORDER, PO_ACTIVE_STATUS, PoBulkStatus, SALE_ORDER_CODE, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES } from '../../constants';
 import { CACHE_NS } from '../../constants/cache';
 import { MasterPurchaseOrder, ShipmentLog, User } from '../../entities';
 import { appError } from '../../utils/AppError';
@@ -30,7 +30,28 @@ interface Planned extends BulkRow { links: Record<string, number | null>; remark
 /** The columns this person may fill by file. */
 const columnsOf = (a: PoOverviewAccess): ColumnDef[] => {
   const may = editableFields(a);
-  return PO_TEAM_ORDER.flatMap((t) => [...PO_TEAM_COLUMNS[t]]).filter((c) => may.has(c.field) && !P.NOT_BY_FILE.includes(c.field));
+  return PO_TEAM_ORDER.flatMap((t) => [...PO_TEAM_COLUMNS[t]]).filter((c) => may.has(c.field));
+};
+const madeHere = (code: unknown) => cellText(code).toLowerCase().startsWith(SALE_ORDER_CODE.PREFIX);
+
+/** New sale order codes that another PO already has, saved or in the same file (one query, only when the file has any). */
+const refuseUsedCodes = async (rows: Planned[]): Promise<void> => {
+  const codeOf = (r: Planned) => { const c = r.changes.find((x) => x.field === P.SALE_ORDER_FIELD); return c ? String(c.to).toLowerCase() : ''; };
+  const withCode = rows.filter((r) => r.status === S.CHANGE && codeOf(r));
+  if (!withCode.length) return;
+  const used = await AppDataSource.query<{ uid: string | number; poNumber: string | null; code: string }[]>(
+    `SELECT uid, poNumber, orderNo1 code FROM ${TABLES.MASTER_PURCHASE_ORDERS} WHERE orderNo1 IN (?) AND (statusActive IS NULL OR statusActive <> ?)`,
+    [[...new Set(withCode.map(codeOf))], PO_ACTIVE_STATUS.INACTIVE],
+  );
+  const inFile = new Map<string, number>();
+  for (const r of withCode) {
+    const code = codeOf(r);
+    const other = used.find((u) => u.code.toLowerCase() === code && String(u.uid) !== r.uid);
+    const first = inFile.get(code);
+    if (other) Object.assign(r, { status: S.ERROR, error: `This sale order code is already on PO ${other.poNumber ?? other.uid}` });
+    else if (first !== undefined) Object.assign(r, { status: S.ERROR, error: `The same sale order code is also on row ${first}` });
+    else inFile.set(code, r.row);
+  }
 };
 const isDate = (c: ColumnDef) => c.kind === COLUMN_KIND.DATE || P.DATE_TEXT_FIELDS.includes(c.field);
 
@@ -71,6 +92,8 @@ const plan = async (body: Record<string, unknown>, user: User, roles: string[]):
     const was = valuesOf.get(po.uid) ?? {};
     // only what differs is checked: a file made from a download carries values that were always there
     const changed = Object.fromEntries(Object.entries(typed).filter(([f, v]) => !same(storedShape(f, was[f]), v)));
+    const code = was[P.SALE_ORDER_FIELD];
+    if (P.SALE_ORDER_FIELD in changed && madeHere(code)) wrong.push(`${labelOf.get(P.SALE_ORDER_FIELD)}: this PO already has ${cellText(code)}, made by POST FG. Use Re-punch to get a new code`);
     const remark = cellText(raw[P.APPOINTMENT_REMARK]);
     const v = checkValues(changed, remark, masters);
     for (const p of v.problems) wrong.push(p.message.replace(p.field, labelOf.get(p.field) ?? p.field));
@@ -88,6 +111,7 @@ const plan = async (body: Record<string, unknown>, user: User, roles: string[]):
     if (first === undefined) seen.set(r.uid, r.row);
     else Object.assign(r, { status: S.ERROR, error: `The same PO is also on row ${first}: put its changes in one row` });
   }
+  await refuseUsedCodes(rows);
   return { fileName: typeof body.fileName === 'string' ? body.fileName.trim().slice(0, P.FILE_NAME_MAX) : '', rows };
 };
 

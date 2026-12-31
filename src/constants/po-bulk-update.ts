@@ -8,8 +8,8 @@ export const PO_BULK_UPDATE = {
   ROUTES: { CHECK: '/check', APPLY: '/' },
   MAX_ROWS: 500,
   FILE_NAME_MAX: 200,
-  /** Never by file: the sale order codes (Uniware sync, re-punch and invoices hang on them). */
-  NOT_BY_FILE: ['orderNo1', 'orderNo2', 'orderNo3'] as readonly string[],
+  /** The sale order code: one POST FG made is never replaced by file, and one code belongs to one PO. */
+  SALE_ORDER_FIELD: 'orderNo1',
   /** Text column that holds a date. */
   DATE_TEXT_FIELDS: ['labelsLink'] as readonly string[],
   /** The row's remark for a changed Current Appointment Date (from the remark list). */
