@@ -207,6 +207,9 @@ export const ERRORS = {
   MANUAL_PO_HAS_ERRORS: define(422, (n: number) => `${n} PO(s) have problems: nothing was saved. Fix the file and upload it again`),
   MANUAL_PO_NO_WAREHOUSE: define(422, (n: number) => `Pick the warehouse of ${n} PO(s): nothing was saved`),
   MANUAL_PO_JUST_ADDED: define(409, () => 'One of these POs was just added by someone else: nothing was saved. Upload the file again to see which one'),
+  // partial picklists upload (2026-12-31, constants/partial-picklists.ts)
+  PARTIAL_PICKLISTS_EMPTY: define(400, () => 'The file has no rows'),
+  PARTIAL_PICKLISTS_TOO_MANY: define(400, (rows: number, max: number) => `The file has ${rows} rows: at most ${max} per upload. Keep only the partial picklists in it`),
   // Channel Pulls (2026-10-30)
   CHANNEL_PULL_NOT_CONFIGURED: define(409, (what: string) => `${what} is not set up on this server (its login is missing in the settings)`),
   CHANNEL_PULL_NOT_FOUND: define(404, (key: string) => `No channel pull ${key}`),

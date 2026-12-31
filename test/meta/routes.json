@@ -327,6 +327,8 @@
   "POST /notices/push",
   "POST /notices/push/test",
   "POST /notices/seen",
+  "POST /partial-picklists",
+  "POST /partial-picklists/check",
   "POST /po-intake/email",
   "POST /po-overview/uniware-sync",
   "POST /po-review/:uploadId/cancel",
