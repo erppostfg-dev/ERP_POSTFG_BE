@@ -97,6 +97,7 @@ export const ERRORS = {
   UPLOAD_IDS_REQUIRED: define(400, () => 'Pick at least one PO (uploadIds)'),
   // --- Create in Uniware (2026-11-09, constants/uniware-create.ts) ---
   UNIWARE_CREATE_OFF: define(409, () => 'Create in Uniware is switched off on this server (UNIWARE_CREATE_ENABLED): download the CSV instead'),
+  UNIWARE_CREATE_PAUSED: define(409, (reason: string | null) => `Create in Uniware is off right now: use the upload option (download the CSV, upload it in Uniware, mark it uploaded).${reason ? ` Reason: ${reason}` : ''}`),
   UNIWARE_CREATE_NO_PHONE: define(409, () => 'Create in Uniware needs UNIWARE_ORDER_PHONE (the phone on the sale order address): ask a developer'),
   UNIWARE_CREATE_TOO_MANY: define(400, (max: number) => `Pick at most ${max} POs to create in Uniware at once`),
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts)

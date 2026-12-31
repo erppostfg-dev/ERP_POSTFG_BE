@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../../src/config/env';
+import { UNIWARE_CREATE_TAKEN_OUT } from '../../src/constants';
 import { runCreateRound, startUniwareCreate } from '../../src/modules/uniware-create/create.service';
 import { setPoUniwareClient, UniwareHttpError, type UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
@@ -93,7 +94,7 @@ describe('switch and access', () => {
     env.uniwareCreate.enabled = false;
     expect((await ask([a.id])).body.error.code).toBe('UNIWARE_CREATE_OFF');
     const states = await api().post(`${V}/po-review/uniware-create/states`).set('Cookie', reviewer.cookie).send({ uploadIds: [a.id] }).expect(200);
-    expect(states.body.data).toEqual({ enabled: false, items: [] });
+    expect(states.body.data).toEqual({ enabled: false, csvLoses: [], items: [] });
     env.uniwareCreate.enabled = true;
     const viewer = await loginAs('viewer');
     expect((await ask([a.id], viewer)).status).toBe(403);
@@ -116,6 +117,49 @@ describe('switch and access', () => {
       { uploadId: '999999', reason: 'no such upload' },
     ]);
     await settle();
+  });
+});
+
+describe('Settings > Sale orders: Create in Uniware ON / OFF (2026-12-31)', () => {
+  const setTo = (body: object) => api().put(`${V}/po-review/so-settings`).set('Cookie', reviewer.cookie).send(body).expect(200);
+  const states = async (ids: string[]) => (await api().post(`${V}/po-review/uniware-create/states`).set('Cookie', reviewer.cookie).send({ uploadIds: ids }).expect(200)).body.data;
+
+  it('off: refused with the reason, waiting orders taken out, nothing sent; on again: nothing goes by itself', async () => {
+    const a = await ready('IRA91100030');
+    const po = (await rows<{ po_uid: string }>('SELECT po_uid FROM po_uploads WHERE id = ?', [a.id]))[0].po_uid;
+    await insert('uniware_creates', { upload_id: a.id, po_uid: po, sale_order_code: 'erp_x', facility: m.facilityCode, status: 'queued', requested_by: reviewer.userId });
+    const s = (await setTo({ createEnabled: false, createReason: ' Uniware is down ' })).body.data;
+    expect(s).toMatchObject({ createEnabled: false, createReason: 'Uniware is down', createOnServer: true, updatedBy: reviewer.email });
+    expect(s.history[0]).toMatchObject({ field: 'createEnabled', to: false, reason: 'Uniware is down' });
+    expect(await stateOf(a.id)).toMatchObject({ status: 'failed', error: UNIWARE_CREATE_TAKEN_OUT });
+    const refused = (await ask([a.id]).expect(409)).body.error;
+    expect(refused.code).toBe('UNIWARE_CREATE_PAUSED');
+    expect(refused.message).toContain('Reason: Uniware is down');
+    expect((await states([a.id])).enabled).toBe(false);
+
+    expect((await setTo({ createEnabled: true })).body.data).toMatchObject({ createEnabled: true, createReason: null });
+    await runCreateRound(fake);
+    expect(calls).toEqual([]);
+    await ask([a.id]).expect(202);
+    await settle();
+    expect(creates()).toHaveLength(1);
+  });
+
+  it('an order put back in the queue while it is off is taken out by the next round', async () => {
+    const a = await ready('IRA91100031');
+    await setTo({ createEnabled: false });
+    const po = (await rows<{ po_uid: string }>('SELECT po_uid FROM po_uploads WHERE id = ?', [a.id]))[0].po_uid;
+    await insert('uniware_creates', { upload_id: a.id, po_uid: po, sale_order_code: 'erp_y', facility: m.facilityCode, status: 'queued', requested_by: reviewer.userId });
+    await runCreateRound(fake);
+    expect((await stateOf(a.id)).status).toBe('failed');
+    expect(calls).toEqual([]);
+  });
+
+  it("the server's own lock wins: on in Settings, off on the server = still refused", async () => {
+    const a = await ready('IRA91100032');
+    env.uniwareCreate.enabled = false;
+    expect((await setTo({ createEnabled: true })).body.data).toMatchObject({ createEnabled: true, createOnServer: false });
+    expect((await ask([a.id]).expect(409)).body.error.code).toBe('UNIWARE_CREATE_OFF');
   });
 });
 
