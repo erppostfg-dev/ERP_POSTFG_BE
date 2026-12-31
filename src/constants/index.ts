@@ -29,6 +29,7 @@ export * from './manual-upload';
 export * from './manual-po';
 export * from './margin-approval';
 export * from './masters';
+export * from './partial-picklists';
 export * from './po-issues';
 export * from './po-jobs';
 export * from './po-overview';
