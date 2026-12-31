@@ -22,9 +22,30 @@ export const partialPicklist = (v: string): string => {
   return number ? number + P.MARK : '';
 };
 
-export const planRows = (input: Record<string, unknown>[], pos: PicklistPo[]): PicklistRow[] => {
-  const byNumber = new Map<string, PicklistPo[]>();
+/** The saved PO a row means (also PO Overview's bulk update): its PO number, the UID only when the number is saved twice. */
+export const poFinder = <T extends Omit<PicklistPo, 'pickListNo'>>(pos: T[]) => {
+  const byNumber = new Map<string, T[]>();
   for (const p of pos) byNumber.set(poKey(p.poNumber), [...(byNumber.get(poKey(p.poNumber)) ?? []), p]);
+  return (poNumber: string, uid: string): { po: T | null; error: string | null; note: string | null } => {
+    const no = (error: string, po: T | null = null) => ({ po, error, note: null });
+    if (!poNumber) return no('PO Number is empty');
+    if (P.SHORTENED_RE.test(poNumber)) return no('Excel shortened this PO Number: format the column as text and type it again');
+    const all = byNumber.get(poKey(poNumber)) ?? [];
+    const found = all.some((p) => p.active) ? all.filter((p) => p.active) : all;
+    if (!found.length) return no('This PO Number is not in PO Overview');
+    const mine = uid ? found.filter((p) => p.uid === uid || p.pepimsUid === uid) : [];
+    if (found.length > 1 && mine.length !== 1) {
+      const which = found.map((p) => `${p.uid} (${p.channel ?? 'no channel'})`).join(', ');
+      return no(uid ? `UID ${uid} does not tell which PO it is. Use one of these UIDs: ${which}` : `This PO Number is saved ${found.length} times. Add the UID: ${which}`);
+    }
+    const po = mine[0] ?? found[0];
+    if (!po.editable) return no(`Not one of your warehouses (${po.facility ?? 'no warehouse'})`, po);
+    return { po, error: null, note: uid && !mine.length ? `UID ${uid} is not this PO's UID here: matched by PO Number` : null };
+  };
+};
+
+export const planRows = (input: Record<string, unknown>[], pos: PicklistPo[]): PicklistRow[] => {
+  const find = poFinder(pos);
 
   const out = input.map((raw, i): PicklistRow => {
     const poNumber = cellText(raw.poNumber);
@@ -40,20 +61,9 @@ export const planRows = (input: Record<string, unknown>[], pos: PicklistPo[]): P
     if (!base.to) return bad('Pick List No is empty');
     if (base.to.length > P.PICKLIST_MAX) return bad('Pick List No is too long');
 
-    const all = byNumber.get(poKey(poNumber)) ?? [];
-    const found = all.some((p) => p.active) ? all.filter((p) => p.active) : all;
-    if (!found.length) return bad('This PO Number is not in PO Overview');
-    const mine = uid ? found.filter((p) => p.uid === uid || p.pepimsUid === uid) : [];
-    if (found.length > 1 && mine.length !== 1) {
-      const which = found.map((p) => `${p.uid} (${p.channel ?? 'no channel'})`).join(', ');
-      return bad(uid ? `UID ${uid} does not tell which PO it is. Use one of these UIDs: ${which}` : `This PO Number is saved ${found.length} times. Add the UID: ${which}`);
-    }
-    const po = mine[0] ?? found[0];
-    if (!po.editable) return bad(`Not one of your warehouses (${po.facility ?? 'no warehouse'})`, po);
-    return {
-      ...base, ...facts(po), status: po.pickListNo === base.to ? S.SAME : S.CHANGE,
-      note: uid && !mine.length ? `UID ${uid} is not this PO's UID here: matched by PO Number` : null,
-    };
+    const { po, error, note } = find(poNumber, uid);
+    if (error || !po) return bad(error ?? '', po ?? undefined);
+    return { ...base, ...facts(po), status: po.pickListNo === base.to ? S.SAME : S.CHANGE, note };
   });
 
   // the same PO twice: the same number = the first row counts; two different numbers = nobody can tell which is right
