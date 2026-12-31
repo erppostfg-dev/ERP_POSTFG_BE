@@ -32,10 +32,10 @@ import { allows, hasCapability, resolveAccess } from '../modules/auth/access.ser
 import { cached } from '../modules/cache/cache.service';
 import { CACHE_NS } from '../constants/cache';
 import { getPoFile, getPoReview, listPoReview, listPoReviewChanges, PoReviewListQuery, reviewCursor } from '../modules/po-review/po-review.service';
-import { reviewEvents, reviewVersion } from '../modules/po-review/po-review.live';
+import { bumpReview, reviewEvents, reviewVersion } from '../modules/po-review/po-review.live';
 import { recheckInReview } from '../modules/po-review/recheck.service';
 import { downloadCombined, downloadOne, markUploaded } from '../modules/po-review/uniware-handoff.service';
-import { createStates, previewCreates, queueCreates } from '../modules/uniware-create/create.service';
+import { createStates, previewCreates, queueCreates, takeOutQueued } from '../modules/uniware-create/create.service';
 import { lineItems, reviewLineItems } from '../modules/po-review/line-items.service';
 import { getRejection, reopenRejected } from '../modules/po-review/po-review-reopen.service';
 import { LineCorrection, rejectPo, ResubmitBody, submitForApproval } from '../modules/po-review/po-review-actions.service';
@@ -215,9 +215,15 @@ router.put(SO_SETTINGS.ROUTE, requireAuth, requirePage(PAGE.ADMIN, ACCESS_LEVEL.
       if (typeof b[k] !== 'boolean') r.bad(k, 'FIELD_NOT_BOOLEAN', k);
       else patch[k] = b[k];
     }
-    if (!problems.length && !Object.keys(patch).length) r.bad('body', 'FIELD_REQUIRED', SO_SETTINGS.FIELDS.join(' / '));
+    const why = b[SO_SETTINGS.CREATE_REASON];
+    const reason = typeof why === 'string' ? why.trim().slice(0, SO_SETTINGS.CREATE_REASON_MAX) || null : null;
+    if (!problems.length && !Object.keys(patch).length && !reason) r.bad('body', 'FIELD_REQUIRED', SO_SETTINGS.FIELDS.join(' / '));
     if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
-    res.json({ data: await saveSoSettings(patch, { email: req.auth.user.email }) });
+    const saved = await saveSoSettings(patch, { email: req.auth.user.email }, reason);
+    if (patch.createEnabled === false) await takeOutQueued();
+    // open screens show the switch at once
+    if (patch.createEnabled !== undefined || reason) bumpReview();
+    res.json({ data: saved });
   } catch (err) {
     next(err);
   }
@@ -604,6 +610,8 @@ const parseRepunch = (body: unknown): RepunchBody => {
   const facility = r.object(b[RB.FACILITY], RB.FACILITY);
   const facilityCode = facility ? text(facility[RB.FACILITY_CODE], `${RB.FACILITY}.${RB.FACILITY_CODE}`) : undefined;
   if (facility && !facilityCode) r.bad(`${RB.FACILITY}.${RB.FACILITY_CODE}`, 'FIELD_REQUIRED', `${RB.FACILITY}.${RB.FACILITY_CODE}`);
+  const uniwareChannel = text(b[RB.UNIWARE_CHANNEL], RB.UNIWARE_CHANNEL);
+  if (uniwareChannel && !/^[\w .-]{1,100}$/.test(uniwareChannel)) r.bad(RB.UNIWARE_CHANNEL, 'FIELD_NOT_TEXT', RB.UNIWARE_CHANNEL);
   const lines = r.list(b[B.LINES], B.LINES).flatMap((raw, i) => {
     const f = (name: string) => `${B.LINES}[${i}].${name}`;
     const l = r.object(raw, `${B.LINES}[${i}]`);
@@ -628,7 +636,7 @@ const parseRepunch = (body: unknown): RepunchBody => {
     return type && remark ? [{ type, lineNo: text(a[B.LINE_NO], f(B.LINE_NO)) ?? null, field: text(a[RB.FIELD], f(RB.FIELD)) ?? null, remark }] : [];
   });
   if (problems.length) throw appError(ERROR_CODES.VALIDATION_FAILED).withDetails(problems);
-  return { reason: reason as SoReason, note: note ?? '', locationId, facilityCode, lines, removeLines, accept };
+  return { reason: reason as SoReason, note: note ?? '', locationId, facilityCode, uniwareChannel, lines, removeLines, accept };
 };
 
 /** GET /po-review/:uploadId/repunch: the sale order as it is now, the next code, why it may not be re-punched, history. */

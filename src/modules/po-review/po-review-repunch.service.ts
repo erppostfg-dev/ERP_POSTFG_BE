@@ -1,4 +1,4 @@
-import { applyBulkChange, BulkChangeLine } from '../bulk-orders/bulk-process.service';
+import { applyBulkChange, applyBulkChannel, bulkChannelOf, BulkChangeLine, bulkUniwareChannels, knownSpelling } from '../bulk-orders/bulk-process.service';
 import { EntityManager } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import {
@@ -102,6 +102,8 @@ export interface RepunchBody {
   locationId?: string;
   /** Ship from this active warehouse (2026-12-28), not the location's. */
   facilityCode?: string;
+  /** Bulk orders (2026-12-31): send it on this Uniware channel. */
+  uniwareChannel?: string;
   lines: RepunchLineEdit[];
   removeLines: string[];
   accept: RepunchAccept[];
@@ -126,6 +128,8 @@ interface StoredPlan extends Plan {
   attempt: number;
   /** Step 2: a bulk order's lines lowered / removed on approval. */
   bulkChange?: BulkChangeLine[];
+  /** 2026-12-31: a bulk order's Uniware channel changed on approval. */
+  channelChange?: { from: string; to: string };
   /** Step 3: only the warehouse changes on an order still CREATED in Uniware = try the facility switch first. */
   switchFacility?: SoSwitchPlan;
 }
@@ -317,6 +321,34 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const csvWithCode = (csv: string, from: string, to: string): string =>
   csv.replace(new RegExp(`(^|,|")${escapeRe(from)}(?=,|"|\\r?\\n|$)`, 'gm'), (_m, lead: string) => `${lead}${to}`);
 
+/** The CSV with another value in its Channel column (every line). */
+export const csvWithChannel = (csv: string, to: string): string => {
+  const rows = csv.split(/(\r?\n)/);
+  const cells = (line: string): string[] => {
+    const out = [''];
+    let quoted = false;
+    for (const ch of line) {
+      if (ch === '"') quoted = !quoted;
+      if (ch === ',' && !quoted) out.push('');
+      else out[out.length - 1] += ch;
+    }
+    return out;
+  };
+  const bare = (c: string) => c.replace(/^\uFEFF/, '').replace(/^"|"$/g, '').trim();
+  const at = cells(rows[0] ?? '').findIndex((c) => bare(c) === 'Channel');
+  if (at < 0) throw new Error('the sale order CSV has no Channel column');
+  return rows.map((line, i) => (i === 0 || i % 2 || !line.trim() ? line : cells(line).map((c, k) => (k === at ? to : c)).join(','))).join('');
+};
+
+/** The channel a request asks for (null = none / the same); only a one-receiver bulk order can change it here. */
+const channelChangeOf = async (upload: PoUpload, body: RepunchBody): Promise<{ from: string; to: string } | null> => {
+  if (!body.uniwareChannel) return null;
+  const from = isBulk(upload) ? await bulkChannelOf(String(upload.poUid)) : null;
+  if (!from) throw appError(ERROR_CODES.REPUNCH_CHANNEL_FIXED);
+  const to = knownSpelling(await bulkUniwareChannels(), body.uniwareChannel);
+  return to === from ? null : { from, to };
+};
+
 /** Old -> new per line and the location, for the approver (only what this request changes). */
 const diffOf = (before: Built, after: Built): Pick<ReviewFixes, 'location' | 'lines'> & { facility: { from: string | null; to: string } | null; removed: RepunchLine[] } => {
   const was = new Map(before.result.lines.map((l) => [l.lineNo, l]));
@@ -390,6 +422,9 @@ export interface RepunchView extends RepunchResult {
   uniware: SoUniwareState;
   cancelStatuses: string[];
   bulk: boolean;
+  /** Bulk (2026-12-31): its Uniware channel (null = cannot be changed here: several receivers) and the ones to pick from. */
+  uniwareChannel: string | null;
+  channelOptions: string[];
   pendingSubmissionId: string | null;
   reasons: { value: SoReason; label: string }[];
   /** Re-punch v2 step 1: the cancel reasons, and the order's stage in Uniware now (who approves; why not), null when blocked. */
@@ -473,6 +508,8 @@ export const getRepunch = async (uploadId: string): Promise<RepunchView> => {
     uniware: r.state,
     cancelStatuses: await cancelStatuses(),
     bulk,
+    uniwareChannel: bulk ? await bulkChannelOf(String(r.upload.poUid)) : null,
+    channelOptions: bulk ? await bulkUniwareChannels() : [],
     // 2026-12-16: Settings > Sale orders (which tabs show, approval or straight away)
     settings: await getSoSettings(),
     pendingSubmissionId: r.pendingId,
@@ -499,6 +536,7 @@ export const getRepunch = async (uploadId: string): Promise<RepunchView> => {
 export const checkRepunch = async (uploadId: string, body: RepunchBody): Promise<RepunchResult & { nextCode: string; changes: ReturnType<typeof diffOf> }> => {
   const r = await ready(uploadId);
   if (r.blocked) throw r.blocked;
+  await channelChangeOf(r.upload, body);
   if (isBulk(r.upload)) return { ...EMPTY_RESULT, nextCode: r.toCode, changes: { location: null, facility: null, lines: [], removed: [] } };
   const base = await currentPlan(r.upload, r.facility);
   const before = await build(r.upload, base);
@@ -515,6 +553,7 @@ export const requestRepunch = async (
   const r = await ready(uploadId);
   if (r.blocked) throw r.blocked;
   const bulk = isBulk(r.upload);
+  const channelChange = await channelChangeOf(r.upload, body);
   const base = bulk ? { lines: [], removeLines: [], accept: [] } as unknown as Plan : await currentPlan(r.upload, r.facility);
   const plan = bulk ? base : merged(base, body);
   let diff: ReturnType<typeof diffOf> = { location: null, facility: null, lines: [], removed: [] };
@@ -538,7 +577,7 @@ export const requestRepunch = async (
     && toFacility !== r.facility && stage.info.soStatus === SO_SWITCH.ORDER_STATUS ? { from: r.facility, to: toFacility } : undefined;
   const stored: StoredPlan = {
     // the warehouse as checked now: the approver gets exactly this one, even when the master changes meanwhile
-    ...plan, ...(toFacility ? { facilityCode: toFacility } : {}), repunch: true, reason: body.reason, note: body.note ?? null, ...(bulkChange ? { bulkChange } : {}), ...(switchFacility ? { switchFacility } : {}),
+    ...plan, ...(toFacility ? { facilityCode: toFacility } : {}), repunch: true, reason: body.reason, note: body.note ?? null, ...(bulkChange ? { bulkChange } : {}), ...(channelChange ? { channelChange } : {}), ...(switchFacility ? { switchFacility } : {}),
     fromPoUid: String(r.upload.poUid), fromCode: r.code, toCode: r.toCode, attempt: r.attempt,
   };
   const fixes: ReviewFixes = {
@@ -553,8 +592,9 @@ export const requestRepunch = async (
       reason: body.reason, reasonLabel: reasonLabel(body.reason), note: body.note ?? null,
       fromCode: r.code, toCode: r.toCode, attempt: r.attempt, fromPoUid: String(r.upload.poUid),
       removedLines: diff.removed.map((l) => ({ lineNo: l.lineNo, channelSku: l.channelSkuCode || null, description: l.description || null })),
-      codeOnly: !bulkChange && !diff.location && !diff.facility && !diff.lines.length && !diff.removed.length,
+      codeOnly: !bulkChange && !channelChange && !diff.location && !diff.facility && !diff.lines.length && !diff.removed.length,
       ...(bulkChange ? { bulkChange } : {}),
+      ...(channelChange ? { channelChange } : {}),
       ...(switchFacility ? { switchFacility } : {}),
     },
     approval,
@@ -776,11 +816,14 @@ const approveBulkRepunch = async (
     });
     await m.getRepository(PoReviewSubmission).save({ ...locked, status: REVIEW_SUBMISSION_STATUS.APPROVED, decidedBy: by.id, decidedAt: now, decisionRemark: remark ?? null, poUid, saleOrderCode: code });
     // step 2: a change asked from the portal = the lines lowered / removed + the PO and CSV made again; else the code only
-    const csv = plan.bulkChange?.length ? await applyBulkChange(m, upload, poUid, plan.bulkChange, code, by, now) : csvWithCode(oldCsv, plan.fromCode, code);
+    const ch = plan.channelChange;
+    if (ch) await applyBulkChannel(m, String(upload.id), poUid, ch);
+    const sameLines = plan.bulkChange?.length ? await applyBulkChange(m, upload, poUid, plan.bulkChange, code, by, now) : csvWithCode(oldCsv, plan.fromCode, code);
+    const csv = ch ? csvWithChannel(sameLines, ch.to) : sameLines;
     await writeS3Text(csvUrl, csv);
     await m.getRepository(PoUpload).update({ id: upload.id }, { uniwareCsvUrl: csvUrl, csvDownloadedAt: null, csvDownloadedBy: null, uniwareUploadedAt: null, uniwareUploadedBy: null, completedAt: now });
     cancelStatus = await recordUniwareCancel(m, { upload, poUid, submissionId: id, action: SO_ACTION.REPUNCH, code: plan.fromCode, newCode: code, facility, state, by });
-    await bulkFollow(m, poUid, SO_ACTION.REPUNCH, plan.fromCode, code, by, plan.note);
+    await bulkFollow(m, poUid, SO_ACTION.REPUNCH, plan.fromCode, code, by, ch ? [plan.note, `Uniware channel ${ch.from} -> ${ch.to}`].filter(Boolean).join('. ') : plan.note);
   });
   log.info(LOG_SOURCE.APP, `[po-review] re-punch ${id} (bulk): approved by ${by.email}: ${plan.fromCode} -> ${code}, CSV ${csvUrl}`);
   void flushChanges();

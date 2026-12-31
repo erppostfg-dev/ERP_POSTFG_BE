@@ -38,6 +38,8 @@ export interface ReviewFixes {
     /** Only the code changed (same lines + location): a verified PO stays verified. */
     codeOnly: boolean;
     /** Re-punch v2 step 2: a bulk order's lines lowered / removed (asked from the portal): to = null = removed. */
+    /** 2026-12-31: a bulk order's Uniware channel old -> new. */
+    channelChange?: { from: string; to: string };
     bulkChange?: { lineNo: number; pepCode: string; from: number; to: number | null }[];
     /** Re-punch v2 step 3: only the warehouse changes on an order still CREATED = the same code moved in Uniware. */
     switchFacility?: SoSwitchPlan;

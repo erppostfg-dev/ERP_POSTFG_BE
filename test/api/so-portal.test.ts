@@ -55,6 +55,32 @@ beforeEach(async () => {
 });
 afterAll(closeDb);
 
+describe('POST_FG re-punch: another Uniware channel (2026-12-31)', () => {
+  const R = '/api/v1/po-review';
+  it('the wrong channel is replaced on the order, its address row, the CSV and the timeline; the new code carries it', async () => {
+    const o = await placed();
+    const [b] = await rows<{ upload_id: string; uniware_channel: string }>('SELECT upload_id, uniware_channel FROM bulk_orders WHERE id = ?', [o.id]);
+    const view = (await api().get(`${R}/${b.upload_id}/repunch`).set('Cookie', opsExec.cookie).expect(200)).body.data;
+    expect(view.uniwareChannel).toBe(b.uniware_channel);
+    expect(view.channelOptions).toContain('OTHER_B2B');
+    // small letters are saved as Uniware spells it
+    const body = { reason: view.reasons[0].value, note: 'wrong channel', uniwareChannel: 'other_b2b' };
+    await api().post(`${R}/${b.upload_id}/repunch/check`).set('Cookie', opsExec.cookie).send(body).expect(200);
+    const asked = (await api().post(`${R}/${b.upload_id}/repunch`).set('Cookie', opsExec.cookie).send(body).expect(200)).body.data;
+    const [before] = await rows<{ uniware_channel: string }>('SELECT uniware_channel FROM bulk_orders WHERE id = ?', [o.id]);
+    expect(before.uniware_channel).toBe(b.uniware_channel); // only on approval
+    await decide(asked.submissionId, admin).expect(200);
+    const [after] = await rows<{ uniware_channel: string; sale_order_code: string }>('SELECT uniware_channel, sale_order_code FROM bulk_orders WHERE id = ?', [o.id]);
+    expect(after).toEqual({ uniware_channel: 'OTHER_B2B', sale_order_code: `${o.code}_1` });
+    expect((await rows<{ c: string }>('SELECT uniware_channel c FROM bulk_customers')).map((x) => x.c)).toEqual(['OTHER_B2B']);
+    const csv = [...s3Objects(`bulk-orders/${o.poNumber}/`).entries()].filter(([k]) => k.endsWith('.csv')).map(([, v]) => v).find((v) => v.includes(`${o.code}_1`))!;
+    expect(csv).toContain('OTHER_B2B');
+    expect(csv.split('\n').slice(1).some((l) => l.split(',').includes(b.uniware_channel))).toBe(false);
+    const [ev] = await rows<{ note: string }>("SELECT note FROM bulk_order_events WHERE order_id = ? AND action = 'so_repunched'", [o.id]);
+    expect(ev.note).toContain('OTHER_B2B');
+  });
+});
+
 describe('portal: ask to cancel / change a placed order', () => {
   it('cancel: the team asks, Operations Manager approves, the order shows the request; checks and switch', async () => {
     const o = await placed();

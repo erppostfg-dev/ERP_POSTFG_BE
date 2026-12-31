@@ -97,6 +97,7 @@ export const ERRORS = {
   UPLOAD_IDS_REQUIRED: define(400, () => 'Pick at least one PO (uploadIds)'),
   // --- Create in Uniware (2026-11-09, constants/uniware-create.ts) ---
   UNIWARE_CREATE_OFF: define(409, () => 'Create in Uniware is switched off on this server (UNIWARE_CREATE_ENABLED): download the CSV instead'),
+  UNIWARE_CREATE_PAUSED: define(409, (reason: string | null) => `Create in Uniware is off right now: use the upload option (download the CSV, upload it in Uniware, mark it uploaded).${reason ? ` Reason: ${reason}` : ''}`),
   UNIWARE_CREATE_NO_PHONE: define(409, () => 'Create in Uniware needs UNIWARE_ORDER_PHONE (the phone on the sale order address): ask a developer'),
   UNIWARE_CREATE_TOO_MANY: define(400, (max: number) => `Pick at most ${max} POs to create in Uniware at once`),
   // Bulk Orders portal (2026-11-11, constants/bulk-orders.ts)
@@ -207,6 +208,12 @@ export const ERRORS = {
   MANUAL_PO_HAS_ERRORS: define(422, (n: number) => `${n} PO(s) have problems: nothing was saved. Fix the file and upload it again`),
   MANUAL_PO_NO_WAREHOUSE: define(422, (n: number) => `Pick the warehouse of ${n} PO(s): nothing was saved`),
   MANUAL_PO_JUST_ADDED: define(409, () => 'One of these POs was just added by someone else: nothing was saved. Upload the file again to see which one'),
+  // partial picklists upload (2026-12-31, constants/partial-picklists.ts)
+  PARTIAL_PICKLISTS_EMPTY: define(400, () => 'The file has no rows'),
+  PARTIAL_PICKLISTS_TOO_MANY: define(400, (rows: number, max: number) => `The file has ${rows} rows: at most ${max} per upload. Keep only the partial picklists in it`),
+  // PO Overview bulk update (2026-12-31, constants/po-bulk-update.ts)
+  PO_BULK_EMPTY: define(400, () => 'The file has no rows with a PO Number'),
+  PO_BULK_TOO_MANY: define(400, (rows: number, max: number) => `The file has ${rows} rows: at most ${max} per upload (split it)`),
   // Channel Pulls (2026-10-30)
   CHANNEL_PULL_NOT_CONFIGURED: define(409, (what: string) => `${what} is not set up on this server (its login is missing in the settings)`),
   CHANNEL_PULL_NOT_FOUND: define(404, (key: string) => `No channel pull ${key}`),
@@ -328,6 +335,7 @@ export const ERRORS = {
   UPLOAD_NOT_IN_REVIEW: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}, not in review any more; reload it`),
   UPLOAD_NOT_REJECTED: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}, not rejected; only a rejected PO can be reopened`),
   // --- Re-punch a sale order (2026-11-03) ---
+  REPUNCH_CHANNEL_FIXED: define(409, () => 'The Uniware channel can be changed here only for a bulk order with one receiver: cancel the sale order and place the order again'),
   REPUNCH_NOT_READY: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}: only a processed PO with a sale order can be re-punched`),
   REPUNCH_PENDING: define(409, (uploadId: string, submissionId: string) => `PO upload ${uploadId} has a sale order cancel / re-punch waiting for approval (request ${submissionId})`),
   REPUNCH_LIMIT: define(409, (code: string, max: number) => `${code} was already re-punched ${max} times: ask an admin to look at it`),

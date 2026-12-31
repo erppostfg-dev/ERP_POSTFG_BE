@@ -3,6 +3,7 @@ import { pincodeInfo, stateOf } from '../pincodes/pincodes';
 import { EntityManager, In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import { soRecordsOf } from '../so-actions/so-state';
+import { getSoSettings } from '../so-actions/so-settings';
 import { SO_ACTION } from '../../constants/so-actions';
 import {
   ACCESS_LEVEL,
@@ -1626,7 +1627,7 @@ const uniwareStates = async (o: BulkOrder) => {
     AppDataSource.getRepository(PoUpload).find({ select: ['id', 'externalId', 'uniwareUploadedAt'], where: { id: In(ids) } }),
   ]) : [[], []];
   return {
-    createEnabled: env.uniwareCreate.enabled,
+    createEnabled: env.uniwareCreate.enabled && (await getSoSettings()).createEnabled,
     items: sales.map((s) => {
       const c = creates.find((x) => String(x.uploadId) === s.uploadId) ?? null;
       const u = ups.find((x) => String(x.id) === s.uploadId);

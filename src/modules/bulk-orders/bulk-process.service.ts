@@ -4,6 +4,8 @@ import { AppDataSource } from '../../config/data-source';
 import {
   BULK_BODY as F,
   BULK_EVENT,
+  BULK_UNIWARE_CHANNELS,
+  TABLES,
   BULK_ORDER_STATUS,
   BULK_ORDERS,
   BULK_SALE,
@@ -28,7 +30,7 @@ import {
 import { CACHE_NS } from '../../constants/cache';
 import { LOG_SOURCE } from '../../constants/logging';
 import {
-  BulkCustomer, BulkOrder, BulkOrderLine, BulkOrderReceiver, DetailsPurchaseOrder, MasterFacility, MasterPurchaseOrder, MasterSku, PoUpload, PoVerification, ShipmentLog,
+  BulkCustomer, BulkOrder, BulkOrderLine, BulkOrderReceiver, BulkTypeChannel, DetailsPurchaseOrder, MasterFacility, MasterPurchaseOrder, MasterSku, PoUpload, PoVerification, ShipmentLog,
 } from '../../entities';
 import { appError } from '../../utils/AppError';
 import { log } from '../../utils/logger';
@@ -158,6 +160,8 @@ export const bulkProcessOptions = async (id: string) => {
     customers: await matchesFor(o),
     // 2026-12-02: the Uniware channel of the order's department + use + brand (bulk_uniware_channels), null = none
     typeChannel: await channelForType(o),
+    // 2026-12-31: the dropdown (a wrong name typed by hand = Uniware refuses the order)
+    channels: await bulkUniwareChannels(),
     // 2026-12-03: several receivers = one sale order each: every receiver with its address + the code saved for that
     // address (fills its code box); [] for a one-receiver order (the panel uses `customers`). 1 query per receiver.
     receivers: await receiverOptions(o),
@@ -202,6 +206,36 @@ type ReceiverRow = Pick<BulkOrderReceiver, 'receiverNo' | 'receiverName' | 'rece
  * (2026-12-03, user: "like the D2C order"): one sale order PER receiver, so its order.json lists only that receiver
  * (the whole order's receivers on a one-sale-order order).
  */
+/** The Uniware channels to pick from: ours, the ones set per type + brand, and any that already took a bulk order. */
+export const bulkUniwareChannels = async (): Promise<string[]> => {
+  const [typed, used] = await Promise.all([
+    AppDataSource.getRepository(BulkTypeChannel).find({ select: { id: true, uniwareChannel: true }, where: { isActive: true } }),
+    AppDataSource.query<{ ch: string }[]>(
+      `SELECT DISTINCT o.uniware_channel ch FROM ${TABLES.BULK_ORDERS} o JOIN ${TABLES.PO_UPLOADS} u ON u.id = o.upload_id
+         JOIN ${TABLES.PO_UNIWARE_STATE} s ON s.po_uid = u.po_uid WHERE o.uniware_channel IS NOT NULL AND s.so_status IS NOT NULL`,
+    ),
+  ]);
+  const out = new Map<string, string>();
+  for (const ch of [...BULK_UNIWARE_CHANNELS, ...typed.map((t) => t.uniwareChannel), ...used.map((u) => u.ch)]) if (!out.has(ch.toLowerCase())) out.set(ch.toLowerCase(), ch);
+  return [...out.values()];
+};
+/** Uniware minds upper / lower case: a known channel typed as "other_b2b" is saved as "OTHER_B2B"; another one stays as typed. */
+export const knownSpelling = (channels: string[], typed: string): string => channels.find((c) => c.toLowerCase() === typed.trim().toLowerCase()) ?? typed.trim();
+
+/** The Uniware channel of a one-receiver bulk sale order (null = several receivers: one channel for all, not changed one by one). */
+export const bulkChannelOf = async (poUid: string): Promise<string | null> => {
+  const sale = await saleOf(AppDataSource.manager, poUid);
+  return sale && !sale.several ? sale.order.uniwareChannel : null;
+};
+
+/** Re-punch with another Uniware channel (2026-12-31): the order + its saved address row follow; the caller changes the CSV. */
+export const applyBulkChannel = async (m: EntityManager, uploadId: string, poUid: string, ch: { from: string; to: string }): Promise<void> => {
+  const sale = await saleOf(m, poUid);
+  if (!sale || sale.several || sale.order.uniwareChannel !== ch.from) throw appError(ERROR_CODES.REPUNCH_NOT_READY, uploadId, 'its Uniware channel changed meanwhile');
+  await m.getRepository(BulkOrder).update({ id: String(sale.order.id) }, { uniwareChannel: ch.to, updatedAt: new Date() });
+  if (sale.order.customerId) await m.getRepository(BulkCustomer).update({ id: String(sale.order.customerId), uniwareChannel: ch.from }, { uniwareChannel: ch.to });
+};
+
 const orderJson = (o: BulkOrder, lines: BulkOrderLine[], code: string, f: { facilityCode: string; uniwareChannel: string; customerCode: string | null }, receivers: ReceiverRow[] = []) => ({
   poNumber: o.poNumber, orderId: String(o.id), type: o.orderType, saleOrderCode: code,
   institution: { name: o.institutionName, gstin: o.gstin, email: o.contactEmail, billingAddress: addressText(o.billingAddressLine, o.billingCity, o.billingState, o.billingPincode) },
@@ -306,7 +340,7 @@ interface SaleGroup {
 export const processBulkOrder = async (actor: ProcessActor, id: string, body: Record<string, unknown>) => {
   const c = new Checker();
   const facilityCode = c.text(body[F.FACILITY], F.FACILITY, BULK_SALE.CODE_MAX);
-  const uniwareChannel = c.text(body[F.UNIWARE_CHANNEL], F.UNIWARE_CHANNEL, BULK_SALE.CODE_MAX);
+  const uniwareChannel = knownSpelling(await bulkUniwareChannels(), c.text(body[F.UNIWARE_CHANNEL], F.UNIWARE_CHANNEL, BULK_SALE.CODE_MAX) ?? '');
   const customerCode = c.text(body[F.CUSTOMER_CODE], F.CUSTOMER_CODE, BULK_SALE.CODE_MAX, false) || null;
   const replaceCode = body[F.REPLACE_CODE] === true;
   // per receiver codes + warehouses (several receivers): [{ receiverNo, customerCode, facilityCode }]

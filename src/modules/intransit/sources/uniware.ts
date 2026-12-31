@@ -2,7 +2,7 @@ import path from 'path';
 import { FACILITY_GROUPS, INPUT_BY_NAME, IST_OFFSET_MS, UNIWARE_EXPORTS, UniwareExport } from '../../../constants';
 import { parseDeliveryDate } from '../stages/shipments';
 import { readRows, toCsv, unpack, writeAtomic } from './files';
-import { bytesOf, HttpError, Log, send, sendRetry, sleep, throttled } from './http';
+import { bytesOf, Call, HttpError, Log, send, sendRetry, sleep, throttled } from './http';
 
 /*
  * Uniware (Unicommerce) connector (port of intransit-service/intransit/sources/uniware.py): the three Uniware input
@@ -65,11 +65,15 @@ export const tenantBase = (tenant: string): string => {
   return host.includes('.') ? `https://${host}` : `https://${host}.unicommerce.com`;
 };
 
-/** Minimal Uniware client: OAuth password grant + JSON POSTs with retry on 429. */
+/** At most one new login in this time after a 401. */
+const RELOGIN_GAP_MS = 60_000;
+
+/** Minimal Uniware client: OAuth password grant + JSON POSTs with retry on 429, one new login on 401. */
 export class UniwareApi {
   readonly base: string;
   private token: string | null = null;
   private expires = 0;
+  private loggedInAt = 0;
   private loggingIn: Promise<string> | null = null;
 
   constructor(private readonly cfg: Required<Omit<UniwareConfig, 'facilities' | 'parallel' | 'stockFacilities'>>) {
@@ -96,15 +100,41 @@ export class UniwareApi {
     if (!res.ok) throw new HttpError(res.status, `login failed, ${res.status}: ${(await res.text()).slice(0, 500)}`);
     const body = (await res.json()) as { access_token: string; expires_in?: number };
     this.token = body.access_token;
-    this.expires = Date.now() + Number(body.expires_in ?? 3600) * 1000;
+    this.loggedInAt = Date.now();
+    this.expires = this.loggedInAt + Number(body.expires_in ?? 3600) * 1000;
     return this.token;
   }
 
+  /**
+   * Uniware answered 401: it ended the session before the token's own expiry (2026-12-31: every call failed for hours until
+   * a restart). True = try the request once more: with a new login, or with the token another caller already renewed. A
+   * token refused right after its login is not renewed again (a wrong account must not log in on every call). A 401 is
+   * refused before Uniware does anything, so sending a create again cannot make it twice.
+   */
+  private renew(used: string | null): boolean {
+    if (used !== this.token) return true;
+    if (Date.now() - this.loggedInAt < RELOGIN_GAP_MS) return false;
+    this.token = null;
+    return true;
+  }
+
+  /** sendRetry with the token; a 401 is answered with one new login and one more try. */
+  private async authed(url: string, call: (token: string) => Call, what: string): Promise<Response> {
+    let used: string | null = null;
+    const attempt = () => sendRetry(url, async () => call((used = await this.login())), what);
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!(err instanceof HttpError) || err.status !== 401 || !used || !this.renew(used)) throw err;
+      return attempt();
+    }
+  }
+
   async post<T extends Record<string, unknown>>(apiPath: string, payload: unknown, facility?: string): Promise<T> {
-    const res = await sendRetry(`${this.base}${apiPath}`, async () => ({
+    const res = await this.authed(`${this.base}${apiPath}`, (token) => ({
       method: 'POST',
       json: payload,
-      headers: { Authorization: `bearer ${await this.login()}`, ...(facility ? { Facility: facility } : {}) },
+      headers: { Authorization: `bearer ${token}`, ...(facility ? { Facility: facility } : {}) },
     }), apiPath);
     const body = (await res.json()) as T & { successful?: boolean; errors?: unknown; message?: string };
     // Uniware reports errors in a 200
@@ -116,10 +146,10 @@ export class UniwareApi {
   async download(url: string): Promise<Uint8Array> {
     const full = url.startsWith('http') ? url : `${this.base}${url}`;
     const sameHost = new URL(full).host === new URL(this.base).host;
-    const res = await sendRetry(full, async () => ({
-      headers: sameHost ? { Authorization: `bearer ${await this.login()}` } : ({} as Record<string, string>),
-      timeoutMs: 600_000,
-    }), 'Uniware export download');
+    const what = 'Uniware export download';
+    const res = sameHost
+      ? await this.authed(full, (token) => ({ headers: { Authorization: `bearer ${token}` }, timeoutMs: 600_000 }), what)
+      : await sendRetry(full, () => ({ timeoutMs: 600_000 }), what);
     return bytesOf(res);
   }
 }

@@ -5,7 +5,8 @@ import { PO_UNIWARE_SYNC } from '../../constants';
  * Our own Uniware client for the channel PO sync (2026-11-06, user: "use the same code in my application, not in
  * Ajay's code"): the sync no longer imports the D2C / in-transit modules. Same contract as theirs:
  *   - OAuth password grant on <tenant>/oauth/token (the same UNIWARE_* keys of .env); one login shared by parallel
- *     calls (several logins of one user at once fail in Uniware, seen 2026-10-25), renewed a minute before it expires;
+ *     calls (several logins of one user at once fail in Uniware, seen 2026-10-25), renewed a minute before it expires,
+ *     or when Uniware ends it early (401: one new login, the request sent once more);
  *   - JSON POST with Facility; a 429 is retried 1, 2, 4 ... 60 s apart (RETRIES_ON_429 tries), then thrown;
  *   - Uniware answers its own errors in a 200 (successful: false): thrown as "<path> refused: <errors JSON>".
  * The username / password travel in the login query (Uniware's documented way): that URL is never logged.
@@ -36,10 +37,14 @@ const tenantBase = (tenant: string): string => {
 const failed = async (res: Response, what: string): Promise<UniwareHttpError> =>
   new UniwareHttpError(res.status, `${res.status} from ${what}: ${(await res.text().catch(() => '')).slice(0, 500)}`);
 
+/** At most one new login in this time after a 401. */
+const RELOGIN_GAP_MS = 60_000;
+
 class Client implements UniwarePoster {
   private readonly base: string;
   private token: string | null = null;
   private expires = 0;
+  private loggedInAt = 0;
   private loggingIn: Promise<string> | null = null;
 
   constructor(private readonly cfg: { tenant: string; username: string; password: string }) {
@@ -63,19 +68,36 @@ class Client implements UniwarePoster {
     if (!res.ok) throw new UniwareHttpError(res.status, `Uniware login failed, ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`);
     const body = (await res.json()) as { access_token: string; expires_in?: number };
     this.token = body.access_token;
-    this.expires = Date.now() + Number(body.expires_in ?? 3600) * 1000;
+    this.loggedInAt = Date.now();
+    this.expires = this.loggedInAt + Number(body.expires_in ?? 3600) * 1000;
     return this.token;
+  }
+
+  /**
+   * Uniware answered 401: it ended the session before the token's own expiry (2026-12-31: every call failed for hours until
+   * a restart). True = try the request once more: with a new login, or with the token another caller already renewed. A
+   * token refused right after its login is not renewed again (a wrong account must not log in on every call). A 401 is
+   * refused before Uniware does anything, so sending a create again cannot make it twice.
+   */
+  private renew(used: string | null): boolean {
+    if (used !== this.token) return true;
+    if (Date.now() - this.loggedInAt < RELOGIN_GAP_MS) return false;
+    this.token = null;
+    return true;
   }
 
   async post<T extends Record<string, unknown>>(apiPath: string, payload: unknown, facility?: string): Promise<T> {
     let res: Response | undefined;
+    let renewed = false;
     for (let attempt = 0; attempt < PO_UNIWARE_SYNC.RETRIES_ON_429; attempt++) {
+      const token = await this.login();
       res = await fetch(`${this.base}${apiPath}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `bearer ${await this.login()}`, ...(facility ? { Facility: facility } : {}) },
+        headers: { 'Content-Type': 'application/json', Authorization: `bearer ${token}`, ...(facility ? { Facility: facility } : {}) },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(PO_UNIWARE_SYNC.HTTP_TIMEOUT_MS),
       });
+      if (res.status === 401 && !renewed && this.renew(token)) { renewed = true; continue; }
       if (res.status !== 429) break;
       await sleep(Math.min(2 ** attempt, 60) * 1000);
     }

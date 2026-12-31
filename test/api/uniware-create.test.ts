@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../../src/config/env';
+import { UNIWARE_CREATE_TAKEN_OUT } from '../../src/constants';
 import { runCreateRound, startUniwareCreate } from '../../src/modules/uniware-create/create.service';
 import { setPoUniwareClient, UniwareHttpError, type UniwarePoster } from '../../src/modules/po-uniware-sync/uniware-client';
 import { api, loginAs, type TestLogin } from '../helpers/auth';
@@ -27,6 +28,8 @@ let reviewer: TestLogin;
 let inUniware: Set<string>;
 let calls: { path: string; body: Record<string, unknown>; facility?: string }[];
 let onCreate: (body: Record<string, unknown>) => void;
+/** The items Uniware lists when an order is read back. */
+let soItems: Record<string, unknown>[];
 const notFound = () => new Error(`${GET} refused: ${JSON.stringify([{ code: 40005, message: 'INVALID_SALE_ORDER_CODE', description: 'INVALID_SALE_ORDER_CODE' }])}`);
 const fake = {
   post: (path: string, body: Record<string, unknown>, facility?: string) => {
@@ -34,7 +37,7 @@ const fake = {
     if (path === GET) {
       const code = String(body.code);
       return inUniware.has(code)
-        ? Promise.resolve({ successful: true, saleOrderDTO: { code, status: 'CREATED', saleOrderItems: [], shippingPackages: [] } })
+        ? Promise.resolve({ successful: true, saleOrderDTO: { code, status: 'CREATED', saleOrderItems: soItems, shippingPackages: [] } })
         : Promise.reject(notFound());
     }
     try {
@@ -73,6 +76,7 @@ beforeEach(async () => {
   inUniware = new Set();
   calls = [];
   onCreate = () => undefined;
+  soItems = [];
   setPoUniwareClient(fake);
   env.uniwareCreate.enabled = true;
   env.uniwareCreate.orderPhone = '9999999999';
@@ -90,7 +94,7 @@ describe('switch and access', () => {
     env.uniwareCreate.enabled = false;
     expect((await ask([a.id])).body.error.code).toBe('UNIWARE_CREATE_OFF');
     const states = await api().post(`${V}/po-review/uniware-create/states`).set('Cookie', reviewer.cookie).send({ uploadIds: [a.id] }).expect(200);
-    expect(states.body.data).toEqual({ enabled: false, items: [] });
+    expect(states.body.data).toEqual({ enabled: false, csvLoses: [], items: [] });
     env.uniwareCreate.enabled = true;
     const viewer = await loginAs('viewer');
     expect((await ask([a.id], viewer)).status).toBe(403);
@@ -113,6 +117,49 @@ describe('switch and access', () => {
       { uploadId: '999999', reason: 'no such upload' },
     ]);
     await settle();
+  });
+});
+
+describe('Settings > Sale orders: Create in Uniware ON / OFF (2026-12-31)', () => {
+  const setTo = (body: object) => api().put(`${V}/po-review/so-settings`).set('Cookie', reviewer.cookie).send(body).expect(200);
+  const states = async (ids: string[]) => (await api().post(`${V}/po-review/uniware-create/states`).set('Cookie', reviewer.cookie).send({ uploadIds: ids }).expect(200)).body.data;
+
+  it('off: refused with the reason, waiting orders taken out, nothing sent; on again: nothing goes by itself', async () => {
+    const a = await ready('IRA91100030');
+    const po = (await rows<{ po_uid: string }>('SELECT po_uid FROM po_uploads WHERE id = ?', [a.id]))[0].po_uid;
+    await insert('uniware_creates', { upload_id: a.id, po_uid: po, sale_order_code: 'erp_x', facility: m.facilityCode, status: 'queued', requested_by: reviewer.userId });
+    const s = (await setTo({ createEnabled: false, createReason: ' Uniware is down ' })).body.data;
+    expect(s).toMatchObject({ createEnabled: false, createReason: 'Uniware is down', createOnServer: true, updatedBy: reviewer.email });
+    expect(s.history[0]).toMatchObject({ field: 'createEnabled', to: false, reason: 'Uniware is down' });
+    expect(await stateOf(a.id)).toMatchObject({ status: 'failed', error: UNIWARE_CREATE_TAKEN_OUT });
+    const refused = (await ask([a.id]).expect(409)).body.error;
+    expect(refused.code).toBe('UNIWARE_CREATE_PAUSED');
+    expect(refused.message).toContain('Reason: Uniware is down');
+    expect((await states([a.id])).enabled).toBe(false);
+
+    expect((await setTo({ createEnabled: true })).body.data).toMatchObject({ createEnabled: true, createReason: null });
+    await runCreateRound(fake);
+    expect(calls).toEqual([]);
+    await ask([a.id]).expect(202);
+    await settle();
+    expect(creates()).toHaveLength(1);
+  });
+
+  it('an order put back in the queue while it is off is taken out by the next round', async () => {
+    const a = await ready('IRA91100031');
+    await setTo({ createEnabled: false });
+    const po = (await rows<{ po_uid: string }>('SELECT po_uid FROM po_uploads WHERE id = ?', [a.id]))[0].po_uid;
+    await insert('uniware_creates', { upload_id: a.id, po_uid: po, sale_order_code: 'erp_y', facility: m.facilityCode, status: 'queued', requested_by: reviewer.userId });
+    await runCreateRound(fake);
+    expect((await stateOf(a.id)).status).toBe('failed');
+    expect(calls).toEqual([]);
+  });
+
+  it("the server's own lock wins: on in Settings, off on the server = still refused", async () => {
+    const a = await ready('IRA91100032');
+    env.uniwareCreate.enabled = false;
+    expect((await setTo({ createEnabled: true })).body.data).toMatchObject({ createEnabled: true, createOnServer: false });
+    expect((await ask([a.id]).expect(409)).body.error.code).toBe('UNIWARE_CREATE_OFF');
   });
 });
 
@@ -172,6 +219,35 @@ describe('creating', () => {
     expect(states.body.data).toMatchObject({ enabled: true, items: [{ uploadId: a.id, saleOrderCode: code, status: 'created', items: 10, orderValue: 3493 }] });
     // asking again: it is uploaded now
     expect((await ask([a.id]).expect(202)).body.data.refused).toEqual([{ uploadId: a.id, reason: 'already marked uploaded into Uniware' }]);
+  });
+
+  it('2026-12-31: a bulk order on OTHER_B2B = one line + quantity, read back: all units = quiet; fewer = History + a notice to the asker', async () => {
+    await rows("UPDATE details_channels SET channel_code = 'OTHER_B2B'");
+    await rows("UPDATE master_facilities SET intransit_type = 'MWH', parent_facility_id = NULL WHERE code = ?", [m.facilityCode]);
+    const asBulk = async (poNumber: string) => {
+      const up = await ready(poNumber);
+      await rows("UPDATE po_uploads SET source = 'bulk' WHERE id = ?", [up.id]);
+      return up;
+    };
+    const remark = async (u: Upload) => (await rows<{ remark: string }>('SELECT remark FROM shipment_logs WHERE shipment_uid = ? AND action = ?', [u.po_uid, 'uniware_uploaded']))[0].remark;
+    const notices = () => rows<{ to_user_id: number; text: string }>("SELECT to_user_id, text FROM notices WHERE text LIKE '%units%'");
+
+    soItems = [{ itemSku: m.pepCode, totalQuantity: 10 }];
+    const good = await asBulk('IRA91100040');
+    await ask([good.id]).expect(202);
+    await settle();
+    expect(((creates()[0].body.saleOrder as Record<string, unknown>).saleOrderItems as Record<string, unknown>[]).map((i) => [i.itemSku, i.quantity])).toEqual([[m.pepCode, 10]]);
+    expect(await remark(good)).not.toContain('CHECK');
+    expect(await notices()).toEqual([]);
+
+    soItems = [{ itemSku: m.pepCode, totalQuantity: 1 }];
+    const short = await asBulk('IRA91100041');
+    await ask([short.id]).expect(202);
+    await settle();
+    expect(await stateOf(short.id)).toMatchObject({ status: 'created', items: 10 });
+    expect(await remark(short)).toContain('CHECK: Uniware has 1 of 10 units');
+    for (let i = 0; i < 40 && !(await notices()).length; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(await notices()).toEqual([{ to_user_id: reviewer.userId, text: expect.stringContaining('Uniware has 1 of 10 units') }]);
   });
 
   it('Uniware already has the code: nothing sent, marked uploaded as "already in Uniware"', async () => {
