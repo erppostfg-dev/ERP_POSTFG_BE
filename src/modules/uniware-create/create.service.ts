@@ -20,7 +20,9 @@ import { runPoSyncPass } from '../po-uniware-sync/sync.service';
 import { isThrottled, poUniwareClient, refusalMessages, refusedWithoutReason, UniwarePoster } from '../po-uniware-sync/uniware-client';
 import { unverifiedIds } from '../po-verify/po-verify.service';
 import { isMotherWarehouse } from '../bulk-orders/bulk-process.service';
-import { buildCreateRequest, type CreateKind } from './payload';
+import { buildCreateRequest, type CreateKind, type CreateRequest } from './payload';
+import { shortUnits } from './units';
+import { sendSystemNotices } from '../notices/notices.service';
 import { soLockOf, soRecordsOf } from '../so-actions/so-state';
 import { forgetCache } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
@@ -101,6 +103,7 @@ const checkIds = async (ids: string[]): Promise<Checked[]> => {
  * 2026-12-03: an order with several receivers has one sale order PER RECEIVER: that receiver's address goes in it. An
  * older several-receivers order made as ONE sale order (several addresses) is not sent from a child warehouse.
  * 2026-12-18: every bulk order = one item per unit (also mother warehouse); channel POs keep line + quantity.
+ * 2026-12-31: a bulk order on a channel that keeps the quantity (QUANTITY_CHANNELS) = line + quantity too.
  */
 const requestFor = async (upload: Pick<PoUpload, 'id' | 'source' | 'uniwareCsvUrl'>, po: Pick<MasterPurchaseOrder, 'facility'>, fallbackPhone: string) => {
   const csv = await readText(upload.uniwareCsvUrl!);
@@ -299,6 +302,21 @@ const sendOrder = async (api: UniwarePoster, row: UniwareCreate, payload: Record
   return true;
 };
 
+/**
+ * Created: marked uploaded, then (2026-12-31) a bulk order sent as line + quantity is read back. Fewer units in Uniware =
+ * in History, in the log and a bell notice to the person who asked. The read-back never fails the create.
+ */
+const finishCreated = async (row: UniwareCreate, api: UniwarePoster, request: CreateRequest, sizes: Partial<UniwareCreate>, note = '') => {
+  const short = request.checkUnits
+    ? shortUnits(request.items, await readSaleOrder(api, row.saleOrderCode, row.facility).catch(() => null))
+    : null;
+  await finish(row, UNIWARE_CREATE_STATUS.CREATED, sizes, `${note}${short ? `. CHECK: ${short}` : ''}`);
+  if (!short) return;
+  logError(LOG_SOURCE.APP, `${LOG} ${row.saleOrderCode}: ${short} after the create (channel does not keep the quantity?)`, new Error(short));
+  await sendSystemNotices([row.requestedBy], `${row.saleOrderCode} was created, but ${short}. Please check it in Uniware before it is packed.`, UNIWARE_CREATE.SHORT_LINK)
+    .catch((err) => logError(LOG_SOURCE.APP, `${LOG} units notice of ${row.saleOrderCode} failed`, err));
+};
+
 /** Works one claimed row; throws only a 429 (the round stops). */
 const createOne = async (row: UniwareCreate, api: UniwarePoster) => {
   // 1. already there?
@@ -319,11 +337,11 @@ const createOne = async (row: UniwareCreate, api: UniwarePoster) => {
   try {
     const noChannelSku = await sendOrder(api, row, request.payload, request.facility);
     log.info(LOG_SOURCE.APP, `${LOG} created ${row.saleOrderCode} (${request.items} unit(s), ${request.value})`);
-    return finish(row, UNIWARE_CREATE_STATUS.CREATED, sizes, noChannelSku ? ' without the channel SKU (Uniware refused it)' : '');
+    return await finishCreated(row, api, request, sizes, noChannelSku ? ' without the channel SKU (Uniware refused it)' : '');
   } catch (err) {
     if (isThrottled(err)) throw err;
     const there = await readSaleOrder(api, row.saleOrderCode, row.facility).catch(() => null);
-    if (there) return finish(row, UNIWARE_CREATE_STATUS.CREATED, sizes);
+    if (there) return finishCreated(row, api, request, sizes);
     const refused = refusalMessages(err) !== null;
     const again = !refused && row.attempts < UNIWARE_CREATE.MAX_ATTEMPTS;
     logError(LOG_SOURCE.APP, `${LOG} ${row.saleOrderCode} ${refused ? 'refused by Uniware' : again ? 'failed, will try again' : 'failed'}`, err);

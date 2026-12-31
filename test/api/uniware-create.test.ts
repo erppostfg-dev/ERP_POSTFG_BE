@@ -27,6 +27,8 @@ let reviewer: TestLogin;
 let inUniware: Set<string>;
 let calls: { path: string; body: Record<string, unknown>; facility?: string }[];
 let onCreate: (body: Record<string, unknown>) => void;
+/** The items Uniware lists when an order is read back. */
+let soItems: Record<string, unknown>[];
 const notFound = () => new Error(`${GET} refused: ${JSON.stringify([{ code: 40005, message: 'INVALID_SALE_ORDER_CODE', description: 'INVALID_SALE_ORDER_CODE' }])}`);
 const fake = {
   post: (path: string, body: Record<string, unknown>, facility?: string) => {
@@ -34,7 +36,7 @@ const fake = {
     if (path === GET) {
       const code = String(body.code);
       return inUniware.has(code)
-        ? Promise.resolve({ successful: true, saleOrderDTO: { code, status: 'CREATED', saleOrderItems: [], shippingPackages: [] } })
+        ? Promise.resolve({ successful: true, saleOrderDTO: { code, status: 'CREATED', saleOrderItems: soItems, shippingPackages: [] } })
         : Promise.reject(notFound());
     }
     try {
@@ -73,6 +75,7 @@ beforeEach(async () => {
   inUniware = new Set();
   calls = [];
   onCreate = () => undefined;
+  soItems = [];
   setPoUniwareClient(fake);
   env.uniwareCreate.enabled = true;
   env.uniwareCreate.orderPhone = '9999999999';
@@ -172,6 +175,35 @@ describe('creating', () => {
     expect(states.body.data).toMatchObject({ enabled: true, items: [{ uploadId: a.id, saleOrderCode: code, status: 'created', items: 10, orderValue: 3493 }] });
     // asking again: it is uploaded now
     expect((await ask([a.id]).expect(202)).body.data.refused).toEqual([{ uploadId: a.id, reason: 'already marked uploaded into Uniware' }]);
+  });
+
+  it('2026-12-31: a bulk order on OTHER_B2B = one line + quantity, read back: all units = quiet; fewer = History + a notice to the asker', async () => {
+    await rows("UPDATE details_channels SET channel_code = 'OTHER_B2B'");
+    await rows("UPDATE master_facilities SET intransit_type = 'MWH', parent_facility_id = NULL WHERE code = ?", [m.facilityCode]);
+    const asBulk = async (poNumber: string) => {
+      const up = await ready(poNumber);
+      await rows("UPDATE po_uploads SET source = 'bulk' WHERE id = ?", [up.id]);
+      return up;
+    };
+    const remark = async (u: Upload) => (await rows<{ remark: string }>('SELECT remark FROM shipment_logs WHERE shipment_uid = ? AND action = ?', [u.po_uid, 'uniware_uploaded']))[0].remark;
+    const notices = () => rows<{ to_user_id: number; text: string }>("SELECT to_user_id, text FROM notices WHERE text LIKE '%units%'");
+
+    soItems = [{ itemSku: m.pepCode, totalQuantity: 10 }];
+    const good = await asBulk('IRA91100040');
+    await ask([good.id]).expect(202);
+    await settle();
+    expect(((creates()[0].body.saleOrder as Record<string, unknown>).saleOrderItems as Record<string, unknown>[]).map((i) => [i.itemSku, i.quantity])).toEqual([[m.pepCode, 10]]);
+    expect(await remark(good)).not.toContain('CHECK');
+    expect(await notices()).toEqual([]);
+
+    soItems = [{ itemSku: m.pepCode, totalQuantity: 1 }];
+    const short = await asBulk('IRA91100041');
+    await ask([short.id]).expect(202);
+    await settle();
+    expect(await stateOf(short.id)).toMatchObject({ status: 'created', items: 10 });
+    expect(await remark(short)).toContain('CHECK: Uniware has 1 of 10 units');
+    for (let i = 0; i < 40 && !(await notices()).length; i++) await new Promise((r) => setTimeout(r, 50));
+    expect(await notices()).toEqual([{ to_user_id: reviewer.userId, text: expect.stringContaining('Uniware has 1 of 10 units') }]);
   });
 
   it('Uniware already has the code: nothing sent, marked uploaded as "already in Uniware"', async () => {

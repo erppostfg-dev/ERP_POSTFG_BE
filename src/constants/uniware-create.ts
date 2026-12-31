@@ -41,6 +41,15 @@ export const UNIWARE_CREATE = {
    * quantity, Uniware made 1. The same cap applies to every bulk order.
    */
   ADDRESS_MAX_UNITS: 1000,
+  /**
+   * Uniware channels that KEEP the quantity of a line (user 2026-12-31: "SKU qty in one line"; names from the Uniware
+   * admin): a bulk order on one of these goes as one item per CSV line with its quantity, no unit cap. Proven: OTHER_B2B
+   * (erp_mkt_20261218082, 400 in one line, 400 kept). Every other channel (Marketing, HYP_Marketing, DND_MARKETING ...)
+   * stays one item per unit: they keep 1 unit of a line. Compared without upper / lower case.
+   */
+  QUANTITY_CHANNELS: ['OTHER_B2B', 'HYP_Marketing_B2B', 'DND_MARKETING_B2B'],
+  /** Where the notice "Uniware has fewer units" opens (Processed tab). */
+  SHORT_LINK: '/operations/po-review?tab=processed',
   /** Address limits of the API. */
   MAX: { NAME: 100, LINE1: 500, CITY: 100, STATE: 45, PHONE: 100 },
   COUNTRY: 'IN',

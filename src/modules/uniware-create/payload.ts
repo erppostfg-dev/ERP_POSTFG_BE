@@ -9,6 +9,8 @@ import { parseCsv } from '../../utils/csv';
  * quantity + facility (as Ajay's D2C sale orders); 2026-12-14: address orders one item per unit (Uniware ignored quantity);
  * 2026-12-18 (erp_mkt_20261218080 / 082: 400 sent with quantity, Uniware made 1): EVERY bulk order one item per unit
  * (opts.perUnit), also from a mother warehouse with a customer code; channel POs keep one item per line + quantity:
+ * 2026-12-31 (user): a bulk order on a channel that keeps the quantity (UNIWARE_CREATE.QUANTITY_CHANNELS) = one item per
+ * line + quantity too, no unit cap; its units are read back after the create (units.ts):
  *   - B2B (address null): customer code + channel, NO address: Uniware takes it from the customer. Channel POs and bulk
  *     orders from a MOTHER warehouse.
  *   - with the address (bulk orders from a CHILD warehouse): the order's delivery address + phone go in the request, the
@@ -36,7 +38,13 @@ export interface CreateRequest {
   value: number;
   /** b2b = customer code, no address; address = the delivery address in the request. */
   kind: CreateKind;
+  /** A bulk order sent as line + quantity: read its units back after the create (2026-12-31). */
+  checkUnits: boolean;
 }
+
+/** Does Uniware keep the quantity of a line on this channel? (2026-12-31) */
+export const keepsQuantity = (channel: string): boolean =>
+  UNIWARE_CREATE.QUANTITY_CHANNELS.some((c) => c.toLowerCase() === channel.trim().toLowerCase());
 
 const H = UNIWARE_CSV.HEADERS;
 const col = (name: (typeof H)[number]) => H.indexOf(name);
@@ -53,7 +61,8 @@ export const csvLines = (text: string): Record<(typeof H)[number], string>[] => 
 const poDateTime = (d: string): string | null => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? `${d}T00:00:00.000+05:30` : null);
 
 export interface BuildOptions {
-  /** One item per unit (quantity 1, codes <sku>, <sku>-2, ...): every bulk order. Address orders always are. */
+  /** One item per unit (quantity 1, codes <sku>, <sku>-2, ...): every bulk order, address orders always; not on a
+   *  channel that keeps the quantity (QUANTITY_CHANNELS). */
   perUnit?: boolean;
 }
 
@@ -92,7 +101,10 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     shipTo = { id: UNIWARE_CREATE.ADDRESS_ID, name: a.name, addressLine1: a.line1, city: a.city, state: a.state, pincode: a.pincode, country: UNIWARE_CREATE.COUNTRY, phone: a.phone };
   }
 
-  // one item per CSV line with its quantity (as Ajay's D2C sale orders)
+  // bulk + address orders: one item per unit (Uniware ignored quantity there, 2026-12-14 / 2026-12-18), except on a channel
+  // that keeps it (2026-12-31); channel POs: one item per line + quantity (as Ajay's D2C sale orders)
+  const bulk = !!shipTo || !!opts.perUnit;
+  const perUnit = bulk && !keepsQuantity(channel);
   const items: Record<string, unknown>[] = [];
   let value = 0;
   let units = 0;
@@ -109,9 +121,6 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     const itemCode = l['Sale Order Item Code'] || sku;
     // Uniware docs: sellingPrice = "Selling price of single item", totalPrice = "Total final price of single item":
     // BOTH per unit, also with quantity (user 2026-12-03, erp_ins_20261203074: price x qty showed as the unit price).
-    // bulk + address orders: one item per unit (Uniware ignored quantity there, 2026-12-14 / 2026-12-18); channel POs:
-    // one item per line + quantity
-    const perUnit = !!shipTo || !!opts.perUnit;
     for (let u = 0; u < (perUnit ? qty : 1); u++) {
       const nth = (codeUses.get(itemCode) ?? 0) + 1;
       codeUses.set(itemCode, nth);
@@ -132,7 +141,7 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     value += round2(price * qty);
     units += qty;
   });
-  if ((shipTo || opts.perUnit) && units > UNIWARE_CREATE.ADDRESS_MAX_UNITS) missing.push(`${units} units: more than ${UNIWARE_CREATE.ADDRESS_MAX_UNITS} for one bulk order (punch it by CSV)`);
+  if (perUnit && units > UNIWARE_CREATE.ADDRESS_MAX_UNITS) missing.push(`${units} units: more than ${UNIWARE_CREATE.ADDRESS_MAX_UNITS} for one bulk order (punch it by CSV)`);
   if (missing.length) return { missing };
 
   const when = poDateTime(first['PO Date']);
@@ -152,5 +161,5 @@ export const buildCreateRequest = (csvText: string, address: OrderAddress | null
     } : {}),
     saleOrderItems: items,
   };
-  return { request: { payload: { saleOrder }, saleOrderCode: code, facility, items: units, value: round2(value), kind: shipTo ? 'address' : 'b2b' }, missing };
+  return { request: { payload: { saleOrder }, saleOrderCode: code, facility, items: units, value: round2(value), kind: shipTo ? 'address' : 'b2b', checkUnits: bulk && !perUnit }, missing };
 };
