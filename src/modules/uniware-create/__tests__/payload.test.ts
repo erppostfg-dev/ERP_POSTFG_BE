@@ -95,6 +95,24 @@ describe('buildCreateRequest', () => {
     expect(big.missing.join(' ')).toMatch(/1001 units: more than 1000 for one bulk order/);
   });
 
+  it('2026-12-31: a bulk order on a channel that keeps the quantity = one line + quantity, no cap; other channels per unit', () => {
+    const big = (channel: string, customer: string) => csv([row({ Channel: channel, 'Customer Code': customer, Quantity: '8000', 'Selling Price': '0.01' })]);
+    const itemsOf = (r: ReturnType<typeof buildCreateRequest>) => (r.request!.payload.saleOrder.saleOrderItems as Record<string, unknown>[]).map((i) => [i.code, i.quantity, i.totalPrice]);
+    for (const channel of ['OTHER_B2B', 'HYP_Marketing_B2B', 'DND_MARKETING_B2B', 'dnd_marketing_b2b']) {
+      const mother = buildCreateRequest(big(channel, 'MKT_X'), null, { perUnit: true });
+      const child = buildCreateRequest(big(channel, ''), ADDRESS);
+      expect(itemsOf(mother)).toEqual([['MCaf41', 8000, 0.01]]);
+      expect(itemsOf(child)).toEqual([['MCaf41', 8000, 0.01]]);
+      expect(mother.request).toMatchObject({ items: 8000, value: 80, kind: 'b2b', checkUnits: true });
+      expect(child.request).toMatchObject({ items: 8000, kind: 'address', checkUnits: true });
+    }
+    for (const channel of ['Marketing', 'HYP_Marketing', 'DND_MARKETING']) {
+      expect(buildCreateRequest(big(channel, 'MKT_X'), null, { perUnit: true }).missing.join(' ')).toMatch(/8000 units: more than 1000/);
+    }
+    // a channel PO (not bulk) is as before, also on OTHER_B2B: no read-back
+    expect(buildCreateRequest(big('OTHER_B2B', 'POP_X'), null).request).toMatchObject({ items: 8000, checkUnits: false });
+  });
+
   it('2026-12-14: an address order above ADDRESS_MAX_UNITS is not sent (punch by CSV)', () => {
     const r = buildCreateRequest(csv([row({ 'Customer Code': '', Quantity: '1001' })]), ADDRESS);
     expect(r.request).toBeUndefined();
