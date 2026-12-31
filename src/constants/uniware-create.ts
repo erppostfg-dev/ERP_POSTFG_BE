@@ -62,6 +62,11 @@ export const UNIWARE_CREATE = {
   QUERY_IDS: 'uploadIds',
 } as const;
 
+/** 2026-12-31: channels where Uniware keeps only 1 unit of a line (seen live): a bulk CSV there loses its quantity. */
+export const LOSES_QUANTITY_CHANNELS: readonly string[] = ['Marketing', 'HYP_Marketing', 'DND_MARKETING'];
+/** Why a waiting order was taken out when Create in Uniware was switched off. */
+export const UNIWARE_CREATE_TAKEN_OUT = 'Not sent: Create in Uniware was switched off. Upload the CSV, or create it again once it is on';
+
 export const UNIWARE_CREATE_STATUS = {
   QUEUED: 'queued',
   CREATING: 'creating',

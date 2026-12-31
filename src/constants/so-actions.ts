@@ -75,8 +75,12 @@ export const SO_SETTINGS = {
   // re-punch v2 step 2 (2026-12-23, user: 'put an option to enable both bell and email'): notifyBell / notifyEmail for
   // every cancel / re-punch message; portalRequests = the Bulk portal's 'Request cancellation / change' button
   // PRD piece 7 (2026-12-24): autoCreateRepunch = the new code goes to Create in Uniware once the old one is cancelled (OFF)
-  FIELDS: ['repunchEnabled', 'repunchApproval', 'cancelEnabled', 'cancelApproval', 'notifyBell', 'notifyEmail', 'portalRequests', 'autoCreateRepunch'] as const,
-  DEFAULTS: { repunchEnabled: true, repunchApproval: true, cancelEnabled: true, cancelApproval: true, notifyBell: true, notifyEmail: false, portalRequests: true, autoCreateRepunch: false },
+  // 2026-12-31 (user): createEnabled = Create in Uniware ON / OFF without a redeploy (the server's UNIWARE_CREATE_ENABLED
+  // stays the main lock); OFF = nothing queued stays waiting, the team uploads the CSV; createReason is shown to them
+  FIELDS: ['repunchEnabled', 'repunchApproval', 'cancelEnabled', 'cancelApproval', 'notifyBell', 'notifyEmail', 'portalRequests', 'autoCreateRepunch', 'createEnabled'] as const,
+  DEFAULTS: { repunchEnabled: true, repunchApproval: true, cancelEnabled: true, cancelApproval: true, notifyBell: true, notifyEmail: false, portalRequests: true, autoCreateRepunch: false, createEnabled: true },
+  CREATE_REASON: 'createReason',
+  CREATE_REASON_MAX: 200,
   AUTO_CREATE_BY: 'auto after the old code was cancelled',
   HISTORY_MAX: 20,
   ROUTE: '/so-settings',
@@ -86,7 +90,11 @@ export const SO_SETTINGS = {
 export type SoSettingKey = (typeof SO_SETTINGS.FIELDS)[number];
 export type SoSettings = Record<SoSettingKey, boolean> & {
   updatedBy: string | null; updatedAt: string | null;
-  history: { field: SoSettingKey; to: boolean; by: string; at: string }[];
+  /** Why Create in Uniware is off (null = on, or no reason typed). */
+  createReason: string | null;
+  /** Create in Uniware is allowed on this server at all (UNIWARE_CREATE_ENABLED). */
+  createOnServer: boolean;
+  history: { field: SoSettingKey; to: boolean; by: string; at: string; reason?: string }[];
 };
 
 /*

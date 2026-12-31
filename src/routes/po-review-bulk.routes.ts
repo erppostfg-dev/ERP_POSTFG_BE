@@ -1,8 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
-import { ACCESS_LEVEL, BULK_BODY, BULK_DOCS, BULK_ORDERS_TEAM, ERROR_CODES, PAGE } from '../constants';
-import { env } from '../config/env';
-import { appError } from '../utils/AppError';
+import { ACCESS_LEVEL, BULK_BODY, BULK_DOCS, BULK_ORDERS_TEAM, PAGE } from '../constants';
+import { assertCreateOn } from '../modules/so-actions/so-settings';
 import { queueCreates } from '../modules/uniware-create/create.service';
 import { requireAuth, requirePage } from '../modules/auth/auth.middleware';
 import { bulkSaleUploads, teamBulkOrder, teamBulkOrders, trimBulkOrder } from '../modules/bulk-orders/bulk-orders.service';
@@ -92,7 +91,7 @@ router.post(BULK_ORDERS_TEAM.ROUTES.PROCESS, ...editor, async (req, res, next) =
     const body = (req.body ?? {}) as Record<string, unknown>;
     // 2026-12-03 (user): "create the sale order from Bulk Orders": straight to Uniware too, no Processed-tab step
     const toUniware = body[BULK_BODY.CREATE_IN_UNIWARE] === true;
-    if (toUniware && !env.uniwareCreate.enabled) throw appError(ERROR_CODES.UNIWARE_CREATE_OFF);
+    if (toUniware) await assertCreateOn();
     const done = await processBulkOrder({ id: u.id, email: u.email }, String(req.params.id), body);
     if (!toUniware) return void res.json({ data: done });
     const sales = await bulkSaleUploads({ id: done.id, uploadId: null });

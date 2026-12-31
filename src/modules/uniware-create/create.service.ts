@@ -2,7 +2,7 @@ import { In } from 'typeorm';
 import { AppDataSource } from '../../config/data-source';
 import { env } from '../../config/env';
 import {
-  ERROR_CODES, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, UNIWARE_CREATE, UNIWARE_CREATE_OPEN, UNIWARE_CREATE_STATUS, UPLOAD_SOURCE, UPLOAD_STATUS,
+  ERROR_CODES, LOSES_QUANTITY_CHANNELS, SHIPMENT_LOG_ACTION, SHIPMENT_LOG_SOURCE, TABLES, UNIWARE_CREATE, UNIWARE_CREATE_OPEN, UNIWARE_CREATE_STATUS, UNIWARE_CREATE_TAKEN_OUT, UPLOAD_SOURCE, UPLOAD_STATUS,
   UniwareCreateStatus,
 } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
@@ -23,6 +23,7 @@ import { isMotherWarehouse } from '../bulk-orders/bulk-process.service';
 import { buildCreateRequest, type CreateKind, type CreateRequest } from './payload';
 import { shortUnits } from './units';
 import { sendSystemNotices } from '../notices/notices.service';
+import { assertCreateOn, getSoSettings } from '../so-actions/so-settings';
 import { soLockOf, soRecordsOf } from '../so-actions/so-state';
 import { forgetCache } from '../cache/cache.service';
 import { CACHE_NS } from '../../constants/cache';
@@ -55,10 +56,6 @@ const readText = async (s3Url: string): Promise<string> => {
 };
 
 // 2026-12-02: B2B orders send no address, so no phone; an address order takes the receiver's phone (env as fallback)
-const checkOn = () => {
-  if (!env.uniwareCreate.enabled) throw appError(ERROR_CODES.UNIWARE_CREATE_OFF);
-};
-
 // ---- the request (Processed tab) ---------------------------------------------------------------------------------------
 
 /** One ticked PO with what it needs, or why it cannot go (the same checks for Create and Preview). */
@@ -133,7 +130,7 @@ const requestFor = async (upload: Pick<PoUpload, 'id' | 'source' | 'uniwareCsvUr
 
 /** Queues the ticked POs that can be created; the others come back with the reason. */
 export const queueCreates = async (ids: string[], by: CreateActor): Promise<{ queued: string[]; refused: Refused[] }> => {
-  checkOn();
+  await assertCreateOn();
   const checked = await checkIds(ids);
   const refused: Refused[] = checked.filter((c) => c.reason).map((c) => ({ uploadId: c.id, reason: c.reason! }));
   const rows: Partial<UniwareCreate>[] = checked.filter((c) => !c.reason).map(({ id, po }) => ({
@@ -214,6 +211,17 @@ export const previewCreates = async (ids: string[]): Promise<{ createEnabled: bo
   return { createEnabled: env.uniwareCreate.enabled, items };
 };
 
+/** Of these uploads, the bulk orders whose CSV would lose its quantity in Uniware (LOSES_QUANTITY_CHANNELS). */
+const csvLosesQuantity = async (ids: string[]): Promise<string[]> => {
+  if (!ids.length) return [];
+  const found = await AppDataSource.query<{ id: string | number }[]>(
+    `SELECT o.upload_id id FROM ${TABLES.BULK_ORDERS} o WHERE o.upload_id IN (?) AND o.uniware_channel IN (?)
+      UNION SELECT r.upload_id FROM ${TABLES.BULK_ORDER_RECEIVERS} r JOIN ${TABLES.BULK_ORDERS} o ON o.id = r.order_id WHERE r.upload_id IN (?) AND o.uniware_channel IN (?)`,
+    [ids, LOSES_QUANTITY_CHANNELS, ids, LOSES_QUANTITY_CHANNELS],
+  );
+  return found.map((r) => String(r.id));
+};
+
 /** The latest request of each upload asked (Processed tab), and whether the button is on. */
 export const createStates = async (ids: string[]) => {
   const rows = ids.length
@@ -224,8 +232,9 @@ export const createStates = async (ids: string[]) => {
     : [];
   const latest = new Map<string, UniwareCreate>();
   for (const r of rows) if (!latest.has(String(r.uploadId))) latest.set(String(r.uploadId), r);
+  const [settings, csvLoses] = await Promise.all([getSoSettings(), csvLosesQuantity(ids)]);
   return {
-    enabled: env.uniwareCreate.enabled,
+    enabled: settings.createOnServer && settings.createEnabled, csvLoses,
     items: [...latest.values()].map((r) => ({
       uploadId: String(r.uploadId), saleOrderCode: r.saleOrderCode, status: r.status, attempts: r.attempts, error: r.error,
       items: r.items, orderValue: r.orderValue === null ? null : Number(r.orderValue), requestedAt: r.requestedAt, finishedAt: r.finishedAt,
@@ -363,8 +372,27 @@ const claim = async (id: string): Promise<UniwareCreate | null> => {
   return r.affected ? AppDataSource.getRepository(UniwareCreate).findOneBy({ id }) : null;
 };
 
+/**
+ * Create in Uniware switched off (2026-12-31, user): waiting orders are taken out, so each order goes only one way (the CSV,
+ * or Create again once it is on). One being sent right now finishes.
+ */
+export const takeOutQueued = async (): Promise<number> => {
+  const r = await AppDataSource.getRepository(UniwareCreate).update(
+    { status: UNIWARE_CREATE_STATUS.QUEUED }, { status: UNIWARE_CREATE_STATUS.FAILED, error: UNIWARE_CREATE_TAKEN_OUT, finishedAt: new Date() },
+  );
+  if (r.affected) {
+    log.info(LOG_SOURCE.APP, `${LOG} switched off: ${r.affected} waiting order(s) taken out`);
+    bumpReview();
+  }
+  return r.affected ?? 0;
+};
+
 /** One round over the queue; true = a 429 stopped it. */
 export const runCreateRound = async (api: UniwarePoster = poUniwareClient()): Promise<{ throttled: boolean }> => {
+  if (!(await getSoSettings()).createEnabled) {
+    await takeOutQueued();
+    return { throttled: false };
+  }
   const queued = await AppDataSource.getRepository(UniwareCreate).find({ select: ['id'], where: { status: UNIWARE_CREATE_STATUS.QUEUED }, order: { id: 'ASC' }, take: 100 });
   const result = await runGentle(queued, { concurrency: UNIWARE_CREATE.CONCURRENCY, gapMs: UNIWARE_CREATE.CALL_GAP_MS }, async ({ id }) => {
     const row = await claim(id);
