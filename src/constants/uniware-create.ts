@@ -66,6 +66,9 @@ export const UNIWARE_CREATE = {
 
 /** 2026-12-31: channels where Uniware keeps only 1 unit of a line (seen live): a bulk CSV there loses its quantity. */
 export const LOSES_QUANTITY_CHANNELS: readonly string[] = ['Marketing', 'HYP_Marketing', 'DND_MARKETING'];
+/** 2026-12-31: the Uniware channels a bulk order may be sent on (the dropdown; exact spelling). More are added by themselves:
+ *  bulk_type_channels, and any channel Uniware already has a bulk order on. */
+export const BULK_UNIWARE_CHANNELS: readonly string[] = ['Marketing', 'HYP_Marketing', 'DND_MARKETING', 'OTHER_B2B', 'HYP_Marketing_B2B', 'DND_MARKETING_B2B'];
 /** Why a waiting order was taken out when Create in Uniware was switched off. */
 export const UNIWARE_CREATE_TAKEN_OUT = 'Not sent: Create in Uniware was switched off. Upload the CSV, or create it again once it is on';
 

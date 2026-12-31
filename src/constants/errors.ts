@@ -333,6 +333,7 @@ export const ERRORS = {
   UPLOAD_NOT_IN_REVIEW: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}, not in review any more; reload it`),
   UPLOAD_NOT_REJECTED: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}, not rejected; only a rejected PO can be reopened`),
   // --- Re-punch a sale order (2026-11-03) ---
+  REPUNCH_CHANNEL_FIXED: define(409, () => 'The Uniware channel can be changed here only for a bulk order with one receiver: cancel the sale order and place the order again'),
   REPUNCH_NOT_READY: define(409, (uploadId: string, status: string) => `PO upload ${uploadId} is ${status}: only a processed PO with a sale order can be re-punched`),
   REPUNCH_PENDING: define(409, (uploadId: string, submissionId: string) => `PO upload ${uploadId} has a sale order cancel / re-punch waiting for approval (request ${submissionId})`),
   REPUNCH_LIMIT: define(409, (code: string, max: number) => `${code} was already re-punched ${max} times: ask an admin to look at it`),
