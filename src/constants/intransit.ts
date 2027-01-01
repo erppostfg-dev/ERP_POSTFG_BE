@@ -317,6 +317,8 @@ export const defaultFacilityStock = (group: string, code: string): FacilityStock
 export const FACILITY_CHECK = {
   /** app_state key of the last check. */
   STATE_KEY: 'intransit:facility-check',
+  /** MySQL lock shared by the weekly timer and "Check now" (one check at a time, across machines). */
+  LOCK: 'it:facility-check',
   /** Mondays (0 = Sunday), from this hour IST; the timer looks every hour. */
   WEEKDAY: 1,
   FROM_HOUR_IST: 9,
@@ -452,6 +454,8 @@ export const INTRANSIT_ROUTES = {
   FACILITY_ADD: '/facility-check/add',
   FACILITY_STOP: '/facility-check/stop',
   FACILITY_IGNORE: '/facility-check/ignore',
+  /** Run the check now (Masters > Warehouses button, 2027-01-01). */
+  FACILITY_RUN: '/facility-check/run',
   /** The quick-commerce / B2B report (2026-12-02). */
   QC_DAY: '/qc/day',
   QC_INPUT: '/qc/inputs/:name',
