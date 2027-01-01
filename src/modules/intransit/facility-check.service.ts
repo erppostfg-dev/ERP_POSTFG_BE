@@ -3,7 +3,7 @@ import { env } from '../../config/env';
 import { defaultFacilityStock, ERROR_CODES, FACILITY_CHECK, IST_OFFSET_MS, MAIL_LIST, MASTER_SOURCE, STOCK_BUCKETS, TABLES } from '../../constants';
 import { LOG_SOURCE } from '../../constants/logging';
 import { ActivityLog, MasterFacility } from '../../entities';
-import { appError } from '../../utils/AppError';
+import { AppError, appError } from '../../utils/AppError';
 import { logError } from '../../utils/classify-error';
 import { log as appLog } from '../../utils/logger';
 import { sendToList } from '../mail/mail-lists.service';
@@ -158,6 +158,22 @@ export const runFacilityCheck = async (): Promise<FacilityCheckState> => {
   }
 };
 
+/**
+ * "Check now" on Masters > Warehouses (user, 2027-01-01: a facility made in Uniware mid-week need not wait for Monday):
+ * the same check, at once, under the timer's lock. A failed Uniware call is kept in the state like the weekly one and
+ * shown by the banner, so the answer is the state either way; only "another machine is checking" is an error (409).
+ */
+export const runFacilityCheckNow = async (by: Actor): Promise<FacilityCheckView> => {
+  await audit(by, 'check now');
+  try {
+    await withLock(FACILITY_CHECK.LOCK, runFacilityCheck, 0);
+  } catch (err) {
+    if (err instanceof AppError && err.code === ERROR_CODES.INTRANSIT_BUSY) throw err;
+    logError(LOG_SOURCE.APP, '[facility-check] check now failed', err);
+  }
+  return getFacilityCheck();
+};
+
 const DAY_MS = 86_400_000;
 const RETRY_AFTER_ERROR_MS = 6 * 3_600_000;
 
@@ -182,7 +198,7 @@ export const startFacilityCheck = (): void => {
     appLog.info(LOG_SOURCE.APP, `[facility-check] off: ${UNIWARE_KEYS.join(', ')} not set`);
     return;
   }
-  const tick = (): void => void withLock('it:facility-check', async () => {
+  const tick = (): void => void withLock(FACILITY_CHECK.LOCK, async () => {
     if (checkDue(await readState())) await runFacilityCheck();
   }, 0).catch((err) => logError(LOG_SOURCE.APP, '[facility-check] check failed', err));
   setTimeout(tick, 60_000).unref();
