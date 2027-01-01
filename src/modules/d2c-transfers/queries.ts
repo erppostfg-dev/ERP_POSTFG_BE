@@ -14,7 +14,7 @@ import { inwardReferenceNo, isSameCity, isSoCancelled, picklistReady, SO_CANCELL
 import { HandDecision, handPoDecisions, HandPo, HandTransfer, matchingPos, readHandIndex, refKey } from './hand-po';
 import { cancelBlock, gateError, gateOf, repunchBlock, soCancelledInUniware, uniwareWritesAllowed } from './so.service';
 import { editToken, groupOfRemark, safeCell, sourceTag } from './stage';
-import { mrpOf } from './validate';
+import { mrpOf, punchSkuOf, SkuM, withPunchCodes } from './validate';
 import { routeVendorSql } from './setup-check';
 
 /*
@@ -466,7 +466,7 @@ export const transferOptions = async () => {
   };
 };
 
-/** GET /d2c-transfers/skus?q=: active, not a combo, with an MRP; by code or name. */
+/** GET /d2c-transfers/skus?q=: active, with an MRP, not a plain combo (a combo's _S code is listed: punchSkuOf); by code or name. */
 /** One SKU as the form's picker shows it (MRP = master MRP, else in-transit MRP; SO unit price = 15% of it). */
 const pickerSku = (r: Record<string, unknown>) => {
   const mrp = mrpOf(r.mrp === null ? null : Number(r.mrp), r.intransit_mrp === null ? null : Number(r.intransit_mrp));
@@ -477,7 +477,7 @@ export const skuPicker = async (q: string) => {
   const t = q.trim();
   const rows = await AppDataSource.query<Record<string, unknown>[]>(
     `SELECT pep_code, product_name, brand_name, mrp, intransit_mrp FROM ${TABLES.MASTER_SKUS}
-      WHERE is_active = 1 AND (product_type IS NULL OR LOWER(product_type) <> 'combo') AND (COALESCE(mrp, 0) > 0 OR COALESCE(intransit_mrp, 0) > 0)
+      WHERE is_active = 1 AND (product_type IS NULL OR LOWER(product_type) <> 'combo' OR LOWER(pep_code) REGEXP '_s[0-9]*(_|$)') AND (COALESCE(mrp, 0) > 0 OR COALESCE(intransit_mrp, 0) > 0)
         ${t ? 'AND (pep_code LIKE ? OR product_name LIKE ?)' : ''}
       ORDER BY pep_code LIMIT ?`,
     t ? [like(t), like(t), D2C_LIMITS.SKU_PICKER_MAX] : [D2C_LIMITS.SKU_PICKER_MAX],
@@ -489,8 +489,13 @@ export const skuPicker = async (q: string) => {
  * POST /d2c-transfers/skus/lookup { codes } (2026-12-01, the form's "Upload CSV" of SKU lines): each code looked up
  * exactly (any case) under the picker's rules. found = the SKUs the form can take (picker shape, in the order asked);
  * missing = the others with why, in the words of the upload check (validate.ts): not in the SKU master / inactive /
- * a combo / no MRP. Nothing is saved: the form's Save draft checks every line again.
+ * a combo with no active _S code / no MRP (a combo is found as its _S code: punchSkuOf). Nothing is saved: the form's Save draft checks every line again.
  */
+const asSkuM = (r: Record<string, unknown>): SkuM => ({
+  code: String(r.pep_code), name: r.product_name as string | null, mrp: null, isActive: Number(r.is_active) === 1,
+  productType: r.product_type as string | null, brand: r.brand_name as string | null,
+});
+
 export const skuLookup = async (body: unknown) => {
   const raw = body && typeof body === 'object' ? (body as Record<string, unknown>).codes : undefined;
   if (!Array.isArray(raw)) {
@@ -507,9 +512,10 @@ export const skuLookup = async (body: unknown) => {
   if (!byKey.size) return { found: [], missing: [] };
   const rows = await AppDataSource.query<Record<string, unknown>[]>(
     `SELECT pep_code, product_name, brand_name, product_type, mrp, intransit_mrp, is_active FROM ${TABLES.MASTER_SKUS} WHERE pep_code IN (?)`,
-    [[...byKey.values()]],
+    [withPunchCodes([...byKey.values()])],
   );
   const master = new Map(rows.map((r) => [String(r.pep_code).toLowerCase(), r]));
+  const lookupMap = new Map(rows.map((r) => [String(r.pep_code).toLowerCase(), asSkuM(r)]));
   const found: ReturnType<typeof pickerSku>[] = [];
   const missing: { code: string; why: string }[] = [];
   for (const [key, code] of byKey) {
@@ -517,9 +523,14 @@ export const skuLookup = async (body: unknown) => {
     const sku = r ? pickerSku(r) : null;
     if (!r || !sku) missing.push({ code, why: `SKU ${code} is not in the SKU master` });
     else if (Number(r.is_active) !== 1) missing.push({ code, why: `SKU ${sku.code} is inactive` });
-    else if (((r.product_type as string | null) ?? '').toLowerCase() === 'combo') missing.push({ code, why: `SKU ${sku.code} is a combo: transfer its components` });
-    else if (sku.mrp === null) missing.push({ code, why: `SKU ${sku.code} has no MRP in the SKU master (GMV and PO value need it)` });
-    else found.push(sku);
+    else {
+      const punched = punchSkuOf(asSkuM(r), lookupMap);
+      const p = 'error' in punched ? null : master.get(punched.sku.code.toLowerCase());
+      const use = p ? pickerSku(p) : null;
+      if ('error' in punched) missing.push({ code, why: punched.error });
+      else if (!use || use.mrp === null) missing.push({ code, why: `SKU ${punched.sku.code} has no MRP in the SKU master (GMV and PO value need it)` });
+      else found.push(use);
+    }
   }
   return { found, missing };
 };
