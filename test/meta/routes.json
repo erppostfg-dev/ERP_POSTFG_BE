@@ -293,6 +293,7 @@
   "POST /intransit/connectors/:source",
   "POST /intransit/facility-check/add",
   "POST /intransit/facility-check/ignore",
+  "POST /intransit/facility-check/run",
   "POST /intransit/facility-check/stop",
   "POST /intransit/final-sku/variants",
   "POST /intransit/inputs/:name",
