@@ -4,6 +4,7 @@ import {
   BRAND_NAMES, D2C_DEFAULT_PRIORITY, D2C_LIMITS, D2C_PRIORITIES, D2C_SEPARATE_GROUP, D2C_SEPARATE_NO, D2C_SEPARATE_YES,
   D2C_UNDISPATCHED_STAGES, D2C_UPLOAD_CHANNEL, D2C_UPLOAD_LABEL, d2cSoMrpShare, NO_BRAND, round2, TABLES,
 } from '../../constants';
+import { PUNCH_S } from '../../constants/sale-order';
 import { addDays, parseDay, parseUploadDay } from './reference';
 import { D2cSettings } from './settings';
 import { isTestFacility } from './test-mode';
@@ -17,7 +18,7 @@ import { isTestFacility } from './test-mode';
  *     PO prefix, receiving facility inactive / not allowed; no active route (sender + location) in d2c_transfer_routes;
  *     a route with 2+ active Uniware channels and no / a wrong Uniware Channel chosen (pickRoute);
  *     dispatch = receiving (allowed for a test facility only); in local test mode (masters.testOnly) a sender or
- *     receiving facility that is not a test facility; SKU unknown / inactive / a combo (transfer its components) / without MRP; qty not a whole
+ *     receiving facility that is not a test facility; SKU unknown / inactive / a combo with no active _S code (punchSkuOf) / without MRP; qty not a whole
  *     number above 0; bad dates (YYYY-MM-DD or DD-MM-YYYY); priority longer than D2C_LIMITS.PRIORITY_MAX; type not in the settings; expiry
  *     before the PO date; rows of one Group that disagree on the header.
  *   Warnings: route without vendor code (inward PO blocked until filled) / customer / Uniware channel code (SO
@@ -148,6 +149,27 @@ export interface ValidationOutcome {
 const lower = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
 const squash = (s: string | null | undefined) => lower(s).replace(/\s+/g, ' ');
 const COMBO = 'combo';
+
+/**
+ * Combos, gift kits and M_Tools move under their _S code (2027-01-01, the B2B PUNCH_S rule): the _S code is the packed
+ * kit the warehouse holds; the plain combo code is a bundle with no stock of its own. A code already ending in _S
+ * (_S1, _S_N1) is used as it is. A covered code whose _S code is in the master and active is switched to it. A combo
+ * with no active _S code stays refused; gift kits / M_Tools without one go as before.
+ */
+export const punchSkuOf = (sku: SkuM, skus: Map<string, SkuM>): { sku: SkuM; switched: boolean } | { error: string } => {
+  if (PUNCH_S.SKIP_RE.test(sku.code)) return { sku, switched: false };
+  const type = lower(sku.productType);
+  const covered = (PUNCH_S.TYPES as readonly string[]).includes(type) || PUNCH_S.CODE_RE.test(sku.code);
+  if (!covered) return { sku, switched: false };
+  const s = skus.get(lower(sku.code + PUNCH_S.SUFFIX));
+  if (s && s.isActive === true) return { sku: s, switched: true };
+  if (type === COMBO) return { error: `SKU ${sku.code} is a combo with no active ${sku.code}${PUNCH_S.SUFFIX} code: the masters team adds it, or transfer its components` };
+  return { sku, switched: false };
+};
+
+/** The codes to read from the SKU master for these codes: each one and its _S code (punchSkuOf). */
+export const withPunchCodes = (codes: string[]): string[] =>
+  [...new Set(codes.flatMap((c) => (PUNCH_S.SKIP_RE.test(c) ? [c] : [c, c + PUNCH_S.SUFFIX])))];
 
 /** po-save's brand rule: PEPIMS spelling, none for '' / '0'. */
 const brandOf = (b: string | null): string | null => {
@@ -405,13 +427,16 @@ const resolveRow = (r: RawRow, m: D2cMasters, out: RowResult, o: ValidateOptions
   // SKU + qty
   if (!r.skuCode.trim()) err('skuCode', `${L('skuCode', 'SKU Code')} is required`);
   else {
-    const sku = m.skus.get(lower(r.skuCode));
+    const asked = m.skus.get(lower(r.skuCode));
+    const punched = asked && asked.isActive === true ? punchSkuOf(asked, m.skus) : null;
+    const sku = punched && 'sku' in punched ? punched.sku : asked;
     if (!sku) err('skuCode', `SKU ${r.skuCode.trim()} is not in the SKU master`);
     else {
       res.sku = sku;
       res.mrp = sku.mrp;
       if (sku.isActive !== true) err('skuCode', `SKU ${sku.code} is inactive`);
-      if (lower(sku.productType) === COMBO) err('skuCode', `SKU ${sku.code} is a combo: transfer its components`);
+      if (punched && 'error' in punched) err('skuCode', punched.error);
+      if (punched && 'switched' in punched && punched.switched) warn('skuCode', `SKU ${asked!.code} is sent as its packed code ${sku.code}`);
       if (sku.mrp === null) err('skuCode', `SKU ${sku.code} has no MRP in the SKU master (GMV and PO value need it)`);
       if (r.skuName.trim() && squash(r.skuName) !== squash(sku.name)) warn('skuName', `SKU name differs from the master: "${sku.name ?? ''}" is used`);
     }
@@ -639,7 +664,7 @@ export const loadMasters = async (
   skuCodes: string[], settings: D2cSettings, today: string, excludeUid?: string, poNumbers: string[] = [],
 ): Promise<D2cMasters> => {
   const q = AppDataSource.manager;
-  const codes = [...new Set(skuCodes.map((c) => c.trim()).filter(Boolean))];
+  const codes = withPunchCodes([...new Set(skuCodes.map((c) => c.trim()).filter(Boolean))]);
   const pos = [...new Set(poNumbers.map((p) => p.trim()).filter(Boolean))];
   const [facilities, locations, routes, skus, open, used] = await Promise.all([
     q.query<{ id: number; code: string; name: string | null; is_active: unknown; allow_internal_transfer: unknown; aliases: unknown; pickup_location: string | null }[]>(

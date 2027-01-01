@@ -148,7 +148,7 @@ describe('validateRows: errors', () => {
     [{ skuCode: 'UNKNOWN' }, 'SKU UNKNOWN is not in the SKU master'],
     [{ skuCode: 'INACTIVE_1' }, 'SKU INACTIVE_1 is inactive'],
     [{ skuCode: 'NULLACTIVE' }, 'SKU NULLACTIVE is inactive'],
-    [{ skuCode: 'COMBO_1' }, 'is a combo: transfer its components'],
+    [{ skuCode: 'COMBO_1' }, 'SKU COMBO_1 is a combo with no active COMBO_1_S code: the masters team adds it, or transfer its components'],
     [{ skuCode: 'NOMRP_1' }, 'has no MRP'],
     [{ qty: '' }, 'Qty is required'],
     [{ qty: '0' }, 'must be a whole number above 0'],
@@ -160,6 +160,52 @@ describe('validateRows: errors', () => {
     const errors = errorsOf([row(over)]);
     expect(errors.join(' | ')).toContain(message);
     expect(validateRows([row(over as Partial<RawRow>)], masters()).canImport).toBe(false);
+  });
+
+  describe('combos move under their _S code (2027-01-01)', () => {
+    const kit = (code: string, isActive = true, productType: string | null = 'Combo') => ({ code, name: 'Mini Pack', mrp: 258, isActive, productType, brand: 'mCaffeine' });
+    const withS = (...extra: [string, ReturnType<typeof kit>][]) => {
+      const m = masters();
+      for (const [k, v] of extra) m.skus.set(k, v);
+      return m;
+    };
+
+    it('an _S code marked Combo is accepted as it is', () => {
+      const m = withS(['cmb9_s', kit('CMB9_S')]);
+      const out = validateRows([row({ skuCode: 'cmb9_s' })], m);
+      expect(out.rows[0].errors).toEqual([]);
+      expect(out.transfers[0].lines[0].skuCode).toBe('CMB9_S');
+    });
+
+    it('_S1 and _S_N1 codes count as _S codes', () => {
+      const m = withS(['cmb9_s1', kit('CMB9_S1')], ['gkit_swm_s_n1', kit('GKIT_SWM_S_N1')]);
+      expect(errorsOf([row({ skuCode: 'CMB9_S1' }), row({ skuCode: 'GKIT_SWM_S_N1', group: 'B' }, 3)], m)).toEqual([]);
+    });
+
+    it('a plain combo is switched to its active _S code, with a warning', () => {
+      const m = withS(['cmb9', kit('CMB9')], ['cmb9_s', { ...kit('CMB9_s'), mrp: 300 }]);
+      const out = validateRows([row({ skuCode: 'CMB9', skuName: '' })], m);
+      expect(out.rows[0].errors).toEqual([]);
+      expect(out.rows[0].warnings.map((w) => w.message)).toContain('SKU CMB9 is sent as its packed code CMB9_s');
+      expect(out.transfers[0].lines[0]).toMatchObject({ skuCode: 'CMB9_s', mrp: 300 });
+    });
+
+    it('a plain combo whose _S code is inactive stays refused', () => {
+      const m = withS(['cmb9', kit('CMB9')], ['cmb9_s', kit('CMB9_S', false)]);
+      expect(errorsOf([row({ skuCode: 'CMB9' })], m).join(' ')).toContain('is a combo with no active CMB9_S code');
+    });
+
+    it('a gift kit with an _S code is switched; one without goes as before', () => {
+      const m = withS(['gk1', kit('GK1', true, 'Gift Kit')], ['gk1_s', kit('GK1_S', true, 'Gift Kit')], ['gk2', kit('GK2', true, 'Gift Kit')]);
+      const out = validateRows([row({ skuCode: 'GK1', skuName: '' }), row({ skuCode: 'GK2', skuName: '', group: 'B' }, 3)], m);
+      expect(out.rows.flatMap((r) => r.errors)).toEqual([]);
+      expect(out.transfers.flatMap((t) => t.lines.map((l) => l.skuCode))).toEqual(['GK1_S', 'GK2']);
+    });
+
+    it('a normal SKU is never switched, even if an _S code exists', () => {
+      const m = withS(['mcaff_a_s', kit('MCAFF_A_S', true, null)]);
+      expect(validateRows([row()], m).transfers[0].lines[0].skuCode).toBe('MCAFF_A');
+    });
   });
 
   it('a location without a PO prefix is refused (the reference ID needs it)', () => {
