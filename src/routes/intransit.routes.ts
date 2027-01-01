@@ -19,7 +19,7 @@ import { saveRobotLogin } from '../modules/intransit/robot-login';
 import { getSnapshot, snapshotFile } from '../modules/intransit/snapshot.service';
 import { runMail, runMailWithFiles } from '../modules/intransit/wh-summary-mail';
 import { sendNow } from '../modules/mail/mail-lists.service';
-import { addFacility, getFacilityCheck, ignoreFacility, stopFacility } from '../modules/intransit/facility-check.service';
+import { addFacility, getFacilityCheck, ignoreFacility, runFacilityCheckNow, stopFacility } from '../modules/intransit/facility-check.service';
 import { brandsCsv, etagMatches } from '../modules/intransit/dashboard/brands';
 import { dashDay, dashTrend, trendDays } from '../modules/intransit/dashboard/service';
 import { appError } from '../utils/AppError';
@@ -662,6 +662,14 @@ const codeOf = (req: Request): string => textField(req, 'code');
 router.get(INTRANSIT_ROUTES.FACILITY_CHECK, ...facilityReader, async (_req, res, next) => {
   try {
     res.json({ data: await getFacilityCheck() });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(INTRANSIT_ROUTES.FACILITY_RUN, ...facilityEditor, async (req, res, next) => {
+  try {
+    res.json({ data: await runFacilityCheckNow(who(req)) });
   } catch (err) {
     next(err);
   }
