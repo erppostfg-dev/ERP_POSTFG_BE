@@ -138,7 +138,7 @@ describe('upload', () => {
     const d = res.body.data;
     expect(d.canImport).toBe(false);
     expect(d.rows.map((r: { errors: { message: string }[] }) => r.errors.map((e) => e.message).join(' | '))).toEqual([
-      'SKU COMBO_TEST is a combo: transfer its components',
+      'SKU COMBO_TEST is a combo with no active COMBO_TEST_S code: the masters team adds it, or transfer its components',
       expect.stringContaining('Dispatch and receiving facility are the same'),
       'Priority must be at most 500 characters',
       'Qty 0 must be a whole number above 0',
@@ -233,7 +233,7 @@ describe('form + reads', () => {
     expect(res.found.map((s: { code: string }) => s.code)).toEqual(['MCAFF_TEST_001', 'MCAFF_TEST_002']);
     expect(res.found[0]).toMatchObject({ mrp: 499, soUnitPrice: 74.85 });
     expect(res.missing).toEqual([
-      { code: 'COMBO_TEST', why: 'SKU COMBO_TEST is a combo: transfer its components' },
+      { code: 'COMBO_TEST', why: 'SKU COMBO_TEST is a combo with no active COMBO_TEST_S code: the masters team adds it, or transfer its components' },
       { code: 'OLD_TEST', why: 'SKU OLD_TEST is inactive' },
       { code: 'NOMRP_TEST', why: 'SKU NOMRP_TEST has no MRP in the SKU master (GMV and PO value need it)' },
       { code: 'NOPE', why: 'SKU NOPE is not in the SKU master' },
